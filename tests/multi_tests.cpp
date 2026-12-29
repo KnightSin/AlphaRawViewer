@@ -76,8 +76,8 @@ void exercise(const fs::path& src,const fs::path& out){
     // including the difference between no sidecar field and explicit zero.
     pick(0);pick(1,false,true);pick(3,true);
     CHECK(m.batchMarks()&&m.commonMark().stars==-1);
-    key('L');key('5');CHECK(mark(0).stars==2&&mark(1).stars==4&&!mark(3).stars);
-    key('L');key('5');wait();
+    CHECK(ui.key('L',true,false,false,true));key('5');CHECK(mark(0).stars==2&&mark(1).stars==4&&!mark(3).stars);
+    CHECK(ui.key('L',true,false,false,true));key('5');wait();
     CHECK(mark(0).stars==5&&mark(1).stars==5&&mark(3).stars==5&&!mark(2).stars);
     CHECK(readRating(bytes(sidecar(raw))).value==5);
     key('Z',true);wait();

@@ -8,16 +8,19 @@ void Layout::arrange(Box b,const Workspace& m,float size) {
     pad=compactSize?10.f:big?16.f:12.f;
     titleH=big?42.f:38.f;
     // With a high display scale, the desktop can be narrower than the 900 DIP window minimum.
-    const float topH=titleH+(b.w<1000?32.f:0.f),footH=big?29.f:26.f;
+    const auto& s=m.state;
+    bool panels=!s.panelsHidden&&!s.immersive;
+    const float topH=s.immersive?0:titleH+(b.w<1000?32.f:0.f),footH=s.immersive?0:big?29.f:26.f;
     const bool browse=m.total()>0 || m.filter.active();
-    const float sideW=m.state.panel?(b.w<1130?260.f:big?320.f:284.f):0;
-    const float filterH=browse?(big?38.f:34.f):0.f;
-    const float filmH=browse&&m.state.strip&&!m.state.grid&&b.h>=610 ? (big?118.f:b.h<760?82.f:96.f):0;
+    const float sideW=panels&&s.panel?(b.w<1130?260.f:big?320.f:284.f):0;
+    const float filterH=browse&&panels&&s.filterBar?(big?38.f:34.f):0.f;
+    const bool strip=s.grid?s.classic&&s.gridStrip:s.strip;
+    const float filmH=browse&&panels&&strip&&b.h>=610 ? (big?118.f:b.h<760?82.f:96.f):0;
     bar={0,0,b.w,topH};bottom={0,b.h-footH,b.w,footH};
     sidebar={b.w-sideW,topH,sideW,b.h-topH-footH};
     film={0,bottom.y-filmH,b.w-sideW,filmH};
     filters={0,film.y-filterH,film.w,filterH};
-    const bool singlePhoto=m.selected() && !m.state.grid;
+    const bool singlePhoto=m.selected()&&!s.grid&&!s.immersive&&(s.toolbar||!s.hand);
     const bool controls=!m.state.hand || m.state.roi.valid();
     float toolsH=singlePhoto?(film.w<(m.quickCrop()?640:535) && controls && !m.split()?66.f:36.f):0;
     tools={0,topH,film.w,toolsH};
@@ -33,9 +36,9 @@ void Layout::arrange(Box b,const Workspace& m,float size) {
     }
     tileH=filmH-(big?18.f:16.f);tileW=std::round(1.5f*tileH);
     columns=std::max(1,int((canvas.w-2*pad+10)/(size+10)));
-    colW=(canvas.w-2*pad+10)/columns;rowH=(colW-10)/1.5f+40;
+    colW=(canvas.w-2*pad+10)/columns;rowH=(colW-10)/1.5f+(s.gridStyle==2?57.f:s.gridStyle?40.f:14.f);
     gridMax=std::max(0.f,((m.count()+columns-1)/columns)*rowH+pad*2-canvas.h);
-    image={};first=0;last=-1;
+    image={};first=0;last=filmFirst=filmLast=-1;
 }
 void PhotoView::visibility(bool force) {
     if(m.index()<0)return;
@@ -46,7 +49,8 @@ void PhotoView::visibility(bool force) {
             float y=float(focus/l.columns)*l.rowH;
             if(y<gridScroll_)gridScroll_=y;
             if(y+l.rowH+l.pad*2>gridScroll_+l.canvas.h)gridScroll_=y+l.rowH+l.pad*2-l.canvas.h;
-        }else if(l.film.valid()) {
+        }
+        if(l.film.valid()) {
             int columns=std::max(1,int((l.film.w-2*l.pad+8)/(l.tileW+8)));
             if(focus<stripStart_ || focus>=stripStart_+columns)
                 stripStart_=std::max(0,focus-columns/2);
@@ -58,20 +62,23 @@ void PhotoView::visibility(bool force) {
 void PhotoView::arrange() {
     auto& l=layout;
     bool changed=l.all!=g().bounds();
+    auto oldFilm=l.film;
     l.arrange(g().bounds(),m,gridSize_);
-    visibility(changed);
+    visibility(changed || l.film!=oldFilm);
     if(m.state.grid) {
         l.first=std::max(0,int((gridScroll_-l.pad)/l.rowH))*l.columns;
         l.last=std::min(m.count()-1,(int((gridScroll_+l.canvas.h)/l.rowH)+1)*l.columns-1);
-    }else if(l.film.valid()) {
+    }
+    if(l.film.valid()) {
         int columns=std::max(1,int((l.film.w-2*l.pad+8)/(l.tileW+8)));
         stripStart_=std::clamp(stripStart_,0,std::max(m.count()-columns,0));
-        l.first=stripStart_;l.last=std::min(m.count()-1,l.first+columns);
+        l.filmFirst=stripStart_;l.filmLast=std::min(m.count()-1,l.filmFirst+columns);
+        if(!m.state.grid){l.first=l.filmFirst;l.last=l.filmLast;}
     }
     // Use a stable number of rows: a partial row entering or leaving the
     // viewport must not cancel and restart work at the far edge of prefetch.
     int margin=m.state.grid?std::clamp(l.columns*int(std::ceil(l.canvas.h/(2*l.rowH))),8,96):3;
-    m.thumbnails(l.last<0?-1:l.first,l.last,margin);
+    m.thumbnails(l.last<0?-1:l.first,l.last,margin,m.state.grid?l.filmFirst:-1,m.state.grid?l.filmLast:-1);
     updateImage();
 }
 Box Layout::region(Box normalized) const {
@@ -85,7 +92,7 @@ void PhotoView::updateImage() {
     auto& l=layout;
     auto& s=m.state;
     auto project=[&](Box r,Aspect source)->Box{
-        if(!source.valid() || s.grid)return {};
+        if(!source.valid() || s.grid || s.survey)return {};
         float w=float(source.w),h=float(source.h);
         if(s.zoom<=0) {r.y+=4;r.h-=10;r.x+=8;r.w-=16;}
         float dpi=scale_;
@@ -165,20 +172,30 @@ void PhotoView::render(Graphics& graphics,bool sync) {
     hits_.clear();
     arrange();
     g().clear();
+    if(m.state.survey)drawSurvey(true);
     if(m.otherFrame && layout.otherImage.valid())
         g().image(*m.otherFrame,layout.otherImage,layout.otherViewport,m.applied(true),monitor,m.projection(m.otherPhoto(),true));
     if(m.frame && layout.image.valid())
         g().image(*m.frame,layout.image,layout.viewport,m.applied(),monitor,m.projection(m.display(),true));
     updateHistogram(sync);
     g().begin();
-    header();
+    if(layout.bar.valid())header();
     if(!m.selected())empty();
+    else if(m.state.survey)drawSurvey(false);
     else if(m.split())splitOverlay();
-    else if(!m.state.grid)overlay();
+    else if(!m.state.grid&&!m.state.immersive)overlay();
     if(layout.filters.valid())filterBar();
-    if(layout.film.valid()||m.state.grid)filmstrip();
+    if(m.state.grid)filmstrip(true);
+    if(layout.film.valid())filmstrip(false);
     if(layout.sidebar.valid())sidebar();
-    footer();
+    if(layout.bottom.valid())footer();
+    else if(!m.toast.empty()&&m.toastOpacity()>0){
+        auto b=layout.all;
+        Box message{b.cx()-std::min(300.f,b.w*.45f),b.h-52,std::min(600.f,b.w*.9f),32};
+        g().fill(message,black,5,.8f*m.toastOpacity());
+        g().text(m.toast,message,12,high,Align::Middle,false,m.toastOpacity());
+    }
+    dimSurroundings();drawInfo();
     if(ratioOpen())drawRatioMenu();
     else if(cropPopup_.menu==Command::GuideMenu)drawGuideMenu();
     if(m.state.help)drawHelp();
@@ -187,7 +204,7 @@ void PhotoView::render(Graphics& graphics,bool sync) {
     g().end();
     g().present();
     m.shown(m.state.grid?bool(m.frame && find({Command::Select,m.index()})):bool(m.frame));
-    if(!m.state.grid && !g().software() && m.frame) {
+    if(!m.state.grid && !m.state.survey && !g().software() && m.frame) {
         g().warm(m.neighbor(1));
         g().warm(m.neighbor(-1));
     }
@@ -241,11 +258,11 @@ void PhotoView::header() {
         end-=8;
     }else end-=10;
     end-=28;button({end,y,28,26},{Command::Help},L"",Icon::Help,s.help,true,L"快捷键与操作   F1");
-    end-=32;button({end,y,28,26},{Command::Sidebar},L"",Icon::Info,s.panel,true,L"信息面板   I");
-    if(r.w>=955){end-=32;button({end,y,28,26},{Command::Strip},L"",Icon::Strip,s.strip&&!s.grid,ready&&!s.grid,L"胶片带   B");}
+    end-=32;button({end,y,28,26},{Command::Sidebar},L"",Icon::Info,layout.sidebar.valid(),true,s.classic?L"信息面板   F8 / Tab":L"信息面板   I");
+    if(r.w>=955){end-=32;button({end,y,28,26},{Command::Strip},L"",Icon::Strip,layout.film.valid(),ready&&(s.classic||!s.grid),s.classic?L"胶片带   F6":L"胶片带   B");}
     float lockWidth=compact?30.f:76.f;
     end-=lockWidth+4;button({end,y,lockWidth,26},{Command::Lock},compact?L"":s.locked?L"已锁定":L"防误标",
-        s.locked?Icon::Lock:Icon::Unlock,s.locked,true,L"防误标   L",amber);
+        s.locked?Icon::Lock:Icon::Unlock,s.locked,true,s.classic?L"防误标   Ctrl+Alt+L":L"防误标   L",amber);
     end-=10;
     bool toolIcons=!compact||layout.bar.h>r.h;
     float toolsW=toolIcons?119.f:66.f;
@@ -257,20 +274,23 @@ void PhotoView::header() {
     // Keep the preview names in full, with equal halves and the same font as their neighbours.
     float fileW=85,previewW=145,zoomW=91,gap=8;
     constexpr float sourceGap=6,zoomGap=10;
-    constexpr float viewsW=99;
+    float viewsW=99;
     auto width=[&](){return viewsW+fileW+previewW+zoomW+toolsW+focusW+3*gap+sourceGap+zoomGap;};
     if(width()>end-x){
         fileW=75;previewW=129;zoomW=81;gap=6;
     }
+    if(s.classic&&width()+32<=end-x)viewsW+=32;
     float groupW=width();
     x=std::clamp(std::round((r.w-groupW)/2),x,std::max(x,end-groupW));
     g().fill({x,y,viewsW,26},black,5);
     button({x+2,y+2,31,22},{Command::Grid},L"",Icon::Grid,s.grid,m.total()>0,
         L"网格视图   G   ·   Ctrl + 滚轮调整缩略图",accent,12,true);
-    button({x+34,y+2,31,22},{Command::Single},L"",Icon::Single,!s.grid&&!m.split(),ready,
+    button({x+34,y+2,31,22},{Command::Single},L"",Icon::Single,!s.grid&&!s.survey&&!m.split(),ready,
         L"单张视图   E   ·   查看当前照片",accent,12,true);
     button({x+66,y+2,31,22},{Command::SideBySide},L"",Icon::Split,m.split(),m.count()>=2,
         m.count()<2?L"对比视图   C   ·   至少需要两张照片":L"对比视图   C   ·   先 Ctrl 单击选中两张照片",accent,12,true);
+    if(viewsW>99)button({x+98,y+2,31,22},{Command::Survey},L"",Icon::Survey,s.survey,m.pickedCount()>1,
+        L"筛选视图   N   ·   并排查看多张所选照片",accent,12,true);
     x+=viewsW+gap;
     auto pair=[&](float w,float after,Action a,Action b,std::wstring_view left,std::wstring_view right,bool activeL,bool activeR,
         bool enL,bool enR,std::wstring_view hintL,std::wstring_view hintR,Icon i=Icon::None,Icon j=Icon::None){
@@ -278,11 +298,11 @@ void PhotoView::header() {
         button({x+2,y+2,(w-5)/2,22},a,left,i,activeL,enL,hintL,accent,11.5f,true);
         button({x+3+(w-5)/2,y+2,(w-5)/2,22},b,right,j,activeR,enR,hintR,accent,11.5f,true);x+=w+after;
     };
-    bool fromRAW=m.raw()&&!m.pairedView(),single=ready&&!s.grid;
+    bool fromRAW=m.raw()&&!m.pairedView(),single=ready&&!s.grid&&!s.survey;
     pair(fileW,sourceGap,{Command::Raw},{Command::Jpeg},L"RAW",L"JPG",fromRAW,ready&&!fromRAW,
         m.raw(),(!m.split()&&m.hasPair())||(!m.raw()&&ready),
-        m.hasPair()?L"查看 RAW   ·   空格切换同拍文件":m.raw()?L"当前文件为 RAW":L"请打开 RAW 照片",
-        m.split()&&m.hasPair()?L"按 E 返回单张后可切换同拍 JPEG":m.hasPair()?L"查看同拍 JPEG   ·   空格切换同拍文件":ready&&!m.raw()?L"当前为独立 JPEG":L"没有同拍 JPEG");
+        m.hasPair()?(s.classic?L"查看 RAW   ·   Shift+空格切换同拍文件":L"查看 RAW   ·   空格切换同拍文件"):m.raw()?L"当前文件为 RAW":L"请打开 RAW 照片",
+        m.split()&&m.hasPair()?L"按 E 返回单张后可切换同拍 JPEG":m.hasPair()?(s.classic?L"查看同拍 JPEG   ·   Shift+空格切换同拍文件":L"查看同拍 JPEG   ·   空格切换同拍文件"):ready&&!m.raw()?L"当前为独立 JPEG":L"没有同拍 JPEG");
     auto disabled=m.pairedView()?L"当前显示同拍 JPEG，预览模式仅适用于 RAW。":
         ready?L"当前是独立 JPEG，预览模式仅适用于 RAW。":L"打开 RAW 照片后可切换预览模式。";
     pair(previewW,zoomGap,{Command::Embedded},{Command::Develop},L"机内预览",L"RAW预览",fromRAW&&(s.grid||!m.developing()),
@@ -298,7 +318,7 @@ void PhotoView::header() {
         m.split()?L"浏览   ·   两张照片同步平移和缩放":L"浏览   H   ·   拖动平移，滚轮缩放，裁切框只读",
         toolIcons?Icon::Crop:Icon::None,toolIcons?Icon::Move:Icon::None);
     button({x,y,focusW,26},{Command::Focus},compact?L"":L"AF",Icon::Focus,s.focus&&m.focus().has_value(),
-        m.raw()&&single&&m.focus().has_value(),m.focus()?L"相机记录的对焦位置   F   ·   J 放大":L"照片没有可验证的对焦位置",green);
+        m.raw()&&single&&m.focus().has_value(),m.focus()?(s.classic?L"相机记录的对焦位置   Shift+J   ·   J 放大":L"相机记录的对焦位置   F   ·   J 放大"):L"照片没有可验证的对焦位置",green);
 }
 void PhotoView::empty() {
     auto r=layout.canvas;
@@ -380,6 +400,9 @@ void PhotoView::drawFocus(Box f,Box r,const PhotoPtr& photo) {
 }
 void PhotoView::splitOverlay() {
     auto bar=layout.tools;
+    if(!bar.valid()){
+        g().stroke(inset(layout.viewport,.8f),blue,1.6f);return;
+    }
     g().fill(bar,0x0e1116);
     g().line(bar.cx(),layout.canvas.y,bar.cx(),layout.filters.y,border,2);
     for(bool other:{true,false}){
@@ -390,7 +413,7 @@ void PhotoView::splitOverlay() {
         auto& error=other?m.otherIssue:m.issue;
         auto mark=m.marks.get(*p);
         Box label{r.x+(left?8.f:54.f),bar.y+5,r.w-62,26};
-        if(other)hit(label,{Command::SwitchSide},L"切换到此照片，另一张保持固定   Tab");
+        if(other)hit(label,{Command::SwitchSide},m.state.classic?L"单击切换到此照片，另一张保持固定":L"切换到此照片，另一张保持固定   Tab");
         float x=label.x,end=x+label.w;
         g().fill({x,bar.y+7,24,22},other?control:active,4);
         g().text(left?L"X":L"Y",{x,bar.y+7,24,22},13,other?mid:accent,Align::Middle,true);
@@ -426,13 +449,13 @@ void PhotoView::splitOverlay() {
         if(!other)g().stroke(inset(r,.8f),blue,1.6f);
         g().unclip();
     }
-    button({bar.cx()-44,bar.y+6,32,24},{Command::SwapSides},L"",Icon::Flip,false,true,L"交换左右照片   S");
+    button({bar.cx()-44,bar.y+6,32,24},{Command::SwapSides},L"",Icon::Flip,false,true,m.state.classic?L"交换左右照片   ↓":L"交换左右照片   S");
     button({bar.cx()-8,bar.y+6,52,24},{Command::Promote},L"Y → X",Icon::None,false,true,
         L"将右图设为左图，继续与下一张对比   ↑",accent,11.5f);
 }
 void PhotoView::overlay() {
     auto& l=layout;auto& s=m.state;auto r=l.canvas;
-    regionControls();
+    if(l.tools.valid())regionControls();
     g().clip(r);
     if(l.image.valid()){
         auto f=focusFrame();

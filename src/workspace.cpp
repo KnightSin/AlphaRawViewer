@@ -23,6 +23,7 @@ Workspace::Workspace(const fs::path& db,std::function<void()> wake,size_t limit)
     if(!recoveryNotice_.empty())feedback(recoveryNotice_,12000);
     recent=marks.setting("recent");
     state.locked=marks.setting("lock")==L"1";
+    state.classic=marks.setting("keyboard.layout")!=L"2.1";
     state.cropPreview=marks.setting("view.cropPreview")!=L"0";
     state.straightenPreview=marks.setting("view.straightenPreview")==L"1";
     auto saved=marks.setting("selection.custom");
@@ -89,10 +90,10 @@ void Workspace::open(Browse request) {
     frame.reset();jpeg_.reset();presented_.clear();state.resetRegion();state.fit();
     single();state.develop=false;
     resetGrade();
-    filter={};info={};warning.clear();issue.clear();toast.clear();
+    filter={};pausedFilter_.reset();info={};warning.clear();issue.clear();toast.clear();
     if(!recoveryNotice_.empty())feedback(std::exchange(recoveryNotice_,{}),12000);
     direct_=refreshing_=interrupted=detailed_=false;
-    rescan_=settled_={};index_=firstThumb_=lastThumb_=-1;
+    rescan_=settled_={};index_=firstThumb_=lastThumb_=extraFirst_=extraLast_=-1;
     items_.clear();filtered_.clear();images.demand({});images.clearFailures();
     scanning=true;
     sequence_=browser.open(browse);dirty_=true;
@@ -105,6 +106,7 @@ void Workspace::reload(bool force) {
     next.refresh=force;images.clearFailures();sequence_=browser.open(std::move(next));dirty_=true;
 }
 bool Workspace::matches(const Item& it) const {
+    if(filter.quick&&!marks.inQuick(*it.photo))return false;
     return !filter.active() || filter.match(it,filter.needsMark()?marks.get(*it.photo):Mark{});
 }
 void Workspace::append(std::vector<Item>&& items) {
@@ -229,23 +231,29 @@ void Workspace::refilter(bool keep,PhotoPtr target) {
     dirty_=true;
 }
 void Workspace::filterText(std::wstring text) {
+    pausedFilter_.reset();
     filter.query=lower(std::move(text));
     refilter(false);
 }
 void Workspace::single() {
-    bool returning=state.grid||split();
+    bool returning=state.grid||state.survey||split();
     comparisonGroup_.clear();
-    if(state.grid && primary()){detailed_=false;settled_=Clock::now()+70ms;}
+    if((state.grid||state.survey) && primary()){detailed_=false;settled_=Clock::now()+70ms;}
+    state.survey=false;surveyIndices_.clear();
     state.grid=state.help=state.searching=state.compare=false;
     otherIndex_=-1;activeLeft_=false;otherFrame.reset();otherIssue.clear();
     if(returning&&!state.hand)state.selection.localHistogram=true;
     if(returning&&!state.roi.valid())loadCropRegion();
 }
+void Workspace::resumePair(PhotoPtr fixed,int hint,bool left){
+    restoreOther(fixed,hint,left);
+    demand();updateFrame();dirty_=true;
+}
 void Workspace::restoreOther(const PhotoPtr& fixed,int hint,bool left) {
     Position target;
     target.photo=fixed;target.hint=hint;
     int pos=locate(target);
-    if(pos<0 || pos==index_ || jpeg_ || state.grid) {
+    if(pos<0 || pos==index_ || jpeg_ || state.grid || state.survey) {
         otherIndex_=-1;activeLeft_=false;otherFrame.reset();otherIssue.clear();
         return;
     }
@@ -253,6 +261,10 @@ void Workspace::restoreOther(const PhotoPtr& fixed,int hint,bool left) {
 }
 int Workspace::stepTo(int target,int direction) const {
     if(!count())return -1;
+    if(state.survey){
+        for(int i=std::clamp(target,0,count()-1);has(i);i+=direction)if(picked(i))return i;
+        return index_;
+    }
     if(split()&&!comparisonGroup_.empty()){
         auto group=stack(index_);
         if(group&&group==stack(otherIndex_)&&group->key==comparisonGroup_){
@@ -318,9 +330,10 @@ void Workspace::changed(bool selection) {
     if(state.grid)detailed_=true;
     demand();updateFrame();dirty_=true;
 }
-void Workspace::thumbnails(int first,int last,int margin) {
-    if(firstThumb_==first && lastThumb_==last && thumbMargin_==margin) return;
+void Workspace::thumbnails(int first,int last,int margin,int extraFirst,int extraLast) {
+    if(firstThumb_==first && lastThumb_==last && thumbMargin_==margin && extraFirst_==extraFirst && extraLast_==extraLast)return;
     firstThumb_=first;lastThumb_=last;thumbMargin_=margin;
+    extraFirst_=extraFirst;extraLast_=extraLast;
     demand();
 }
 void Workspace::demand() {
@@ -328,7 +341,11 @@ void Workspace::demand() {
     std::vector<Need> tasks;
     tasks.reserve(96);
     auto p=display();
-    if(state.grid) {
+    if(state.survey){
+        int start=surveyStart(),end=std::min(int(surveyIndices_.size()),start+surveyPageSize);
+        tasks.push_back({primary(),Quality::Fast});
+        for(int i=start;i<end;++i)tasks.push_back({item(surveyIndices_[i])->photo,Quality::Fast});
+    }else if(state.grid) {
         // No invisible RAW, loupe, or neighbour work in the contact sheet.
         tasks.push_back({primary(),Quality::Thumb});
         if(scanning&&firstThumb_<0)for(int i=0;i<std::min(48,count());++i)
@@ -378,6 +395,7 @@ void Workspace::demand() {
                 tasks.push_back({item(n)->photo,Quality::Thumb});
         };
         thumbs(firstThumb_,lastThumb_+1);
+        if(extraFirst_>=0)thumbs(extraFirst_,extraLast_+1);
         thumbs(lastThumb_+1,lastThumb_+1+thumbMargin_);
         thumbs(firstThumb_-thumbMargin_,firstThumb_);
     }
@@ -389,7 +407,7 @@ void Workspace::askFull() {
     updateFrame();
 }
 bool Workspace::wantsRaw(const PhotoPtr& p) const {
-    if(!p || !p->meta.raw || state.compare || state.grid)return false;
+    if(!p || !p->meta.raw || state.compare || state.grid || state.survey)return false;
     // A small embedded JPEG is enough for browsing. Use the bounded RAW
     // workers only when the visible photo needs real pixels for inspection.
     return state.develop || state.look ||
@@ -398,6 +416,7 @@ bool Workspace::wantsRaw(const PhotoPtr& p) const {
 Loaded Workspace::preview(const PhotoPtr& p,bool full) {
     if(!p)return {};
     if(state.grid)return images.get(p,Quality::Thumb);
+    if(state.survey)return images.get(p,Quality::Fast);
     Loaded result;
     std::wstring problem;
     if(wantsRaw(p)) {
@@ -440,7 +459,7 @@ bool Workspace::markable() const {
     return !deselected_ && p && p->meta.raw && !state.locked && p->cache==presented_ && !presented_.empty();
 }
 CubePtr Workspace::applied(bool other) const {
-    if(state.compare || state.grid) return {};
+    if(state.compare || state.grid || state.survey) return {};
     auto p=other?otherPhoto():display();
     if(!p || !p->meta.raw) return state.jpegGrade;
     const auto& current=other?otherFrame:frame;
@@ -572,7 +591,7 @@ bool Workspace::applyBatch(Mark request,Change kind,unsigned bits,int delta) {
 bool Workspace::apply(Mark mark,Change kind,int delta,bool advance) {
     if(deselected_){feedback(L"请先选择照片");return false;}
     if(!raw() || state.locked || (!batchMarks()&&!markable())) {
-        feedback(state.locked?L"防误标已开启，按 L 解锁":!raw()?L"仅 RAW 支持选片标记":L"请等待当前照片显示");
+        feedback(state.locked?state.unlockHint():!raw()?L"仅 RAW 支持选片标记":L"请等待当前照片显示");
         return false;
     }
     unsigned bits=kind==Change::Stars?Rating:kind==Change::Color?Label:Pick;
@@ -704,7 +723,12 @@ void Workspace::run(Action a) {
     dirty_=true;
     if(a.id>=Command::StackMenu){stackAction(a);return;}
     auto& s=state;
+    if(s.survey&&(a.id==Command::Embedded||a.id==Command::Develop||a.id==Command::Look||
+        a.id==Command::Preset||a.id==Command::Fit||a.id==Command::Actual||a.id==Command::Area||
+        a.id==Command::Jpeg||a.id==Command::Jump))single();
     auto label=mark();
+    if(a.id==Command::ResetFilter || a.id==Command::FlagFilter || a.id==Command::StarsFilter ||
+       a.id==Command::ColorFilter || a.id==Command::PairFilter)pausedFilter_.reset();
     std::optional<PreviewState> oldPreview;
     if(a.id==Command::Embedded || a.id==Command::Develop || a.id==Command::Look ||
        a.id==Command::Preset || a.id==Command::ClearCube || a.id==Command::ResetGrade)
@@ -720,6 +744,26 @@ void Workspace::run(Action a) {
         if(marks.flush(true))feedback(L"标记缓存已更新");else feedback(marks.problem());
         return;
     case Command::Backup:feedback(L"已备份标记缓存  ·  "+marks.backup().filename().native(),3600);return;
+    case Command::KeyLayout:
+        marks.setting("keyboard.layout",s.classic?L"2.1":L"classic");
+        s.classic=!s.classic;s.lights=0;s.info=0;s.gridStyle=1;
+        s.toolbar=s.filterBar=true;s.panelsHidden=false;
+        if(pausedFilter_){filter=*pausedFilter_;pausedFilter_.reset();refilter();}
+        feedback(s.classic?L"已使用 Lightroom Classic 键位":L"已使用 Alpha 2.1 键位");return;
+    case Command::QuickAdd:case Command::QuickClear:editQuick(a.id==Command::QuickClear,a.advance);return;
+    case Command::QuickShow:
+        pausedFilter_.reset();
+        filter.quick=!filter.quick;s.filterBar=true;refilter();
+        feedback(filter.quick?std::format(L"当前来源的快速收藏  ·  {} 张   Ctrl+B 返回",count()):L"已返回全部照片");return;
+    case Command::ToggleFilters:
+        if(pausedFilter_){filter=*pausedFilter_;pausedFilter_.reset();feedback(L"已恢复筛选");}
+        else if(filter.active()){pausedFilter_=filter;filter={};feedback(L"已暂停筛选   ·   Ctrl+L 恢复");}
+        else{feedback(L"尚未设置筛选条件");return;}
+        refilter();return;
+    case Command::Survey:
+        if(pickedCount()<2){feedback(L"先用 Ctrl 或 Shift 选择至少两张照片，再按 N");return;}
+        single();s.survey=true;s.fit();s.useHand(true);s.resetRegion();jpeg_.reset();
+        rangeEnd_=-1;updateSurvey();break;
     case Command::Grid:{
         bool entering=!s.grid;
         single();
@@ -776,9 +820,13 @@ void Workspace::run(Action a) {
         for(auto& i:filtered_)i=total()-1-i;
         if(index_>=0)index_=count()-1-index_;
         if(rangeEnd_>=0)rangeEnd_=count()-1-rangeEnd_;
+        updateSurvey();
         if(split())otherIndex_=count()-1-otherIndex_;
         demand();return;
-    case Command::Strip:s.strip=!s.strip;return;
+    case Command::Strip:
+        if(s.grid&&s.classic)s.gridStrip=!s.gridStrip;
+        else s.strip=!s.strip;
+        return;
     case Command::Sidebar:s.panel=!s.panel;return;
     case Command::Focus:
         s.focus=!s.focus;
@@ -847,6 +895,19 @@ void Workspace::run(Action a) {
         if(!frame || s.grid || split())return;
         auto before=position();
         auto& options=s.selection;
+        if(a.id==Command::RatioFlip&&s.classic&&!options.locked&&!s.hand){
+            if(s.roi.valid()){
+                // Swap the real pixel spans without applying a preset first.
+                // This preserves free cropping and creates one undo step.
+                auto size=imageSize();
+                Aspect flipped{int(std::round(s.roi.h*size.h)),int(std::round(s.roi.w*size.w))};
+                if(!flipped.valid()||flipped.w==flipped.h)return;
+                s.roi=fitAspect(s.roi,size,flipped,s.roiAngle);
+                if(s.roi!=before.roi)commitRegion(Change::Ratio,std::move(before));
+                return;
+            }
+            options.locked=true;
+        }
         if(a.id==Command::RatioLock)options.locked=!options.locked;
         else if(!options.locked)return;
         else if(a.id==Command::RatioFlip)options.flip();
@@ -869,7 +930,7 @@ void Workspace::run(Action a) {
     case Command::ResetFilter:filter={};s.searching=false;refilter();return;
     case Command::Lock:
         s.locked=!s.locked;
-        feedback(s.locked?L"防误标已开启  ·  L 解锁":L"防误标已解除",1250);
+        feedback(s.locked?s.unlockHint():L"防误标已解除",1250);
         marks.setting("lock",s.locked?L"1":L"0");return;
     case Command::Flag:case Command::Stars:case Command::Color:
     case Command::StepStars:case Command::StepFlag:{

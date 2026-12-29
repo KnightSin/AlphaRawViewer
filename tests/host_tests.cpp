@@ -190,10 +190,10 @@ int child(const fs::path& path,const fs::path& data,int kind,bool software,Resul
             key(h,VK_ESCAPE);stage++;
         }else if(stage==13 && !m.state.roi.valid() && m.state.hand){
             CHECK(!m.state.selection.localHistogram);
-            key(h,'L');key(h,'X');key(h,'0');stage++;
+            CHECK(ui.key('L',true,false,false,true));key(h,'X');key(h,'0');stage++;
         }else if(stage==14&&m.state.locked){
             CHECK(m.mark()==Mark{4,3,1});
-            key(h,'L');
+            CHECK(ui.key('L',true,false,false,true));
             key(h,'5');
             stage++;
             times.close=stamp();PostMessageW(h,WM_CLOSE,0,0);

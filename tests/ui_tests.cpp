@@ -10,6 +10,7 @@ static void exercise(const fs::path& src,const fs::path& output) {
     Graphics gpu(nullptr,1366,768,96);
     std::cout<<"GPU: "<<utf8(gpu.deviceName())<<" "<<utf8(gpu.diagnostics())<<"\n";
     Workspace model(data);
+    model.state.classic=false; // Regression coverage for the selectable Alpha 2.1 key layout.
     PhotoView ui(model);
     auto& s=model.state;
     auto draw=[&](std::wstring_view name=L""){

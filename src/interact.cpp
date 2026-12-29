@@ -30,7 +30,9 @@ void PhotoView::showHint() {
         tipTime_=Clock::now()+540ms;
 }
 void PhotoView::startSearch() {
-    if(!layout.filters.valid()) {m.feedback(L"请先打开照片或开始全盘搜索");return;}
+    if(!m.total()&&!m.filter.active()) {m.feedback(L"请先打开照片或开始全盘搜索");return;}
+    if(m.state.immersive)screen(Command::ScreenNormal);
+    m.state.panelsHidden=false;m.state.filterBar=true;
     if(lower(searchInput_)!=m.filter.query)searchInput_=m.filter.query;
     m.state.searching=true;selectAll_=true;caret_=int(searchInput_.size());
 }
@@ -51,6 +53,7 @@ void PhotoView::input(std::wstring_view input) {
     if(changed)editQuery();
 }
 void PhotoView::resetPosition() {
+    returnView_=Command::None;returnFixed_.reset();
     panel_={};
     dismissCropMenu();
     scroll_=gridScroll_=0;stripStart_=0;lastIndex_=-1;previousCount_=0;
@@ -67,6 +70,11 @@ void PhotoView::action(Action command) {
     }
     if(command.id>=Command::StackMenu){organizeAction(command);return;}
     auto& s=m.state;
+    if(s.immersive && (command.id==Command::Grid||command.id==Command::SideBySide||
+        command.id==Command::Survey||command.id==Command::Area||command.id==Command::Fullscreen)){
+        returnView_=Command::None;screen(Command::ScreenNormal);
+        if(command.id==Command::Fullscreen)return;
+    }
     if(drag_==Drag::Roi&&command.id!=Command::CropGuide)cancelDrag();
     hoverReady_=false;tipTime_=never;
     if(command.id!=Command::Search && command.id!=Command::ClearSearch && command.id!=Command::Back)
@@ -84,6 +92,30 @@ void PhotoView::action(Action command) {
     default:dismissCropMenu();break;
     }
     switch(command.id) {
+    case Command::KeyLayout:
+        if(s.immersive)screen(Command::ScreenNormal);
+        autoAdvance_=false;helpPage_=0;break;
+    case Command::Help:helpPage_=0;break;
+    case Command::HelpPage:helpPage_=command.value;return;
+    case Command::ScreenPreview:case Command::ScreenClean:case Command::ScreenNormal:screen(command.id);return;
+    case Command::AllPanels:s.panelsHidden=!s.panelsHidden;return;
+    case Command::Toolbar:s.toolbar=!s.toolbar;return;
+    case Command::FilterBar:s.filterBar=!s.filterBar;s.panelsHidden=false;return;
+    case Command::Lights:s.lights=command.value==2?(s.lights==1?0:1):(s.lights+command.value+3)%3;return;
+    case Command::InfoOverlay:
+        s.info=command.value?(s.info?0:infoLast_):(s.info+1)%3;
+        if(s.info)infoLast_=s.info;
+        return;
+    case Command::GridStyle:s.gridStyle=command.value?!s.gridStyle:(s.gridStyle+1)%3;return;
+    case Command::Strip:case Command::Sidebar:
+        if(s.panelsHidden){
+            s.panelsHidden=false;
+            if(command.id==Command::Sidebar)s.panel=true;
+            else if(s.grid)s.gridStrip=true;
+            else s.strip=true;
+            return;
+        }
+        break;
     case Command::OpenFolder:case Command::OpenFile:case Command::LoadCube:case Command::Menu:
     case Command::Minimize:case Command::Maximize:case Command::Close:case Command::Fullscreen:
     case Command::Reveal:case Command::DataFolder:case Command::Restore:case Command::CopyName:
@@ -105,7 +137,7 @@ void PhotoView::action(Action command) {
     default:break;
     }
     m.run(command);
-    if(command.id==Command::Undo || command.id==Command::Redo){
+    if(command.id==Command::Undo || command.id==Command::Redo || command.id==Command::ToggleFilters || command.id==Command::KeyLayout){
         if(m.filter.query!=lower(searchInput_))searchInput_=m.filter.query;
         caret_=int(searchInput_.size());selectAll_=false;
     }
@@ -206,7 +238,12 @@ bool PhotoView::press(float x,float y,bool twice,bool middle,bool shift,bool ctr
         return true;
     }
     auto& s=m.state;
-    if(s.help){action({Command::Help});return true;}
+    if(s.help){
+        if(auto h=at(x,y);h&&(h->action.id==Command::HelpPage||h->action.id==Command::KeyLayout))action(h->action);
+        else action({Command::Help});
+        return true;
+    }
+    if(s.lights==2&&!layout.canvas.contains(x,y)){s.lights=0;return true;}
     if(cropPopup_.open()) {
         auto target=at(x,y);
         auto id=target?target->action.id:Command::None;
@@ -234,7 +271,7 @@ bool PhotoView::press(float x,float y,bool twice,bool middle,bool shift,bool ctr
                 action(h->action);return true;
             }
             if(s.locked && (h->action.id==Command::Lock||h->action.id==Command::Stars||
-                h->action.id==Command::Color||h->action.id==Command::Flag))m.feedback(L"防误标已开启  ·  L 解锁");
+                h->action.id==Command::Color||h->action.id==Command::Flag))m.feedback(s.unlockHint());
             return true;
         }
         if((ctrl||shift) && (h->action.id==Command::Select || h->action.id==Command::StackToggle)){
@@ -245,7 +282,7 @@ bool PhotoView::press(float x,float y,bool twice,bool middle,bool shift,bool ctr
             // Clicking a selected image activates it. Its outer cell border
             // is the explicit gesture for keeping this photo alone.
             auto box=h->box;
-            if(m.pickedCount() && !inset(box,4).contains(x,y))m.run({Command::StackClear});
+            if(m.pickedCount() && !s.survey && !inset(box,4).contains(x,y))m.run({Command::StackClear});
             action({twice?Command::Enter:Command::Select,h->action.value});return true;
         }
         if((h->action.id==Command::Grid && s.grid) || (h->action.id==Command::SideBySide && m.split()))return true;
@@ -305,6 +342,8 @@ bool PhotoView::release(float x,float y,bool shift) {
     if(h&&h->enabled&&command.id!=Command::None&&command==h->action){
         if(command.id==Command::Stars && m.commonMark().stars==command.value)command.value=0;
         if(command.id==Command::Color && m.commonMark().color==command.value)command.value=0;
+        if(m.state.classic&&(command.id==Command::Stars||command.id==Command::Color||command.id==Command::Flag))
+            command.advance=autoAdvance_!=shift;
         action(command);
     }
     return true;
@@ -376,7 +415,8 @@ void PhotoView::wheel(float x,float y,float delta,bool ctrl,bool shift) {
     }
     zoom(x,y,current*std::pow(1.22f,delta));
 }
-bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt) {
+bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt,bool caps) {
+    capsState(caps);
     if(organizing())return panelKey(k,ctrl);
     auto& s=m.state;
     if(ratioOpen())return ratioKey(k,ctrl,shift);
@@ -391,9 +431,16 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt) {
         return true;
     }
     if(k==VK_SHIFT || k==VK_LSHIFT || k==VK_RSHIFT)return modifier(true);
+    if(k==VK_CAPITAL&&s.classic&&!s.searching&&!s.help){
+        m.feedback(caps?L"自动前进已开启  ·  按住 Shift 暂停一次":L"自动前进已关闭",1250);return true;
+    }
     auto go=[&](Command command,int value=0){action({command,value,repeat});return true;};
-    if(k==VK_F1)return go(Command::Help);
-    if(s.help){if(k==VK_ESCAPE||k==VK_RETURN)go(Command::Help);return true;}
+    if(k==VK_F1 || (ctrl&&k==VK_OEM_2))return repeat||go(Command::Help);
+    if(s.help){
+        if(k==VK_ESCAPE||k==VK_RETURN)go(Command::Help);
+        else if(s.classic&&(k==VK_LEFT||k==VK_RIGHT||k==VK_TAB))helpPage_=1-helpPage_;
+        return true;
+    }
     if(k==VK_ESCAPE&&dragging()){
         bool region=drag_==Drag::Roi;
         cancelDrag();
@@ -401,10 +448,19 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt) {
         return true;
     }
     if(dragging() && ctrl && (k=='Z' || k=='Y'))return true;
+    if(k==VK_ESCAPE&&!s.searching&&s.classic){
+        if(s.lights){s.lights=0;return true;}
+        if(s.immersive||fullscreen)return go(Command::ScreenNormal);
+        if(s.compare)return go(Command::Compare);
+        if(s.survey||m.split())return go(Command::Grid);
+        if(s.hand&&!s.grid&&s.zoom>0)return go(Command::Fit);
+        if(s.hand&&!s.grid&&m.primary())return go(Command::Grid);
+        if(s.grid&&!m.pickedCount())return true;
+    }
     if(k==VK_ESCAPE&&!s.hand&&!s.searching&&!s.grid&&!m.split()&&!s.compare)return go(Command::ExitArea);
     if(k==VK_ESCAPE&&!s.searching&&!m.split()&&m.pickedCount())return go(Command::StackClear);
     if(k==VK_ESCAPE)return go(Command::Back);
-    if(ctrl&&k=='F')return go(shift?Command::Library:Command::Search);
+    if(ctrl&&k=='F'&&!alt&&(!shift||!s.classic))return go(shift?Command::Library:Command::Search);
     if(s.searching) {
         auto& text=searchInput_;
         if(k==VK_RETURN || k==VK_TAB){s.searching=false;return true;}
@@ -437,6 +493,7 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt) {
         }
         return true;
     }
+    if(s.classic&&classicKey(k,ctrl,shift,repeat,alt))return true;
     if(ctrl&&alt){
         if(k=='A'&&!shift)return go(Command::SelectFlagged);
         if(k=='D'&&shift)return go(Command::KeepFlagged);
@@ -496,7 +553,7 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt) {
     if(k>=VK_NUMPAD0&&k<=VK_NUMPAD9)k='0'+k-VK_NUMPAD0;
     auto mark=[&](Command id,int value){
         if(id==Command::Color && m.commonMark().color==value)value=0;
-        action({id,value,false,shift});return true;
+        action({id,value,false,shift!=autoAdvance_});return true;
     };
     if(k>='0'&&k<='5')return mark(Command::Stars,int(k-'0'));
     if(k>='6'&&k<='9')return mark(Command::Color,int(k-'5'));
@@ -546,6 +603,7 @@ void PhotoView::drawHelp(){
     icon(Icon::Logo,card.x+33,card.y+32,21,accent);
     g().text(L"Alpha RAW Viewer     快捷键",{card.x+54,card.y+10,272,43},16,high,Align::Left,true);
     button({card.x+card.w-50,card.y+18,28,26},{Command::Help},L"",Icon::Close,false,true,L"关闭   Esc");
+    if(m.state.classic){classicHelp(card);return;}
     constexpr int columnRows=19;
     std::array<std::pair<std::wstring_view,std::wstring_view>,columnRows*2> rows{{
         {L"Ctrl + O",L"打开文件夹"},{L"Ctrl + Shift + O",L"打开照片"},{L"Ctrl + Shift + F",L"搜索全盘 RAW"},
@@ -577,7 +635,9 @@ void PhotoView::drawHelp(){
         g().text(rows[i].first,{x,y+2,113,step-5},11.5f,accent,Align::Middle,true);
         g().text(rows[i].second,{x+127,y,(width-20)/2-148,step},12,high);
     }
-    g().text(L"R 裁切，拖圆柄旋转，双击归零，[ ] 微调。松手写入 XMP。O 切换辅助线。Esc 返回浏览。Q 临时框选不写盘。",{card.x+24,card.y+h-45,width-48,34},12,mid);
+    g().text(L"Alpha 2.1 键位     ·     R 裁切，松手写入 XMP。Q 临时框选不写盘。",{card.x+24,card.y+h-45,width-224,34},12,mid);
+    button({card.x+width-210,card.y+h-41,193,26},{Command::KeyLayout},
+        L"切换到 Lightroom Classic 键位",Icon::None,false,true,{},accent,11.5f);
 }
 void PhotoView::previewTip(const Hit& h){
     // Anchor to the control, so pointer movement can't cover the selected mode.

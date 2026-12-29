@@ -11,6 +11,7 @@ void exercise(const fs::path& src,const fs::path& out,bool software) {
     Graphics gpu(nullptr,1366,768,96,software);
     std::cout<<"Device "<<utf8(gpu.deviceName())<<std::endl;
     Workspace m(temp.path/L"data");
+    m.state.classic=false; // Keep checking original comparison shortcuts including Tab.
     PhotoView ui(m);
     auto& s=m.state;
     auto& l=ui.layout;

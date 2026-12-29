@@ -32,12 +32,12 @@ using Publish=std::function<void(Message&&)>;
 struct Filter {
     std::wstring query;
     int stars=0, color=0;
-    bool paired=false;
+    bool paired=false,quick=false;
     bool operator==(const Filter&) const=default;
     void toggleFlag(int flag) {flagMask_^=flagBit(flag);}
     bool flagSelected(int flag) const {return (flagMask_&flagBit(flag))!=0;}
     bool needsMark() const {return restrictsFlags()||stars||color;}
-    bool active() const {return !query.empty()||flagMask_||stars||color||paired;}
+    bool active() const {return !query.empty()||flagMask_||stars||color||paired||quick;}
     bool match(const Item&,Mark) const;
 private:
     // The photo still has one flag. Keep all three switches independent, even

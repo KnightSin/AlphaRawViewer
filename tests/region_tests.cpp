@@ -263,22 +263,22 @@ struct Viewer {
         undo();CHECK(m.primary()==a && s.roi==old && m.mark()==Mark{4,3,1});
         notice(L"region-photo-undo-1366",-1,L"DSC02418.ARW");
         ready();
-        press('L');CHECK(!m.canUndo() && m.canRedo());
+        CHECK(ui.key('L',true,false,false,true));CHECK(!m.canUndo() && m.canRedo());
         undo();CHECK(m.toast.find(L"防误标")!=m.toast.npos && m.mark()==Mark{4,3,1});
         redo();CHECK(m.primary()==b && !s.roi.valid() && m.canUndo());
         undo();CHECK(m.primary()==a && s.roi==old && !m.canUndo());
-        press('L');ready();
+        CHECK(ui.key('L',true,false,false,true));ready();
         undo();CHECK(m.mark()==Mark{4,3,0} && s.roi==old);
         undo();CHECK(m.mark()==Mark{4,0,0});undo();CHECK(m.mark()==Mark{});
         redo();redo();redo();CHECK(m.mark()==Mark{4,3,1} && m.canRedo());
         press('P');CHECK(m.canRedo());
         press('5');CHECK(!m.canRedo() && m.mark().stars==5);
-        press('G');press('I');CHECK(s.grid && !s.panel);
+        press('G');press(VK_F8);CHECK(s.grid && !s.panel);
         click(Command::Select,0);CHECK(m.index()==0);
         click(Command::Undo);CHECK(m.primary()==a && s.grid && s.roi==old);
         click(Command::Redo);CHECK(m.index()==0 && s.grid);
         notice(L"region-grid-1366",1,L"DSC02415.ARW");
-        press('I');control(Command::HistScope,1,false);
+        press(VK_F8);control(Command::HistScope,1,false);
         press('E');ready();
         press(VK_RIGHT);press(VK_RIGHT,false,false,true);press(VK_RIGHT,false,false,true);
         CHECK(m.index()==3);undo();CHECK(m.index()==0);redo();CHECK(m.index()==3);
@@ -286,7 +286,7 @@ struct Viewer {
         undo();CHECK(m.index()==3);redo();redo();CHECK(m.index()==1);
         m.open({gallery/L"DSC02418.ARW"});ready();
         CHECK(m.primary()==a && m.hasPair() && m.markable());
-        press(VK_SPACE);ready();CHECK(m.pairedView());
+        press(VK_SPACE,false,true);ready();CHECK(m.pairedView());
         undo();CHECK(!m.pairedView() && m.primary()==a);redo();CHECK(m.pairedView());
         m.open({a->path});ready();CHECK(!m.pairedView());
         undo();CHECK(m.pairedView());redo();CHECK(!m.pairedView());
@@ -310,6 +310,7 @@ struct Viewer {
         undo();CHECK(m.primary()->cache==a->cache);
         ready();click(Command::StarsFilter,5);
         CHECK(m.count()==1 && m.primary()->cache==a->cache);
+        if(s.hand)press('R'); // E returns to browsing in the Classic layout.
         auto im=ui.layout.image;
         drag(im.cx(),im.cy(),im.w*.25f,im.h*.25f);
         auto saved=s.roi;CHECK(saved.valid());
@@ -342,7 +343,7 @@ struct Viewer {
         // Only these isolated fixture copies are renamed/replaced.
         const auto arw=gallery/L"DSC02418.ARW",jpeg=gallery/L"DSC02418.JpG";
         m.open({arw,Source::Folder,{},false,false});ready();
-        press(VK_SPACE);ready();CHECK(m.pairedView());undo();ready();
+        press(VK_SPACE,false,true);ready();CHECK(m.pairedView());undo();ready();
         fs::rename(jpeg,gallery.parent_path()/L"archived.jpg");
         fs::copy_file(gallery/L"旁观.jpeg",jpeg);
         redo();CHECK(!m.pairedView() && !m.canRedo() && m.toast.find(L"跳过")!=m.toast.npos);

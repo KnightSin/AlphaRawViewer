@@ -15,6 +15,8 @@ enum class Command {
     Back,More,TogglePanel,Sort,HistChannel,CopyName,
     RatioLock,RatioMenu,RatioPreset,RatioFlip,RatioField,RatioApply,HistScope,ExitArea,CropPreview,CropFrame,
     GuideMenu,CropGuide,RotateCrop,StraightenPreview,
+    KeyLayout,HelpPage,Survey,QuickAdd,QuickShow,QuickClear,ToggleFilters,FilterBar,
+    AllPanels,Toolbar,Lights,InfoOverlay,GridStyle,ScreenPreview,ScreenClean,ScreenNormal,
     StackMenu,StackSettings,StackToggle,StackAuto,StackInterval,StackExpand,StackCollapse,StackGroup,StackDissolve,
     StackCover,StackCompare,StackSelect,StackRange,StackAddRange,ExtendRange,StackClear,
     SelectAll,SelectNone,DropActive,SelectFlagged,KeepFlagged,
@@ -31,6 +33,9 @@ struct Action {
 enum class Guide { Thirds, Golden, Grid, Off, Count };
 enum class CropSync { Idle, Writing, Saved };
 struct ViewState {
+    bool classic=true,toolbar=true,filterBar=true,panelsHidden=false,immersive=false,survey=false,gridStrip=false;
+    int lights=0,info=0,gridStyle=1;
+    const wchar_t* unlockHint() const {return classic?L"防误标已开启，按 Ctrl+Alt+L 解锁":L"防误标已开启，按 L 解锁";}
     bool grid=false,panel=true,strip=true,focus=true,locked=false,hand=true;
     bool develop=false,compare=false,help=false,searching=false,reverse=false;
     bool keepZoom=false,temporary=false;
@@ -66,7 +71,7 @@ const wchar_t* previewSource(const Frame& frame,bool raw);
 
 class Workspace {
     friend struct WorkspaceFixture;
-    enum class Change { Photo,Companion,Stars,Color,Flag,Create,Replace,Move,Resize,Rotate,Clear,Ratio,Preview,Files };
+    enum class Change { Photo,Companion,Stars,Color,Flag,Create,Replace,Move,Resize,Rotate,Clear,Ratio,Preview,Files,Quick };
     struct Position {
         PhotoPtr photo,peer;
         int hint=-1;
@@ -98,6 +103,8 @@ class Workspace {
         std::shared_ptr<MovePlan> files;
         std::shared_ptr<Edit> edit;
         std::vector<BatchItem> batch;
+        std::vector<std::string> quickIds;
+        bool added=false;
         bool changesMark() const {return bool(edit)||!batch.empty();}
         bool changesRegion() const {return kind>=Change::Create && kind<=Change::Ratio;}
     };
@@ -123,6 +130,7 @@ class Workspace {
     bool closing_=false,refreshing_=false,direct_=false;
     bool dirty_=false;
     int direction_=1,firstThumb_=-1,lastThumb_=-1,thumbMargin_=3;
+    int extraFirst_=-1,extraLast_=-1;
     Clock::time_point settled_{},rescan_{},toastEnd_{},xmpRetry_{};
     std::deque<UndoEntry> undo_,redo_;
     std::vector<Item> items_;
@@ -134,6 +142,10 @@ class Workspace {
     bool deselected_=false,filmBatch_=false;
     int rangeEnd_=-1;
     mutable std::optional<Mark> commonMark_;
+    std::optional<Filter> pausedFilter_;
+    std::vector<int> surveyIndices_;
+    void updateSurvey();
+    void editQuick(bool clear,bool advance);
     std::unordered_map<std::string,Metadata> metadata_;
     void storeMetadata(const Photo&,const Metadata&);
     void inspectXmp(PhotoPtr,SyncOp);
@@ -197,10 +209,10 @@ public:
     LabelSet labels;
     Metadata metadata(const Photo&) const;
     bool quickCrop() const {
-        return !state.hand&&!state.temporary&&!state.grid&&!split()&&raw()&&!jpeg_;
+        return !state.hand&&!state.temporary&&!state.grid&&!state.survey&&!split()&&raw()&&!jpeg_;
     }
     bool browsingRaw() const {
-        return state.hand&&!state.grid&&!split()&&raw()&&!jpeg_;
+        return state.hand&&!state.grid&&!state.survey&&!split()&&raw()&&!jpeg_;
     }
     bool hasViewableCrop() const;
     std::optional<std::array<Box,4>> cropOutline() const;
@@ -234,7 +246,11 @@ public:
     size_t pickedCount() const {return picked_.size();}
     bool deselected() const {return deselected_;}
     int selectionEnd() const {return has(rangeEnd_)?rangeEnd_:index_;}
-    bool batchMarks() const {return pickedCount()>1 && !split() && (state.grid || filmBatch_);}
+    bool batchMarks() const {return pickedCount()>1 && !split() && !state.survey && (state.grid || filmBatch_);}
+    bool filtersPaused() const {return pausedFilter_.has_value();}
+    static constexpr int surveyPageSize=12;
+    int surveyStart() const;
+    const auto& surveyIndices() const {return surveyIndices_;}
     Mark commonMark() const;
     size_t problemCount() const {return xmpErrors_.size();}
     const RatingResult* ratingProblem(int pos,bool any=false) const;
@@ -254,7 +270,8 @@ public:
     void loadCube(const fs::path& path);
     void restore(const fs::path&);
     void select(int pos,bool repeat=false);
-    void thumbnails(int first,int last,int margin);
+    void resumePair(PhotoPtr fixed,int hint,bool left);
+    void thumbnails(int first,int last,int margin,int extraFirst=-1,int extraLast=-1);
     void askFull();
     Aspect imageSize(bool other=false) const;
     Aspect canvasSize(bool other=false) const;

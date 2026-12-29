@@ -5,6 +5,7 @@
 #include <deque>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace c2 {
 class Db {
@@ -58,6 +59,7 @@ class MarkStore {
     fs::path dir_;
     Db db_;
     Db prefs_;
+    std::unordered_set<std::string> quick_;
     std::unique_ptr<Db> migrationWriter_;
     std::unordered_map<std::string,Mark> legacy_;
     std::unordered_map<std::string,Mark> marks_;
@@ -81,6 +83,8 @@ public:
     bool saving() const;
     std::wstring problem() const;
     std::wstring setting(const std::string& key) const;
+    bool inQuick(const Photo& p) const {return quick_.contains(p.cache);}
+    void setQuick(const std::vector<std::string>& ids,bool add);
     void setting(std::string key,std::wstring value);
     fs::path backup();
     void prepareMigration();

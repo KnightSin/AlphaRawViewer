@@ -91,11 +91,11 @@ static void exercise(const fs::path& src,const fs::path& output) {
         key('Z',true,true);validate(0);
         CHECK(m.toast.find(steps[3].action)!=std::wstring::npos);
         if(w==1366)saveNotice(L"flag-redo");
-        key('L');key('P');key('X');validate(0);
+        CHECK(ui.key('L',true,false,false,true));key('P');key('X');validate(0);
         auto disabled=ui.find({Command::Flag,1});
         CHECK(disabled && !disabled->enabled);
         if(w==1366)save(L"flag-locked");
-        key('L');
+        CHECK(ui.key('L',true,false,false,true));
         std::cout<<w<<"x"<<h<<" @ "<<dpi<<" dpi PASS P / U / X / U keyboard, label and keycap clicks, tooltips, undo, redo, lock\n";
     }
     g.resize(1366,768,96);key('P');key('U');validate(0);
@@ -233,7 +233,7 @@ static void exercise(const fs::path& src,const fs::path& output) {
     toggle(0);toggle(-1);CHECK(m.count()==2);
     click({Command::ResetFilter});expect({});CHECK(ui.query().empty());
     m.toast.clear();ready();save(L"filter-reset");
-    key('L');toggle(0);expect({0});toggle(-1);expect({0,-1});key('L');
+    CHECK(ui.key('L',true,false,false,true));toggle(0);expect({0});toggle(-1);expect({0,-1});CHECK(ui.key('L',true,false,false,true));
     click({Command::ResetFilter});expect({});
     CHECK(m.marks.flush());
     std::cout<<"PASS visible compact filter row, scroll to camera metadata and return\n";

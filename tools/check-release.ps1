@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $Sample,
-    [string] $Archive = (Join-Path $PSScriptRoot '..\release\AlphaRawViewer-2.1.0-win-x64.zip')
+    [string] $Archive = (Join-Path $PSScriptRoot '..\release\AlphaRawViewer-2.2.0-win-x64.zip')
 )
 $ErrorActionPreference = 'Stop'
 $Archive = (Resolve-Path -LiteralPath $Archive).ProviderPath

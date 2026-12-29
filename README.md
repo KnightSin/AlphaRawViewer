@@ -2,11 +2,11 @@
 
 **面向索尼全系列相机的轻量、高性能 Windows RAW 选片软件。**
 
-用方向键快速翻片，把连拍收成一组，挑两张同步放大看焦点，再批量打星、标色，逐张裁切。标记与裁切保存在同名 XMP 中，方便接着在 Lightroom Classic 里处理。便携版 ZIP 约 2.93 MB。
+用方向键快速翻片，把连拍收成一组，挑两张同步放大看焦点，再批量打星、标色，逐张裁切。标记与裁切保存在同名 XMP 中，方便接着在 Lightroom Classic 里处理。
 
 项目持续扩展对索尼 α 全画幅与 APS-C、NEX、ZV、Cyber-shot 和早期 A 卡口机型的支持。当前已检查 **104 款机型**的文件头，其中 **19 款**完成了整张 RAW 显影测试。请在[机型验证记录](docs/compatibility.md)中查看具体型号和测试范围。
 
-**Windows 10 / 11 x64** · **v2.1.0** · [操作手册](docs/guide.md) · [从源码构建](#从源码构建) · [反馈机型兼容问题](https://github.com/KnightSin/AlphaRawViewer/issues/new?template=camera-compatibility.md) · [MIT](LICENSE)
+**Windows 10 / 11 x64** · **v2.2.0** · 便携版 ZIP 约 2.95 MB · [操作手册](docs/guide.md) · [从源码构建](#从源码构建) · [反馈机型兼容问题](https://github.com/KnightSin/AlphaRawViewer/issues/new?template=camera-compatibility.md) · [MIT](LICENSE)
 
 ![Alpha RAW Viewer 双图对比。左侧固定组封面，右侧蓝框标出当前候选照片。](docs/images/compare.png)
 
@@ -19,10 +19,22 @@
 
 ## 从一组连拍中选出一张
 
-1. **打开照片**　把文件夹拖进窗口，或按 `Ctrl+O`。按 `Ctrl+Shift+F` 可在本机各盘查找 Sony RAW。缩略图取自机内 JPEG，放大时查看细节。
+1. **打开照片**　把文件夹拖进窗口，或按 `Ctrl+O`。按 `Ctrl+Alt+Shift+F` 可在本机各盘查找 Sony RAW。缩略图取自机内 JPEG，放大时查看细节。
 2. **收起相近的照片**　网格和胶片带共用连拍分组。点数字角标展开，右键可指定封面。可以调整自动分组间隔，也可以按住 `Ctrl` 多选后手动分组。配对的 RAW 和 JPEG 计作一张。
 3. **比较细节**　右键选择「组内对比」，左侧固定封面，右侧用方向键换片。滚轮和拖动会让两张照片同步缩放、平移。`J` 放大到相机记录的对焦位置，清晰度由你判断。
 4. **做出选择**　`P` 留用，`U` 清除旗标，`X` 排除。按 `1–5` 打星，`0` 清除星级。底部同时选「留用」和「无旗标」就能隐藏已排除的照片。排除不会删除文件。
+
+## Lightroom Classic 键位
+
+2.2 默认使用 [Lightroom Classic 的 Windows 选片快捷键](https://helpx.adobe.com/lightroom-classic/desktop/introduction-to-lightroom-classic/keyboard-shortcuts.html)。按 `Ctrl+/` 或 `F1` 打开快捷键表，左右键翻页。习惯旧键位时，可在帮助页切换回 Alpha 2.1，重启后仍然有效。
+
+在网格挑出一组照片，按 `N` 并排查看。点击照片右下角的 × 将它移出选区，原文件保留。只剩两张时按 `C` 对比，按 `↓` 交换左右，按 `↑` 把候选图放到左侧继续比较。按 `E` 返回单张，按 `Esc` 返回网格。
+
+![筛选视图中的五张照片。白框表示当前主照片，每张照片右下角都有移出选区按钮。](docs/images/survey.png)
+
+- **连续选片**　按 `Caps Lock` 开启单张打标后自动前进。按住 `Shift` 可以临时反转这次操作。
+- **快速收藏**　`B` 加入或移出收藏，`Ctrl+B` 查看当前来源中的收藏。收藏仅保存在本机。
+- **专心看图**　`F` 全屏预览，`L` 依次调暗、熄灯、恢复。按 `Tab` 切换侧栏，`Shift+Tab` 切换所有面板。
 
 ## 多选和批量整理
 
@@ -45,16 +57,18 @@
 | 想做什么 | 快捷键 |
 | --- | --- |
 | 网格、单张、对比 | `G` / `E` / `C` |
-| 比较指定的两张照片、切换操作对象 | `Ctrl` 单击第二张后按 `C` / `Tab` |
+| 比较指定的两张照片、切换操作对象 | `Ctrl` 单击第二张后按 `C` / 单击左图或右图 |
 | 全选当前结果、全不选、只选主照片 | `Ctrl+A` / `Ctrl+D` / `Ctrl+Shift+D` |
 | 组合照片、解除分组 | `Ctrl+G` / `Ctrl+Shift+G` |
 | 设置红、黄、绿、蓝、紫标签，再按一次清除 | `6` / `7` / `8` / `9` / `V` |
-| 切换机内预览与 RAW 预览、切换同拍 RAW 与 JPEG | `D` / `空格` |
+| RAW 预览、切换同拍 RAW 与 JPEG | `D` / `Shift+空格` |
 | 切图时保持放大位置、切换全图与局部直方图 | `K` / `Shift+H` |
-| 标红、黄、绿、蓝、紫 | `6` / `7` / `8` / `9` / `V` |
+| 胶片带、右侧栏、照片信息 | `F6` / `F8` / `I` |
+| 筛选栏、暂停或恢复筛选 | `\` / `Ctrl+L` |
+| 防误标、开关对焦框 | `Ctrl+Alt+L` / `Shift+J` |
 | 浏览时切换裁切预览、显隐只读裁切框 | `O` / `Shift+O` |
 | 后退、前进，包括切图和标记操作 | `Ctrl+Z` / `Ctrl+Shift+Z` |
-| 载入 `.cube` LUT、查看快捷键 | `Ctrl+L` / `F1` |
+| 载入 `.cube` LUT、查看快捷键 | `Ctrl+Alt+U` / `F1` |
 
 ## 哪些内容会写入磁盘
 

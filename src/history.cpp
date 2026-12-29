@@ -149,6 +149,7 @@ std::wstring Workspace::describe(const UndoEntry& step,bool forward) const {
     const auto& photo=step.changesMark()?step.before.photo:goal.peer?goal.peer:goal.photo;
     std::wstring action;
     switch(step.kind){
+    case Change::Quick:return std::format(L"{} {} 张照片",step.added==forward?L"加入快速收藏":L"移出快速收藏",step.quickIds.size());
     case Change::Files:return std::format(L"{}{} · {} 张",forward?L"移动":L"移回",
         step.files->selection?L"所选照片":L"整组",step.files->photos.size());
     case Change::Photo:action=L"选择照片";break;
@@ -194,7 +195,7 @@ std::wstring Workspace::historyHint(bool forward) const {
     auto& list=forward?redo_:undo_;
     std::wstring text=forward?L"前进   Ctrl+Shift+Z":L"后退   Ctrl+Z";
     if(list.empty())return text+L"   ·   暂无记录";
-    if(state.locked && list.back().changesMark())return text+L"   ·   防误标已开启，按 L 解锁";
+    if(state.locked && list.back().changesMark())return text+L"   ·   "+state.unlockHint();
     return text+L"   ·   "+describe(list.back(),forward);
 }
 bool Workspace::replayBatch(UndoEntry& entry,bool forward){
@@ -239,7 +240,19 @@ void Workspace::history(bool forward) {
         notify((forward?L"前进   ·   ":L"后退   ·   ")+describe(entry,forward));
         to.push_back(std::move(entry));from.pop_back();return;
     }
-    if(entry.changesMark() && state.locked){notify(L"防误标已开启，按 L 解锁后可恢复标记");return;}
+    if(entry.changesMark() && state.locked){notify(state.unlockHint());return;}
+    if(entry.kind==Change::Quick){
+        marks.setQuick(entry.quickIds,forward==entry.added);
+        if(filter.quick)refilter();
+        if(entry.before.photo!=entry.after.photo){
+            auto& target=forward?entry.after:entry.before;
+            if(target.photo && resolve(target)){
+                int pos=locate(target);
+                if(pos>=0)activate(pos);
+            }
+        }
+        notify(describe(entry,forward));to.push_back(std::move(entry));from.pop_back();return;
+    }
     if(!entry.batch.empty()){
         if(!replayBatch(entry,forward)){
             from.pop_back();notify(L"原片或标记已改变 · 已跳过整批操作");return;

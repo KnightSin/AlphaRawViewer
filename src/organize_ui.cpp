@@ -138,7 +138,7 @@ void PhotoView::drawOrganize(){
     bool jpeg=p.photo&&!p.photo->meta.raw;
     auto all=layout.all;
     float w=menu?(settings?244.f:multi?286.f:252.f):std::min(all.w-36.f,460.f);
-    float h=menu?(settings?170.f:multi?(jpeg?138.f:289.f):jpeg?81.f:240.f):move?346.f:206.f;
+    float h=menu?(settings?170.f:multi?(jpeg?165.f:316.f):jpeg?81.f:240.f):move?346.f:206.f;
     float x=menu?std::clamp(p.x,8.f,std::max(8.f,layout.canvas.w-w-8)):all.cx()-w/2;
     float y=menu?std::clamp(p.y,8.f,std::max(8.f,layout.bottom.y-h-8)):all.cy()-h/2;
     Box b{x,y,w,h};p.bounds=b;
@@ -196,8 +196,9 @@ void PhotoView::drawOrganize(){
             }
             row(Command::SelectionMove,0,start,Icon::Folder,L"移到新文件夹…\tCtrl+Shift+N",true,accent);
             row(Command::SideBySide,0,start+27,Icon::Split,L"对比所选照片\tC",!m.split());
-            if(!jpeg)row(Command::StackGroup,0,start+54,Icon::Plus,L"组合 / 合并分组\tCtrl+G");
-            row(Command::StackClear,0,start+(jpeg?54:81),Icon::Single,L"仅保留主照片\tCtrl+Shift+D");
+            row(Command::Survey,0,start+54,Icon::Survey,m.state.classic?L"多张筛选视图\tN":L"多张筛选视图",!m.state.survey);
+            if(!jpeg)row(Command::StackGroup,0,start+81,Icon::Plus,L"组合 / 合并分组\tCtrl+G");
+            row(Command::StackClear,0,start+(jpeg?81:108),Icon::Single,L"仅保留主照片\tCtrl+Shift+D");
         }else{
             row(Command::SelectionMove,0,40,Icon::Folder,L"移到新文件夹…\tCtrl+Shift+N",true,accent);
             if(!jpeg){

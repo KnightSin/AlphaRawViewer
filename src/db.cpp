@@ -61,7 +61,10 @@ MarkStore::MarkStore(const fs::path& dir,std::function<void()> notify)
     db_.sql(schema);
     prefs_.sql("PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;"
         "CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY,value TEXT NOT NULL);"
-        "CREATE TABLE IF NOT EXISTS migration(id TEXT PRIMARY KEY,stars INTEGER,color INTEGER,flag INTEGER);");
+        "CREATE TABLE IF NOT EXISTS migration(id TEXT PRIMARY KEY,stars INTEGER,color INTEGER,flag INTEGER);"
+        "CREATE TABLE IF NOT EXISTS quick(id TEXT PRIMARY KEY) WITHOUT ROWID;");
+    Statement quick(prefs_,"SELECT id FROM quick");
+    while(quick.row())quick_.insert(quick.string(0));
     Statement prior(db_,"SELECT name,value FROM settings");
     while(prior.row()){
         Statement put(prefs_,"INSERT OR IGNORE INTO settings VALUES(?,?)");
@@ -69,6 +72,17 @@ MarkStore::MarkStore(const fs::path& dir,std::function<void()> notify)
     }
     load();
     worker_=std::thread([this]{loop();});
+}
+void MarkStore::setQuick(const std::vector<std::string>& ids,bool add){
+    Transaction tx(prefs_);
+    Statement change(prefs_,add?"INSERT OR IGNORE INTO quick VALUES(?)":"DELETE FROM quick WHERE id=?");
+    for(const auto& id:ids){
+        change.bind(1,id);change.run();change.reset();
+    }
+    tx.commit();
+    for(const auto& id:ids){
+        if(add)quick_.insert(id);else quick_.erase(id);
+    }
 }
 MarkStore::~MarkStore(){
     flush();

@@ -20,9 +20,13 @@ constexpr FlagOption flagOptions[]{
 };
 inline Box inset(Box r,float dx,float dy){return {r.x+dx,r.y+dy,r.w-dx*2,r.h-dy*2};}
 inline Box inset(Box r,float size){return inset(r,size,size);}
+inline Box intersection(Box a,Box b){
+    auto x=std::max(a.x,b.x),y=std::max(a.y,b.y);
+    return {x,y,std::min(a.x+a.w,b.x+b.w)-x,std::min(a.y+a.h,b.y+b.h)-y};
+}
 }
 enum class Icon {
-    None,Logo,Folder,Photo,Refresh,Grid,Single,Split,Info,Strip,Crop,CropFrame,Move,Focus,Lock,Unlock,Help,
+    None,Logo,Folder,Photo,Refresh,Grid,Single,Split,Survey,Info,Strip,Crop,CropFrame,Move,Focus,Lock,Unlock,Help,
     Minimize,Maximize,Restore,Close,Down,Up,Left,Right,Check,Star,Search,Undo,Redo,Pin,Sort,Disk,Plus,Less,More,Flip
 };
 struct Hit {
@@ -38,7 +42,7 @@ struct Layout {
     Box region(Box normalized) const;
     Box viewport,otherViewport,otherImage,gridBar;
     float titleH=38,pad=12,tileW=120,tileH=80,colW=0,rowH=0,gridMax=0;
-    int columns=1,first=0,last=-1;
+    int columns=1,first=0,last=-1,filmFirst=-1,filmLast=-1;
     bool compactSize=false,big=false;
     void arrange(Box bounds,const Workspace& model,float gridSize);
 };
@@ -85,6 +89,18 @@ class PhotoView {
         Box bounds{};
     } panel_;
     void drawOrganize();
+    int helpPage_=0,infoLast_=1;
+    bool autoAdvance_=false;
+    Command returnView_=Command::None;
+    int returnOther_=-1;
+    bool returnLeft_=false;
+    PhotoPtr returnFixed_;
+    void screen(Command);
+    void drawSurvey(bool images);
+    void drawInfo();
+    void dimSurroundings();
+    void classicHelp(Box);
+    bool classicKey(unsigned,bool,bool,bool,bool);
     void organizeAction(Action);
     void panelInput(std::wstring_view);
     void verifyMoveName();
@@ -125,7 +141,7 @@ class PhotoView {
     bool ratioKey(unsigned key,bool ctrl,bool shift);
     Grip gripAt(float x,float y) const;
     bool sameRegionPhoto() const;
-    void filmstrip();
+    void filmstrip(bool grid);
     void filterBar();
     void footer();
     void sidebar();
@@ -167,7 +183,8 @@ public:
     void cancelDrag();
     void right(float x,float y);
     void wheel(float x,float y,float delta,bool control,bool shift=false);
-    bool key(unsigned key,bool ctrl,bool shift,bool repeated=false,bool alt=false);
+    bool key(unsigned key,bool ctrl,bool shift,bool repeated=false,bool alt=false,bool caps=false);
+    void capsState(bool enabled){autoAdvance_=m.state.classic&&enabled;}
     void input(std::wstring_view);
     bool tick();
     int timer() const;

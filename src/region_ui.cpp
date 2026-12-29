@@ -66,7 +66,8 @@ void PhotoView::regionControls(){
             bool enabled=s.roi.valid()&&drag_!=Drag::Roi&&(!crop||m.cropProtection().empty());
             auto clear=place(compact?64.f:88.f);
             Action action{Command::ClearArea};
-            hit(clear,action,!s.roi.valid()?L"尚未裁切":crop?L"清除 XMP 裁切   右键   ·   Ctrl+Z 撤销":L"清除临时框选   右键",enabled);
+            hit(clear,action,!s.roi.valid()?L"尚未裁切":!crop?L"清除临时框选   右键":
+                s.classic?L"清除 XMP 裁切   Ctrl+Alt+R   ·   Ctrl+Z 撤销":L"清除 XMP 裁切   右键   ·   Ctrl+Z 撤销",enabled);
             float alpha=enabled?1.f:.38f;
             g().fill(clear,hot(action)?hover:control,4,alpha);
             g().stroke(inset(clear,.5f),0x495565,1,4,alpha);
@@ -87,8 +88,9 @@ void PhotoView::regionControls(){
         }
         auto extent=m.imageSize();
         auto ratio=option.ratio(extent);
-        button(place(27),{Command::RatioFlip},L"",Icon::Flip,false,ready && ratio.valid() && ratio.w!=ratio.h,
-            L"交换宽和高，保留选框中心");
+        bool canFlip=ratio.valid()?ratio.w!=ratio.h:s.classic&&s.roi.valid();
+        button(place(27),{Command::RatioFlip},L"",Icon::Flip,false,ready&&canFlip,
+            s.classic?L"交换宽和高，保留选框中心   X":L"交换宽和高，保留选框中心");
         auto name=ratioName(option,extent);
         Box menu=place(name.size()>7?96.f:78.f);
         Action choose{Command::RatioMenu};
@@ -100,7 +102,8 @@ void PhotoView::regionControls(){
         g().text(name,{menu.x+4,menu.y,menu.w-22,menu.h},12,canChoose?accent:low,Align::Middle,canChoose);
         icon(Icon::Down,menu.x+menu.w-12,menu.cy(),14,canChoose?accent:low,canChoose?1.f:.5f);
         toggle(place(100),{Command::RatioLock},edit?L"裁切比例":L"框选比例",option.locked,
-            edit?L"锁定裁切比例   Shift+R   ·   关闭后自由缩放":L"锁定临时框选比例   Shift+R   ·   关闭后自由缩放");
+            edit?(s.classic?L"锁定裁切比例   A   ·   关闭后自由缩放":L"锁定裁切比例   Shift+R   ·   关闭后自由缩放"):
+            s.classic?L"锁定临时框选比例   A   ·   关闭后自由缩放":L"锁定临时框选比例   Shift+R   ·   关闭后自由缩放");
         if(stacked)end=r.w-10;
     }
     auto p=m.display();

@@ -325,10 +325,12 @@ LRESULT Native::message(UINT msg,WPARAM w,LPARAM l) {
         break;
     case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:case WM_MBUTTONDOWN:
         SetFocus(hwnd);SetCapture(hwnd);
-        view.press(x,y,msg==WM_LBUTTONDBLCLK,msg==WM_MBUTTONDOWN,(w&MK_SHIFT)!=0,(w&MK_CONTROL)!=0);
+        view.capsState(!options_.test&&(GetKeyState(VK_CAPITAL)&1)!=0);
+        view.press(x,y,msg==WM_LBUTTONDBLCLK,msg==WM_MBUTTONDOWN,
+            (w&MK_SHIFT)!=0||(model_->state.classic&&model_->quickCrop()&&pressed(VK_MENU)),(w&MK_CONTROL)!=0);
         drawSoon();return 0;
     case WM_MBUTTONUP:case WM_LBUTTONUP:
-        view.release(x,y,(w&MK_SHIFT)!=0);
+        view.release(x,y,(w&MK_SHIFT)!=0||(model_->state.classic&&model_->quickCrop()&&pressed(VK_MENU)));
         if(GetCapture()==hwnd)ReleaseCapture();
         drawSoon();return 0;
     case WM_RBUTTONUP:view.right(x,y);drawSoon();return 0;
@@ -342,7 +344,8 @@ LRESULT Native::message(UINT msg,WPARAM w,LPARAM l) {
             TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT),TME_LEAVE,hwnd,0};
             tracking_=TrackMouseEvent(&track)!=FALSE;
         }
-        if(view.pointer(x,y,(w&(MK_LBUTTON|MK_MBUTTON))!=0,(w&MK_SHIFT)!=0))drawSoon();
+        if(view.pointer(x,y,(w&(MK_LBUTTON|MK_MBUTTON))!=0,
+            (w&MK_SHIFT)!=0||(model_->state.classic&&model_->quickCrop()&&pressed(VK_MENU))))drawSoon();
         return 0;
     case WM_MOUSELEAVE:tracking_=false;if(view.pointer(-100,-100,false))drawSoon();return 0;
     case WM_MOUSEWHEEL:{
@@ -365,18 +368,21 @@ LRESULT Native::message(UINT msg,WPARAM w,LPARAM l) {
         break;
     case WM_CAPTURECHANGED:case WM_CANCELMODE:
         view.cancelDrag();drawSoon();return 0;
+    case WM_SETFOCUS:
+        view.capsState(!options_.test&&(GetKeyState(VK_CAPITAL)&1)!=0);drawSoon();return 0;
     case WM_KILLFOCUS:
         view.cancelDrag();view.dismissCropMenu();
         if(model_->state.compare)view.action({Command::Compare});
         drawSoon();return 0;
     case WM_KEYDOWN:
-        if(view.key(unsigned(w),pressed(VK_CONTROL),pressed(VK_SHIFT),(l&(1u<<30))!=0,pressed(VK_MENU))) {
+        if(view.key(unsigned(w),pressed(VK_CONTROL),pressed(VK_SHIFT),(l&(1u<<30))!=0,pressed(VK_MENU),
+                    !options_.test&&(GetKeyState(VK_CAPITAL)&1)!=0)) {
             drawSoon();return 0;
         }
         break;
     case WM_KEYUP:
         if((w==VK_SHIFT || w==VK_LSHIFT || w==VK_RSHIFT) && view.modifier(false)){drawSoon();return 0;}
-        if(w==VK_OEM_5 && model_->state.compare){view.action({Command::Compare});drawSoon();return 0;}break;
+        if(w==VK_OEM_5 && !model_->state.classic && model_->state.compare){view.action({Command::Compare});drawSoon();return 0;}break;
     case WM_CHAR:
         if((model_->state.searching || view.ratioOpen() || view.organizing()) && w>=32 && w!=127 && !pressed(VK_CONTROL)) {
             wchar_t ch=wchar_t(w);view.input(std::wstring_view(&ch,1));drawSoon();

@@ -333,6 +333,7 @@ void integration(const fs::path& gallery,const fs::path& out){
     Graphics gpu(nullptr,1366,768,96);
     {
         Workspace m(root);
+        m.state.classic=false; // Original crop and companion bindings.
         PhotoView ui(m);
         auto draw=[&](std::wstring name=L""){
             ui.tick();ui.render(gpu,true);

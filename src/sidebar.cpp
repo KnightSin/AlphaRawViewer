@@ -138,7 +138,8 @@ void PhotoView::markPanel(Box r) {
     float y=r.y+5;
     std::wstring title=locked?L"选片标记   ·   已锁定":m.deselected()?L"选片标记   ·   未选择照片":
         m.split()?(m.activeLeft()?L"选片标记   ·   X":L"选片标记   ·   Y"):L"选片标记";
-    bool scope=m.pickedCount()>1 && m.raw() && !m.split() && !locked;
+    bool scope=m.pickedCount()>1 && m.raw() && !m.split() && !m.state.survey && !locked;
+    if(m.state.survey&&enabled)title=L"选片标记   ·   仅当前";
     if(scope && m.state.grid)title=panel_.mode==Command::StackMenu?L"批量标记":std::format(L"批量标记   ·   {} 张",m.pickedCount());
     g().text(title,{r.x,y,r.w,22},12.5f,locked?amber:batch?accent:high,Align::Left,true);
     if(scope && !m.state.grid){
@@ -188,7 +189,7 @@ void PhotoView::markPanel(Box r) {
         g().circle(x+step/2,cy,5.6f,labels[i],i?0:1.2f,a);
         if(!i)g().line(x+step/2-4,cy+4,x+step/2+4,cy-4,low,1,a);
     }
-    if(locked)hit(r,{Command::Lock},L"防误标已开启   ·   按 L 解锁",false);
+    if(locked)hit(r,{Command::Lock},m.state.unlockHint(),false);
 }
 void PhotoView::tonePanel(Box r) {
     auto& s=m.state;
@@ -225,7 +226,7 @@ void PhotoView::tonePanel(Box r) {
     y+=h+6+(narrow?30:0);
     float cubeW=s.custom?r.w-31:r.w;
     button({r.x,y,cubeW,h},{Command::LoadCube},s.custom?s.customName:L"加载 .cube LUT",Icon::Plus,bool(s.custom),m.selected()!=nullptr,
-        s.custom?s.customName:L"加载 sRGB 三维查找表   Ctrl+L",accent,11.3f);
+        s.custom?s.customName:s.classic?L"加载 sRGB 三维查找表   Ctrl+Alt+U":L"加载 sRGB 三维查找表   Ctrl+L",accent,11.3f);
     if(s.custom)button({r.x+r.w-27,y,27,h},{Command::ClearCube},L"",Icon::Close,false,true,L"移除 LUT");
 }
 void PhotoView::metaPanel(Box r) {

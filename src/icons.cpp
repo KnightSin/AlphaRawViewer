@@ -30,6 +30,8 @@ void PhotoView::icon(Icon name,float x,float y,float size,Ink c,float a,bool fil
             g().fill({X(5.f*i-1.9f),Y(4.f*j-1.5f),3.8f*k,3.f*k},c,.35f,a);
         break;
     case Icon::Single:rect(-7.3f,-5.5f,7.3f,5.5f,.9f);break;
+    case Icon::Survey:
+        rect(-8,-6,-1,6,1);rect(1,-6,8,-1,1);rect(1,1,8,6,1);break;
     case Icon::Split:
         rect(-10.5f,-6,10.5f,6,.9f);line(0,-6,0,6,1.1f);
         line(-7.7f,-3,-2.9f,3,1.2f);line(-7.7f,3,-2.9f,-3,1.2f);

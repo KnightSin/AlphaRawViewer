@@ -6,6 +6,16 @@ void Workspace::project(){
 }
 void Workspace::clearPicks(bool none){
     picked_.clear();commonMark_.reset();rangeEnd_=-1;deselected_=none;filmBatch_=false;
+    if(state.survey)single();
+}
+void Workspace::updateSurvey(){
+    surveyIndices_.clear();
+    if(!state.survey)return;
+    for(int i=0;i<count();++i)if(picked(i))surveyIndices_.push_back(i);
+}
+int Workspace::surveyStart() const {
+    auto at=std::lower_bound(surveyIndices_.begin(),surveyIndices_.end(),index_);
+    return int(at-surveyIndices_.begin())/surveyPageSize*surveyPageSize;
 }
 void Workspace::reconcilePicks(){
     rangeEnd_=-1;
@@ -22,10 +32,11 @@ void Workspace::reconcilePicks(){
     if(first>=0 && !picked(index_))index_=first;
     if(prior.size()!=picked_.size())filmBatch_=false;
     if(pickedCount()<2)clearPicks();
+    updateSurvey();
 }
 void Workspace::pick(Action action){
     if(action.id==Command::StackClear || action.id==Command::SelectNone){
-        clearPicks(action.id==Command::SelectNone);return;
+        clearPicks(action.id==Command::SelectNone);demand();updateFrame();return;
     }
     if(!primary())return;
     if(deselected_&&action.id==Command::DropActive)return;
@@ -78,8 +89,33 @@ void Workspace::pick(Action action){
     }
     deselected_=false;
     if(pickedCount()<2)clearPicks();
+    updateSurvey();
     if(next!=index_){index_=next;changed(true);}
     else {demand();updateFrame();}
+}
+void Workspace::editQuick(bool clear,bool advance){
+    if(!clear&&(!primary()||deselected_)){feedback(L"请先选择照片");return;}
+    bool batch=state.grid&&pickedCount();
+    bool add=!clear&&(batch?std::any_of(picked_.begin(),picked_.end(),[&](const auto& kv){
+        return !marks.inQuick(*kv.second);
+    }):!marks.inQuick(*primary()));
+    UndoEntry entry{Change::Quick,position(),{}};
+    entry.added=add;
+    auto include=[&](const PhotoPtr& p){
+        if(marks.inQuick(*p)!=add)entry.quickIds.push_back(p->cache);
+    };
+    if(clear){
+        for(auto& it:items_)include(it.photo);
+    }else if(batch){
+        for(auto& [_,p]:picked_)include(p);
+    }else include(primary());
+    if(entry.quickIds.empty()){feedback(L"当前来源的快速收藏为空");return;}
+    auto n=entry.quickIds.size();
+    marks.setQuick(entry.quickIds,add);
+    if(filter.quick)refilter();
+    if(advance&&!batch&&primary()==entry.before.photo)activate(stepTo(index_+1,1));
+    entry.after=position();record(std::move(entry));
+    feedback(std::format(L"{} {} 张  ·  Ctrl+B 查看快速收藏",add?L"已收藏":L"已移出收藏",n),1250);
 }
 Mark Workspace::commonMark() const {
     if(!batchMarks())return mark();
@@ -248,7 +284,7 @@ void Workspace::stackAction(Action a){
     case Command::SelectAll:case Command::SelectNone:case Command::DropActive:case Command::ExtendRange:
     case Command::SelectFlagged:case Command::KeepFlagged:pick(a);return;
     case Command::MarkScope:
-        if(!state.grid&&!split()&&pickedCount()>1)filmBatch_=a.value!=0;
+        if(!state.grid&&!state.survey&&!split()&&pickedCount()>1)filmBatch_=a.value!=0;
         return;
     case Command::StackGroup:case Command::StackDissolve:{
         if(scanning && !refreshing_){feedback(L"请等待扫描完成");return;}
