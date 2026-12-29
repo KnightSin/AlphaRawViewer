@@ -28,8 +28,9 @@ void check(bool software) {
             VERIFY(std::abs(reference.means[3]-result->means[3])<.01);
         }
     }
-    for(int look=0;look<=10;++look) {
-        auto grade=makeGrade(look,look%5);
+    for(auto brand:{Brand::Sony,Brand::Nikon,Brand::Canon,Brand::Fujifilm,Brand::Panasonic,
+                    Brand::Ricoh,Brand::Leica,Brand::Generic})for(int look=0;look<=10;++look) {
+        auto grade=makeGrade(look,look%5,{},brand);
         g.clear();g.image(f,g.bounds(),g.bounds(),grade);
         auto rendered=g.readback();
         auto reference=analyzeCPU(*rendered);
@@ -50,7 +51,7 @@ void check(bool software) {
     g.text(L"α7C II · 选片测试",{300,200,180,40},13,0xffffff);
     g.end();
     auto ui=g.readback();VERIFY(ui->pixels.at((15*1280+15)*4+2)==255);
-    std::cout<<"PASS 1:1 render, GPU histogram/ROI vs CPU, LUT x 11, DPI, stale results"<<std::endl;
+    std::cout<<"PASS 1:1 render, GPU histogram/ROI vs CPU, LUT x 88, DPI, stale results"<<std::endl;
 }
 }
 int main() {

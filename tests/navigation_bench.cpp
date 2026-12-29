@@ -14,7 +14,7 @@ void report(std::string_view phase,std::vector<double> times) {
     std::cout<<std::format("{},{},{:.3f},{:.3f},{:.3f},{:.3f},{}",phase,times.size(),q(.5),q(.95),q(.99),times.back(),
         std::count_if(times.begin(),times.end(),[](double t){return t>16.667;}))<<std::endl;
 }
-void exercise(const fs::path& samples,bool pair,bool mixed) {
+void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool extended) {
     int base=pair?1:0,steps=count-1-base,actions=steps*passesPerRun;
     Temp root;
     if(fs::space(root.path).available<4*GiB)throw Problem("Insufficient free space for temporary gallery");
@@ -23,10 +23,18 @@ void exercise(const fs::path& samples,bool pair,bool mixed) {
     std::vector<PhotoPtr> expected;
     constexpr const wchar_t* cameras[]{L"6868.ARW",L"8846.ARW",L"6735.ARW",L"4144.ARW",
         L"7035.ARW",L"4465.ARW",L"3478.ARW",L"5811.ARW",L"1457.ARW",L"2346.ARW",L"1351.SRF",L"3221.SR2"};
+    constexpr const wchar_t* crossBrand[]{L"6868.ARW",L"brands/Nikon-Z8-HE-Star.NEF",L"brands/Canon-EOS-R5-Mark-II.CR3",
+        L"8846.ARW",L"brands/Nikon-Coolpix-P1000.NRW",L"brands/RAW_CANON_5DMARK2_PREPROD.CR2",
+        L"1351.SRF",L"brands/Nikon-Z6III.NEF",L"brands/Canon-EOS-R50.CR3",
+        L"3221.SR2",L"brands/Nikon-Z6.NEF",L"brands/IMG_0483_craw.CR3"};
+    constexpr const wchar_t* all[]{L"6868.ARW",L"brands/Nikon-Z6III.NEF",L"brands/Canon-EOS-R50.CR3",
+        L"extended/Fujifilm-X-T4.RAF",L"extended/Panasonic-G9.RW2",L"extended/Ricoh-GR-III.DNG",
+        L"extended/Leica-D-LUX6.RWL",L"extended/DJI-Mavic-3-Pro.DNG",L"extended/Hasselblad-CFV50c.3FR",
+        L"extended/OM-System-OM-1.ORF",L"extended/Samsung-NX300.SRW",L"extended/Pentax-K2000.PEF"};
     std::unordered_set<std::string> identities;
     uint64_t bytes=0;
     for(int i=0;i<count;++i) {
-        auto source=samples/(mixed?cameras[i%std::size(cameras)]:(i<count/2?L"6868.ARW":L"6869.ARW"));
+        auto source=samples/(extended?all[i%std::size(all)]:brands?crossBrand[i%std::size(crossBrand)]:mixed?cameras[i%std::size(cameras)]:(i<count/2?L"6868.ARW":L"6869.ARW"));
         auto p=folder/std::format(L"DSC{:05}{}",i+1,source.extension().native());
         fs::copy_file(source,p);
         expected.push_back(inspect(p));
@@ -36,7 +44,7 @@ void exercise(const fs::path& samples,bool pair,bool mixed) {
     }
     std::sort(expected.begin(),expected.end(),earlier);
     std::cout<<std::format("Hidden 1366 x 768 HWND, {} unique file IDs, {} bytes in temporary copies of {}",
-        identities.size(),bytes,mixed?"12 Sony cameras (ARW/SR2/SRF)":"6868 and 6869")<<std::endl;
+        identities.size(),bytes,extended?"12 mixed brands with embedded JPEG and RGB previews":brands?"12 Sony/Nikon/Canon cameras with JPEG previews":mixed?"12 Sony cameras (ARW/SR2/SRF)":"6868 and 6869")<<std::endl;
     Handle submitted(CreateEventW(nullptr,FALSE,FALSE,nullptr));
     CHECK(submitted);
     std::atomic_int waiting=-1;
@@ -119,14 +127,16 @@ void exercise(const fs::path& samples,bool pair,bool mixed) {
 }
 }
 int wmain(int argc,wchar_t**argv) try {
-    if(argc<2 || argc>4)throw Problem("Usage: c2_navigation_bench SAMPLES [--mixed] [--pair]");
-    bool pair=false,mixed=false;
+    if(argc<2 || argc>4)throw Problem("Usage: c2_navigation_bench SAMPLES [--mixed|--brands|--extended] [--pair]");
+    bool pair=false,mixed=false,brands=false,extended=false;
     for(int i=2;i<argc;i++){
         if(std::wstring_view(argv[i])==L"--pair")pair=true;
         else if(std::wstring_view(argv[i])==L"--mixed")mixed=true;
+        else if(std::wstring_view(argv[i])==L"--brands")brands=true;
+        else if(std::wstring_view(argv[i])==L"--extended")extended=true;
         else throw Problem("Unknown benchmark option");
     }
     verify(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED),"COM");
-    exercise(argv[1],pair,mixed);CoUninitialize();
+    exercise(argv[1],pair,mixed,brands,extended);CoUninitialize();
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<std::endl;return 1;}

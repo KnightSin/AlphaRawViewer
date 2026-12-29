@@ -2,10 +2,11 @@
 #include "core.hpp"
 
 namespace c2 {
-inline constexpr std::array<std::wstring_view,11> lookNames{
-    L"拍摄时",L"ST",L"PT",L"NT",L"VV",L"VV2",L"FL",L"IN",L"SH",L"BW",L"SE"};
-inline constexpr std::array<std::wstring_view,11> lookLabels{
-    L"拍摄时",L"标准",L"人像",L"中性",L"鲜明",L"鲜明 2",L"胶片",L"即时",L"柔和",L"黑白",L"棕褐"};
+struct Looks {
+    std::wstring_view title;
+    std::array<std::wstring_view,11> names,labels;
+};
+const Looks& cameraLooks(Brand brand);
 inline constexpr std::array<std::wstring_view,5> presetNames{
     L"无预设",L"风光通透",L"高光柔化",L"暖调胶片",L"冷雾青灰"};
 
@@ -28,7 +29,7 @@ struct Cube {
 };
 using CubePtr=std::shared_ptr<const Cube>;
 CubePtr readLut(const fs::path& path,const Cancel& cancel={});
-CubePtr makeGrade(int look,int preset,const CubePtr& custom={});
+CubePtr makeGrade(int look,int preset,const CubePtr& custom={},Brand brand=Brand::Sony);
 CubePtr monitorTransform(const fs::path& profile);
 struct Histogram {
     // RGB and luma, followed by the number of near-black and clipped pixels.

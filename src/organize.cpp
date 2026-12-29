@@ -426,8 +426,8 @@ void Workspace::remapFiles(const MovePlan& plan,bool reverse){
     }
     lastMove=to;
     try{
-        if(fs::exists(data/L"index.sqlite3")){
-            Db db(data/L"index.sqlite3");Transaction tx(db);
+        if(fs::exists(data/catalogFile)){
+            Db db(data/catalogFile);Transaction tx(db);
             Statement upd(db,"UPDATE photos SET path=?,pair=? WHERE id=? AND path=?");
             for(auto& it:plan.photos){
                 auto name=it.photo->path.filename();

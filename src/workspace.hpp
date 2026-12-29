@@ -57,10 +57,22 @@ struct ViewState {
     float zoom=0,cx=.5f,cy=.5f;
     int look=0,preset=0;
     CubePtr grade,custom,jpegGrade;
+    // Lazily build only the additional looks actually used. A camera change
+    // during comparison must not recolor the other pane.
+    mutable std::array<CubePtr,size_t(Brand::Leica)+2> cameraGrades{};
+    CubePtr gradeFor(Brand brand) const {
+        if(!look || brand==Brand::Sony)return grade;
+        size_t index=std::min(size_t(brand),cameraGrades.size()-1);
+        auto& cube=cameraGrades[index];
+        if(!cube)cube=makeGrade(look,preset,custom,brand);
+        return cube;
+    }
+    void clearCameraGrades(){cameraGrades.fill({});}
     std::wstring customName;
     bool hasGrade() const {return look || preset || custom;}
     void fit(){zoom=0;cx=cy=.5f;}
     void updateGrade(){
+        clearCameraGrades();
         grade=makeGrade(look,preset,custom);
         jpegGrade=look?makeGrade(0,preset,custom):grade;
     }

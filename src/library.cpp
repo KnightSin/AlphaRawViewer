@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS photos(
   orientation INTEGER,width INTEGER,height INTEGER,iso INTEGER,kind INTEGER,space INTEGER,
   exposure REAL,aperture REAL,focal REAL,ev REAL,has_ev INTEGER,
   fw INTEGER,fh INTEGER,fx INTEGER,fy INTEGER,bw INTEGER,bh INTEGER,af INTEGER,box INTEGER, pair TEXT,
-  model TEXT, fullPreview INTEGER
+  model TEXT, previewKind INTEGER, make TEXT, burstId INTEGER
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS photosByRoot ON photos(root);
 CREATE INDEX IF NOT EXISTS photosByDate ON photos(stamp);
@@ -28,12 +28,15 @@ class Index {
 public:
     explicit Index(const fs::path& file):db_(file) {
         db_.sql(schema);
-        if(sqlite3_table_column_metadata(db_.handle(),nullptr,"photos","model",nullptr,nullptr,nullptr,nullptr,nullptr)!=SQLITE_OK) {
-            // The previous single-body index has no camera identity. Rebuild only
-            // derived rows and their USN cursors. Marks live in a separate file.
+        // Re-inspect only legacy Insta360 entries missing IFD0 exposure fields.
+        // The existing -2 sentinel forces a refresh even on unchanged volumes.
+        Statement revision(db_,"PRAGMA user_version");
+        if(revision.row() && revision.number(0)==0){
+            revision.reset();
             Transaction tx(db_);
-            db_.sql("ALTER TABLE photos ADD COLUMN model TEXT;ALTER TABLE photos ADD COLUMN fullPreview INTEGER;"
-                    "DELETE FROM photos;DELETE FROM volumes;DELETE FROM burstInfo;");
+            db_.sql("UPDATE burstInfo SET seq=-2 WHERE id IN (SELECT id FROM photos "
+                    "WHERE make COLLATE NOCASE IN ('Arashi Vision','Arashi Vision Inc.','Insta360') "
+                    "AND (iso=0 OR has_ev=0 OR white=''));PRAGMA user_version=1;");
             tx.commit();
         }
     }
@@ -47,9 +50,11 @@ public:
             p->path=st.text(0);p->file.id=st.string(2);
             p->file.size=st.number(3);p->file.write=st.number(4);p->file.created=st.number(5);
             auto& m=p->meta;
-            m.sequence=int(st.number(33));m.cameraSerial=st.text(34);
+            m.sequence=int(st.number(35));m.cameraSerial=st.text(36);
             if(m.sequence==-2)legacy=true;
-            m.make=L"SONY";m.model=st.text(31);m.fullPreview=st.number(32)!=0;m.raw=true;
+            m.format=rawFormat(p->path.extension().native());
+            m.make=st.text(33);m.burstId=int(st.number(34));m.model=st.text(31);m.raw=true;
+            m.fullPreview=st.number(32)==1;m.rawPreviewOnly=st.number(32)==-1;
             m.when=st.text(6);m.subSecond=st.text(7);m.lens=st.text(8);m.style=st.text(9);m.whiteBalance=st.text(10);
             m.orientation=int(st.number(11));m.width=int(st.number(12));m.height=int(st.number(13));
             m.iso=int(st.number(14));m.rawType=int(st.number(15));m.colorSpace=int(st.number(16));
@@ -69,7 +74,7 @@ public:
     void update(const fs::path& root,std::span<const Item> items,Prior& old,Journal cursor,const Cancel& cancel) {
         Transaction tx(db_);
         Statement put(db_,R"SQL(INSERT OR REPLACE INTO photos VALUES (
-            ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?,?,?,?,?, ?,?))SQL");
+            ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?,?,?,?,?, ?,?,?,?))SQL");
         Statement burst(db_,"INSERT OR REPLACE INTO burstInfo VALUES(?,?,?,?)");
         size_t index=0;
         for(auto& item:items) {
@@ -92,7 +97,7 @@ public:
             auto& f=m.focus;
             put.bind(23,f.width);put.bind(24,f.height);put.bind(25,f.x);put.bind(26,f.y);
             put.bind(27,f.frameW);put.bind(28,f.frameH);put.bind(29,f.mode);put.bind(30,f.validFrame);
-            put.bind(31,item.companion.native());put.bind(32,m.model);put.bind(33,m.fullPreview);put.run();
+            put.bind(31,item.companion.native());put.bind(32,m.model);put.bind(33,m.rawPreviewOnly?-1:int(m.fullPreview));put.bind(34,m.make);put.bind(35,m.burstId);put.run();
             burst.bind(1,p.file.id);burst.bind(2,m.sequence);burst.bind(3,m.cameraSerial);burst.bind(4,p.file.write);burst.run();
         }
         Statement del(db_,"DELETE FROM photos WHERE path=? AND root=?");
@@ -220,7 +225,7 @@ void scan(const Browse& b,uint64_t seq,const fs::path& data,const Cancel& cancel
     }
     std::unique_ptr<Index> index;
     if(library) {
-        try {fs::create_directories(data);index=std::make_unique<Index>(data/L"index.sqlite3");}
+        try {fs::create_directories(data);index=std::make_unique<Index>(data/catalogFile);}
         catch(const std::exception& e){info.warning=L"索引不可用 · "+wide(e.what());}
     }
     auto roots=rootsOf(b);

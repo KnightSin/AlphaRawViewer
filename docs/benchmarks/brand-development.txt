@@ -1,0 +1,18 @@
+Canon-EOS-R.CR3  Canon EOS R  CR3 · C-RAW 6720x4480 preview=6720x4480 orient=1 style=风光 focus=2698,2193 伺服 AF developed=6720x4480
+Canon-EOS-R5-Mark-II-C-RAW.CR3  Canon EOS R5 Mark II  CR3 · C-RAW 8192x5464 preview=0x0 orient=1 style=标准 focus=4012,2388 单次 AF developed=8192x5464
+Canon-EOS-R5-Mark-II-RAW.CR3  Canon EOS R5 Mark II  CR3 · RAW 8192x5464 preview=0x0 orient=1 style=标准 focus=4012,2388 单次 AF developed=8192x5464
+Canon-EOS-R5-Mark-II.CR3  Canon EOS R5 Mark II  CR3 · RAW 8192x5464 preview=8192x5464 orient=1 style=标准 focus=4699,2240 单次 AF developed=8192x5464
+Canon-EOS-R50.CR3  Canon EOS R50  CR3 · RAW 6000x4000 preview=6000x4000 orient=1 style=自动 focus=0,0 单次 AF developed=6000x4000
+Canon-EOS-R8.CR3  Canon EOS R8  CR3 · RAW 6000x4000 preview=0x0 orient=1 style=标准 focus=0,0 单次 AF developed=6000x4000
+IMG_0482_raw.CR3  Canon EOS M50  CR3 · RAW 6000x4000 preview=6000x4000 orient=1 style=自动 focus=3888,2364 单次 AF developed=6000x4000
+IMG_0483_craw.CR3  Canon EOS M50  CR3 · C-RAW 6000x4000 preview=6000x4000 orient=1 style=自动 focus=3888,2364 单次 AF developed=6000x4000
+Nikon-Coolpix-P1000.NRW  Nikon COOLPIX P1000  NRW 4608x3456 preview=4608x3456 orient=1 style= focus=0,0 MF developed=4608x3456
+Nikon-Z6.NEF  Nikon Z6  NEF · 有损 6048x4024 preview=6048x4024 orient=1 style=AUTO focus=3024,1160 AF-C developed=6048x4024
+Nikon-Z6III.NEF  Nikon Z6 III  NEF · 无损 6048x4032 preview=6048x4032 orient=1 style=AUTO focus=3023,2016 AF-S developed=6048x4032
+Nikon-Z8-HE-Star.NEF  Nikon Z8  NEF · HE* 8256x5504 preview=8256x5504 orient=1 style=STANDARD focus=0,0 AF-C developed=8256x5504
+Nikon-Z8-HE.NEF  Nikon Z8  NEF · HE 8256x5504 preview=8256x5504 orient=1 style=STANDARD focus=0,0 AF-C developed=8256x5504
+Nikon-Z8-Lossless.NEF  Nikon Z8  NEF · 无损 8256x5504 preview=8256x5504 orient=1 style=STANDARD focus=0,0 AF-C developed=8256x5504
+RAW_CANON_40D_SRAW_V103.CR2  Canon EOS 40D  CR2 1936x1288 preview=1936x1288 orient=1 style=标准 focus=0,0 MF developed=1936x1288
+RAW_CANON_5DMARK2_PREPROD.CR2  Canon EOS 5D Mark II  CR2 5616x3744 preview=5616x3744 orient=1 style=可靠设置 focus=0,0 单次 AF developed=5616x3744
+iss030e122639.NEF  Nikon D3S  NEF · 无损 4256x2832 preview=4256x2832 orient=1 style=VIVID focus=0,0 MF developed=4256x2832
+iss042e297200.NEF  Nikon D4  NEF · 无损 4928x3280 preview=4928x3280 orient=1 style=VIVID focus=0,0 MF developed=4928x3280

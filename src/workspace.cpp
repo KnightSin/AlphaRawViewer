@@ -417,6 +417,7 @@ void Workspace::demand() {
         auto add=[&](int delta,Quality q){
             if(auto v=item(index_+direction_*delta)){
                 const auto& meta=v->photo->meta;
+                if(meta.rawPreviewOnly && q==Quality::Fast && std::abs(delta)>1)return;
                 if(q==Quality::Full && meta.raw && !meta.fullPreview)return;
                 if(q!=Quality::Fast && uint64_t(meta.width)*meta.height*4>images.limit()/8)return;
                 tasks.push_back({v->photo,q});
@@ -511,7 +512,7 @@ CubePtr Workspace::applied(bool other) const {
     if(!p || !p->meta.raw) return state.jpegGrade;
     const auto& current=other?otherFrame:frame;
     if(state.look && (!current||current->quality!=Quality::Develop)) return {};
-    return state.grade;
+    return state.gradeFor(p->meta.brand());
 }
 Meta Workspace::displayMeta(bool& fallback) const {
     auto p=display();
@@ -536,7 +537,7 @@ std::wstring Workspace::gradeLabel() const {
         if(!tone.empty())tone+=L" + ";
         tone+=part;
     };
-    if(raw()&&!jpeg_&&state.look)add(std::format(L"模拟 {}",lookNames[state.look]));
+    if(raw()&&!jpeg_&&state.look)add(std::format(L"模拟 {}",cameraLooks(primary()->meta.brand()).names[state.look]));
     if(state.preset)add(presetNames[state.preset]);
     if(state.custom)add(state.customName.size()>21?state.customName.substr(0,16)+L"….cube":state.customName);
     return tone;
@@ -550,7 +551,7 @@ const wchar_t* previewSource(const Frame& frame,bool raw) {
 std::wstring Workspace::modeLabel() const {
     if(!display())return {};
     if(!frame)return issue.empty()?L"载入中":L"载入失败";
-    if(state.grid)return raw()?L"机内缩略图":L"JPEG 缩略图";
+    if(state.grid)return !raw()?L"JPEG 缩略图":frame && frame->reducedRaw?L"RAW 缩略图":L"机内缩略图";
     if(state.compare)return L"原始对比";
     if(developing() && frame->quality!=Quality::Develop && issue.empty())return L"正在生成 RAW预览";
     std::wstring label=previewSource(*frame,raw()&&!jpeg_);
@@ -675,7 +676,7 @@ void Workspace::openPeer() {
 void Workspace::resetGrade() {
     cancelLut();
     state.look=state.preset=0;state.custom.reset();state.customName.clear();
-    state.grade.reset();state.jpegGrade.reset();state.compare=false;
+    state.clearCameraGrades();state.grade.reset();state.jpegGrade.reset();state.compare=false;
 }
 void Workspace::loadCube(const fs::path& path) {
     if(lower(path.extension().native())!=L".cube") throw Problem("请选择 .cube 文件");
@@ -724,7 +725,7 @@ void Workspace::acceptLut(LutJob&& job){
     state.customName=job.path.filename().native();
     state.custom=std::move(job.custom);
     if(job.look==state.look && job.preset==state.preset){
-        state.grade=std::move(job.grade);state.jpegGrade=std::move(job.jpeg);
+        state.clearCameraGrades();state.grade=std::move(job.grade);state.jpegGrade=std::move(job.jpeg);
     } else state.updateGrade();
     recordPreview(std::move(before));
     dirty_=true;

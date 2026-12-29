@@ -12,6 +12,7 @@ struct Need {
     PhotoPtr photo;
     Quality quality;
     std::string key() const;
+    Quality lane() const {return photo->meta.rawPreviewOnly?Quality::Develop:quality;}
 };
 struct Loaded {
     FramePtr frame;
@@ -31,7 +32,7 @@ class ImagePool {
         Need request;
     };
     mutable std::mutex lock_;
-    std::condition_variable available_;
+    std::array<std::condition_variable,4> available_;
     std::array<std::deque<Work>,4> jobs_;
     std::array<uint64_t,4> started_{};
     std::unordered_map<std::string,std::shared_ptr<std::atomic_bool>> active_;

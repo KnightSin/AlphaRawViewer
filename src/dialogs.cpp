@@ -53,8 +53,16 @@ void Native::choose(Command kind) {
             COMDLG_FILTERSPEC types[]{{L"3D LUT",L"*.cube"}};
             dialog->SetFileTypes(1,types);dialog->SetTitle(L"导入 .cube 预览滤镜");
         }else{
-            COMDLG_FILTERSPEC types[]{{L"照片",L"*.arw;*.sr2;*.srf;*.jpg;*.jpeg"},{L"Sony RAW",L"*.arw;*.sr2;*.srf"},{L"JPEG",L"*.jpg;*.jpeg"}};
-            dialog->SetFileTypes(3,types);dialog->SetTitle(L"打开照片");
+            std::wstring photos=L"*.jpg;*.jpeg";
+            for(auto ext:rawExtensions){photos+=L";*";photos+=ext;}
+            COMDLG_FILTERSPEC types[]{
+                {L"照片",photos.c_str()},
+                {L"Sony RAW",L"*.arw;*.sr2;*.srf"},{L"Nikon RAW",L"*.nef;*.nrw"},
+                {L"Canon RAW",L"*.cr2;*.cr3"},{L"Fujifilm RAW",L"*.raf"},
+                {L"LUMIX RAW",L"*.rw2"},{L"Leica RAW",L"*.dng;*.rwl"},
+                {L"DNG",L"*.dng"},{L"Hasselblad / Phase One",L"*.3fr;*.fff;*.iiq"},
+                {L"OM / Olympus / Pentax / Samsung",L"*.orf;*.pef;*.srw"},{L"JPEG",L"*.jpg;*.jpeg"}};
+            dialog->SetFileTypes(UINT(std::size(types)),types);dialog->SetTitle(L"打开照片");
         }
     }
     fs::path location;

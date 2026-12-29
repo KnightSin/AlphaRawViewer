@@ -35,7 +35,7 @@ void ImagePool::stop() {
         for(auto& [_,flag]:active_) *flag=true;
         for(auto& queue:jobs_) queue.clear();
     }
-    available_.notify_all();
+    for(auto& lane:available_) lane.notify_all();
 }
 ImagePool::~ImagePool() {
     stop();
@@ -67,14 +67,16 @@ void ImagePool::prefetch(const PhotoPtr& photo) {
     if(!photo)return;
     Need need{photo,Quality::Fast};
     auto key=need.key();
+    const auto lane=int(need.lane());
     {
         std::lock_guard l(lock_);
         if(closing_||cache_.contains(key)||active_.contains(key)||visible_.contains(key))return;
-        jobs_[int(Quality::Fast)].push_front({std::move(key),std::move(need)});
+        jobs_[lane].push_front({std::move(key),std::move(need)});
     }
-    available_.notify_all();
+    available_[lane].notify_one();
 }
 void ImagePool::demand(const std::vector<Need>& requests) {
+    std::array<size_t,4> pending{};
     {
         std::lock_guard l(lock_);
         if(closing_) return;
@@ -89,11 +91,17 @@ void ImagePool::demand(const std::vector<Need>& requests) {
                 continue;
             }
             if(auto it=active_.find(key);it!=active_.end() && !it->second->load()) continue;
-            jobs_[int(request.quality)].push_back({key,request});
+            const auto lane=int(request.lane());
+            jobs_[lane].push_back({key,request});
+            ++pending[lane];
         }
         for(auto& [key,flag]:active_) if(!visible_.contains(key)) *flag=true;
     }
-    available_.notify_all();
+    // A cached navigation should not wake idle decoders or contend for lock_.
+    for(size_t i=0;i<pending.size();++i) {
+        if(pending[i]==1) available_[i].notify_one();
+        else if(pending[i]>1) available_[i].notify_all();
+    }
 }
 
 void ImagePool::trim(std::vector<FramePtr>& retired) {
@@ -132,7 +140,7 @@ void ImagePool::run(Quality lane) {
         auto abort=std::make_shared<std::atomic_bool>(false);
         {
             std::unique_lock l(lock_);
-            available_.wait(l,[&]{return closing_||!queue.empty();});
+            available_[int(lane)].wait(l,[&]{return closing_||!queue.empty();});
             if(closing_) return;
             work=std::move(queue.front());queue.pop_front();
             if(cache_.contains(work.key)) continue;
@@ -141,7 +149,7 @@ void ImagePool::run(Quality lane) {
         }
         Loaded value;
         try {
-            value.frame=decode(*work.request.photo,lane,[&]{return abort->load(std::memory_order_relaxed);});
+            value.frame=decode(*work.request.photo,work.request.quality,[&]{return abort->load(std::memory_order_relaxed);});
         } catch (const std::exception& e) { value.error=wide(e.what()); }
         std::vector<FramePtr> retired;
         bool notify=false;

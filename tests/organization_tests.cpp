@@ -149,7 +149,7 @@ void fourFields(const fs::path& gallery){
     };
     write(file,updated);
     checkOpen(cfg,{5,5,-1},true);
-    for(auto db:{L"marks.sqlite3",L"xmp.sqlite3",L"index.sqlite3"})fs::remove(cfg/db);
+    for(auto db:{L"marks.sqlite3",L"xmp.sqlite3",catalogFile})fs::remove(cfg/db);
     checkOpen(cfg,{5,5,-1},true);
     CHECK(read(file)==updated);
     auto copied=gallery.parent_path()/L"copy";

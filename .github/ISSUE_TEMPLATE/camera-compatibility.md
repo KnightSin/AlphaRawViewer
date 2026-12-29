@@ -1,5 +1,5 @@
 ---
-name: 索尼相机兼容性反馈
+name: 多品牌 RAW 相机兼容性反馈
 about: 报告新机型、压缩模式或预览、显影、对焦点等兼容问题
 title: "[机型兼容] "
 ---
@@ -8,9 +8,9 @@ title: "[机型兼容] "
 
 ## 相机与文件
 
-- 相机型号（EXIF Model）和固件版本
-- 文件格式（ARW、SR2 或 SRF）
-- 压缩模式、分辨率、全画幅或 APS-C
+- 相机品牌与型号（EXIF Make / Model）和固件版本
+- 文件格式（ARW、SR2、SRF、NEF、NRW、CR2、CR3、RAF、RW2、RWL、DNG、3FR、FFF、IIQ、ORF、PEF、SRW）
+- 压缩模式、分辨率、画幅、是否单色。DNG 请注明相机直出或转换软件及版本
 - Alpha RAW Viewer 版本与 Windows 版本
 
 ## 复现过程

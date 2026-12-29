@@ -3,6 +3,9 @@
 #include <unordered_set>
 
 namespace c2 {
+// A journal cursor from the seven-format catalog would skip existing files
+// with new extensions. Isolate the scan cache, never marks or queued XMP work.
+inline constexpr auto catalogFile=L"index-v31.sqlite3";
 struct Item {
     PhotoPtr photo;
     fs::path companion;

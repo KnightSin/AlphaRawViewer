@@ -117,7 +117,7 @@ void files(const fs::path& root,const fs::path& src) {
     auto original=Input(sample).read(0,before->file.size);
     CHECK(Input(path).read(0,before->file.size)==original);
     {
-        std::ofstream(db/L"index.sqlite3")<<"invalid catalog";
+        std::ofstream(db/catalogFile)<<"invalid catalog";
         Browse disk{{},Source::Library,{folder},false,false};
         Message last;
         scan(disk,1,db,{},[&](Message&& update){last=std::move(update);});

@@ -24,12 +24,35 @@ std::wstring lower(std::wstring s) {
 bool samePath(const fs::path& a,const fs::path& b) {
     return CompareStringOrdinal(a.c_str(),-1,b.c_str(),-1,TRUE)==CSTR_EQUAL;
 }
-bool rawExtension(std::wstring_view ext) {
-    if(ext.size()!=4)return false;
-    for(auto suffix:rawExtensions)
-        if(CompareStringOrdinal(ext.data(),4,suffix.data(),4,TRUE)==CSTR_EQUAL)return true;
-    return false;
+RawFormat rawFormat(std::wstring_view ext) {
+    if(ext.size()!=4 || ext[0]!=L'.')return RawFormat::Unknown;
+    auto ascii=[](wchar_t ch){return ch>=L'A' && ch<=L'Z'?wchar_t(ch+32):ch;};
+    const wchar_t a=ascii(ext[1]),b=ascii(ext[2]),c=ascii(ext[3]);
+    for(size_t i=0;i<std::size(rawExtensions);++i){
+        auto suffix=rawExtensions[i];
+        if(a==suffix[1] && b==suffix[2] && c==suffix[3])return RawFormat(i);
+    }
+    return RawFormat::Unknown;
 }
+Brand brandFromMake(std::wstring_view make){
+    // LibRaw normally returns a canonical name. Handle retained EXIF names too.
+    auto is=[&](std::wstring_view name){
+        return make.size()==name.size() && CompareStringOrdinal(make.data(),int(make.size()),name.data(),int(name.size()),TRUE)==CSTR_EQUAL;
+    };
+    if(is(L"Ricoh")||is(L"Ricoh Imaging Company, Ltd."))return Brand::Ricoh;
+    if(is(L"Leica")||is(L"Leica Camera AG"))return Brand::Leica;
+    if(is(L"DJI"))return Brand::DJI;
+    if(is(L"Insta360")||is(L"Arashi Vision")||is(L"Arashi Vision Inc."))return Brand::Insta360;
+    if(is(L"Hasselblad")||is(L"Victor Hasselblad AB"))return Brand::Hasselblad;
+    if(is(L"Phase One")||is(L"Phase One A/S"))return Brand::PhaseOne;
+    if(is(L"Fujifilm"))return Brand::Fujifilm;
+    if(is(L"Panasonic"))return Brand::Panasonic;
+    if(is(L"Sony"))return Brand::Sony;
+    if(is(L"Nikon")||is(L"Nikon Corporation"))return Brand::Nikon;
+    if(is(L"Canon"))return Brand::Canon;
+    return Brand::Generic;
+}
+bool rawExtension(std::wstring_view ext) {return rawFormat(ext)!=RawFormat::Unknown;}
 bool isRaw(const fs::path& p) { return rawExtension(p.extension().native()); }
 bool sonyCamera(std::wstring_view make,std::wstring_view model) {
     if(make.size()!=4 || CompareStringOrdinal(make.data(),4,L"SONY",4,TRUE)!=CSTR_EQUAL ||
@@ -135,7 +158,8 @@ PixelRect toPixels(Box r,int w,int h) {
     return {x,y,x+width,y+height};
 }
 std::optional<Box> Focus::normalized(int o,int iw,int ih) const {
-    if ((mode!=2 && mode!=3 && mode!=4 && mode!=6 && mode!=7) ||
+    if ((mode!=2 && mode!=3 && mode!=4 && mode!=6 && mode!=7 &&
+         mode!=unspecifiedAf && mode!=oneShot && mode!=servo && mode!=aiFocus) ||
         width<=0||height<=0||iw<=0||ih<=0||x<0||y<0||x>=width||y>=height) return {};
     // A preview may differ by a couple of padding pixels from the recorded 3:2 frame.
     if(std::abs(double(iw)*height/(double(ih)*width)-1.0)>0.015) return {};
@@ -147,7 +171,9 @@ std::optional<Box> Focus::normalized(int o,int iw,int ih) const {
 std::wstring Focus::modeName() const {
     switch(mode) {
     case 0: return L"MF"; case 2: return L"AF-S"; case 3: return L"AF-C";
-    case 4: return L"AF-A"; case 6: return L"DMF"; case 7: return L"AF-D"; default:return L"—";
+    case 4: return L"AF-A"; case 6: return L"DMF"; case 7: return L"AF-D";
+    case unspecifiedAf:return L"AF"; case oneShot:return L"单次 AF";
+    case servo:return L"伺服 AF"; case aiFocus:return L"AI AF"; case snap:return L"Snap"; default:return L"—";
     }
 }
 std::wstring Meta::apertureText() const {return aperture>0 ? std::format(L"f/{:.1f}",aperture) : L"—";}
@@ -171,6 +197,29 @@ bool matchesRawModel(std::wstring_view exif,std::wstring_view decoder) {
     return false;
 }
 std::wstring Meta::cameraName() const {
+    if(extendedFormat(format)){
+        if(brand()==Brand::Insta360){
+            if(model==L"Insta360 OneRS")return L"Insta360 ONE RS";
+            return lower(model).starts_with(L"insta360")?model:L"Insta360 "+model;
+        }
+        if(make.empty() || lower(model).starts_with(lower(make)))return model;
+        if(brand()==Brand::Hasselblad){
+            auto sep=model.find_last_of(L'-');
+            if(sep!=model.npos && sep+1<model.size() && lower(model.substr(0,sep)).ends_with(lower(model.substr(sep+1))))
+                return make+L" "+model.substr(0,sep);
+        }
+        return make+L" "+model;
+    }
+    if(brand()==Brand::Canon)return L"Canon "+model;
+    if(brand()==Brand::Nikon){
+        auto name=model;
+        if(name.starts_with(L"Z")){
+            if(name.ends_with(L"_3"))name.replace(name.size()-2,2,L" III");
+            else if(name.ends_with(L"_2"))name.replace(name.size()-2,2,L" II");
+            if(name.size()>2 && name[1]==L' ' && iswdigit(name[2]))name.erase(1,1);
+        }
+        return L"Nikon "+name;
+    }
     if(model.starts_with(L"ILCE-")) {
         auto name=L"A"+model.substr(5);
         if(name.starts_with(L"A7CM") || name.starts_with(L"A7RM") || name.starts_with(L"A7SM"))
@@ -183,8 +232,54 @@ std::wstring Meta::cameraName() const {
     if(model.starts_with(L"SLT-"))return model.substr(4);
     return model;
 }
+std::wstring Meta::cameraBadge() const {
+    if(extendedFormat(format)){
+        auto name=cameraName();
+        if(name.size()<=13)return name;
+        if(brand()==Brand::Insta360 && name.starts_with(L"Insta360 "))return name.substr(9);
+        if(brand()==Brand::Panasonic && model.starts_with(L"DC-"))return L"LUMIX "+model.substr(3);
+        if(brand()==Brand::Hasselblad && model.starts_with(L"X2D"))return model.substr(0,model.find(L'-'));
+        if(model.ends_with(L" Monochrome"))return model.substr(0,model.size()-10)+L"Mono";
+        return model;
+    }
+    if(brand()==Brand::Canon && model.starts_with(L"EOS ")){
+        auto shortName=model.substr(4);
+        auto mark=shortName.find(L" Mark ");
+        if(mark!=std::wstring::npos)shortName.erase(mark,5);
+        return L"Canon "+shortName;
+    }
+    if(brand()==Brand::Nikon && model.starts_with(L"COOLPIX "))return L"Nikon "+model.substr(8);
+    return cameraName();
+}
 std::wstring Meta::typeText() const {
     if(!raw) return L"JPEG";
+    if(extendedFormat(format)){
+        auto name=std::wstring(rawExtensions[size_t(format)].substr(1));
+        for(auto& c:name)c=wchar_t(towupper(c));
+        if(format==RawFormat::Dng && brand()==Brand::Insta360 && rawType==int(SensorKind::Bayer)){
+            if(model==L"Insta360 OneRS" && height==2*width)return name+L" · 上下双鱼眼";
+            if(model==L"Insta360 X4" && width==2*height)return name+L" · 左右双鱼眼";
+        }
+        if(rawType==int(SensorKind::Mono))return name+L" · 单色";
+        if(rawType==int(SensorKind::XTrans))return name+L" · X-Trans";
+        if(rawType==int(SensorKind::Linear))return name+L" · 线性";
+        if(format==RawFormat::Raf && rawType==int(SensorKind::Bayer))return name+L" · Bayer";
+        return name;
+    }
+    if(brand()==Brand::Nikon){
+        std::wstring name=format==RawFormat::Nrw?L"NRW":L"NEF";
+        switch(rawType){
+        case 1:case 4:return name+L" · 有损";
+        case 2:return name+L" · 未压缩";
+        case 3:return name+L" · 无损";
+        case 8:return name+L" · sRAW";
+        case 13:return name+L" · HE";
+        case 14:return name+L" · HE*";
+        default:return name;
+        }
+    }
+    if(format==RawFormat::Cr3)return rawType==7?L"CR3 · C-RAW":rawType==4?L"CR3 · RAW":L"CR3";
+    if(format==RawFormat::Cr2)return rawType==1?L"CR2 · mRAW":rawType==2?L"CR2 · sRAW":L"CR2";
     if(model==L"DSC-F828" || model==L"DSC-V3")return L"SRF";
     if(model==L"DSC-R1")return L"SR2";
     switch(rawType) {
@@ -208,7 +303,37 @@ Preview Meta::choose(int edge) const {
 void Photo::prepare() {
     cache=file.cacheKey();
     search=lower(path.native()+L" "+meta.when+L" "+meta.lens+L" "+meta.focalText()+L" "+meta.model+
-                 L" "+meta.cameraName()+L" ISO"+meta.isoText());
+                 L" "+meta.cameraName()+L" ISO"+meta.isoText()+L" "+meta.make);
+    if(extendedFormat(meta.format)){
+        auto compact=lower(meta.model);
+        std::erase(compact,L' ');std::erase(compact,L'-');
+        search+=L" "+compact+L" "+lower(meta.typeText())+L" "+lower(meta.style);
+        switch(meta.brand()){
+        case Brand::Fujifilm:search+=L" 富士";break;
+        case Brand::Panasonic:search+=L" 松下 lumix";break;
+        case Brand::Ricoh:search+=L" 理光";break;
+        case Brand::Leica:search+=L" 徕卡";break;
+        case Brand::Hasselblad:search+=L" 哈苏";break;
+        case Brand::PhaseOne:search+=L" 飞思 phaseone";break;
+        case Brand::DJI:search+=L" 大疆";break;
+        case Brand::Insta360:{
+            search+=L" 影石 insta360";
+            auto device=lower(meta.cameraBadge());
+            std::erase(device,L' ');
+            search+=L" "+device;
+            break;
+        }
+        default:break;
+        }
+    }else if(meta.brand()==Brand::Nikon || meta.brand()==Brand::Canon){
+        auto compact=lower(meta.model);
+        std::erase(compact,L' ');
+        std::erase(compact,L'_');
+        auto shortName=lower(meta.cameraBadge());
+        auto code=shortName.substr(shortName.find(L' ')+1);
+        std::erase(code,L' ');
+        search+=L" "+compact+L" "+shortName+L" "+code+L" "+lower(meta.typeText());
+    }
 }
 bool earlier(const PhotoPtr& a,const PhotoPtr& b) {
     const auto& l=a->meta; const auto& r=b->meta;
@@ -218,10 +343,69 @@ bool earlier(const PhotoPtr& a,const PhotoPtr& b) {
     if(l.when.empty() && a->file.write!=b->file.write) return a->file.write < b->file.write;
     return a->path.native()<b->path.native();
 }
+int64_t Meta::captureTimeMs() const {
+    if(when.size()<19)return -1;
+    auto part=[&](size_t off,size_t n){
+        WORD value=0;
+        for(wchar_t c:std::wstring_view(when).substr(off,n)){
+            if(c<L'0'||c>L'9')return WORD(65535);
+            value=WORD(value*10+c-L'0');
+        }
+        return value;
+    };
+    SYSTEMTIME st{part(0,4),part(5,2),0,part(8,2),part(11,2),part(14,2),part(17,2)};
+    int unit=100;
+    for(auto c:subSecond){
+        if(c<L'0' || c>L'9')return -1;
+        st.wMilliseconds+=WORD(unit*(c-L'0'));unit/=10;if(!unit)break;
+    }
+    FILETIME ft{};
+    return SystemTimeToFileTime(&st,&ft)?int64_t(ticks(ft)/10000):-1;
+}
+namespace {
+// Ace Pro 2 can finish its same-shot JPEG two seconds after the DNG.
+// A matching stem alone is never evidence for this exception, especially
+// because file moves use the same predicate as the viewer.
+bool delayedAceJpeg(const Meta& r,const Meta& j){
+    if(r.format!=RawFormat::Dng || r.model!=L"Insta360 Ace Pro 2" || j.model!=r.model ||
+       r.brand()!=Brand::Insta360 || brandFromMake(j.make)!=Brand::Insta360 ||
+       !r.subSecond.empty() || !j.subSecond.empty() ||
+       !validResolution(r.width,r.height) || r.width!=j.width || r.height!=j.height ||
+       r.orientation!=j.orientation || r.iso<=0 || r.iso!=j.iso ||
+       (!r.cameraSerial.empty() && !j.cameraSerial.empty() && r.cameraSerial!=j.cameraSerial))return false;
+    if(!(r.aperture>0 && j.aperture>0 && std::abs(r.aperture-j.aperture)<.01 &&
+         r.exposure>0 && j.exposure>0 && std::abs(r.exposure-j.exposure)<=r.exposure*.001))return false;
+    auto a=r.captureTimeMs(),b=j.captureTimeMs();
+    return a>=0 && b>a && b-a<=2000;
+}
+bool pairModel(const Meta& r,const Meta& j) {
+    if(extendedFormat(r.format)){
+        if(!j.make.empty() && lower(j.make)!=lower(r.make) &&
+           (r.brand()==Brand::Generic || brandFromMake(j.make)!=r.brand()))return false;
+        if(j.model.empty())return true;
+        auto tidy=[](std::wstring model,const std::wstring& make){
+            auto m=lower(model),prefix=lower(make)+L" ";
+            if(m.starts_with(prefix))m.erase(0,prefix.size());
+            std::erase(m,L' ');
+            return m;
+        };
+        return tidy(r.model,r.make)==tidy(j.model,j.make) || tidy(r.model,r.make)==tidy(j.model,r.make);
+    }
+    if(r.brand()!=Brand::Nikon && r.brand()!=Brand::Canon)return j.model.empty()||r.model==j.model;
+    auto make=lower(j.make);
+    const std::wstring_view brand=r.brand()==Brand::Nikon?L"nikon":L"canon";
+    if(!make.empty() && make!=brand && !(brand==L"nikon" && make==L"nikon corporation"))return false;
+    if(j.model.empty())return true;
+    auto model=lower(j.model);
+    if(model.starts_with(brand) && model.size()>brand.size() && model[brand.size()]==L' ')
+        model.erase(0,brand.size()+1);
+    return lower(r.model)==model;
+}
+}
 bool matchesPair(const Photo& r,const Photo& j) {
     return r.meta.raw && !j.meta.raw && samePath(r.path.parent_path(),j.path.parent_path()) &&
-        samePath(r.path.stem(),j.path.stem()) && (j.meta.model.empty()||r.meta.model==j.meta.model) &&
-        (r.meta.when.empty()||j.meta.when.empty()||r.meta.when==j.meta.when) &&
+        samePath(r.path.stem(),j.path.stem()) && pairModel(r.meta,j.meta) &&
+        (r.meta.when.empty()||j.meta.when.empty()||r.meta.when==j.meta.when || delayedAceJpeg(r.meta,j.meta)) &&
         (r.meta.subSecond.empty()||j.meta.subSecond.empty()||r.meta.subSecond==j.meta.subSecond);
 }
 Frame::Frame() { static std::atomic_uint64_t count{1}; serial=count.fetch_add(1,std::memory_order_relaxed); }

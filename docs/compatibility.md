@@ -1,8 +1,106 @@
-# Alpha RAW Viewer 2.0.0 机型验证记录
+# Alpha RAW Viewer 3.1.1 机型验证记录
 
-本次检查了 104 个 Sony 机型的 116 份样片记录。其中 19 个机型共 30 张完整原片通过了缩略图、快速预览和 RAW 显影测试，另外 85 个机型仅验证到文件头。可以用 `Ctrl+F` 搜索相机 EXIF 型号。
+本版用 **59 款机型的 77 份实拍原片**测试了缩略图、快速预览和完整显影。下表仅覆盖所列文件。固件、压缩方式、画幅或拍摄模式不同，预览与对焦记录也可能变化。合成测试文件不计入实拍数量。
 
-## 按系列查看验证进度
+| 适配范围 | 机型数 | 文件数 | 重点检查 |
+| --- | ---: | ---: | --- |
+| 索尼 | 19 | 30 | ARW、SR2、SRF 的像素及创意外观回归 |
+| 尼康 | 6 | 8 | NEF、NRW，含 Z8 无损、HE 和 HE* |
+| 佳能 | 7 | 10 | CR2、CR3，含 RAW、C-RAW 和无可用 JPEG 的 CR3 |
+| 富士 | 4 | 5 | RAF 的 X-Trans、Bayer、胶片模拟、有效画幅和对焦位置 |
+| 松下 | 3 | 3 | RW2 的照片格调、镜头和对焦记录 |
+| 理光 | 2 | 2 | GR 系列 DNG 的影像控制、对焦区域、Snap 和单色传感器 |
+| 徕卡 | 4 | 4 | RWL、DNG、单色传感器及多级预览 |
+| 影石 | 3 | 3 | 原生静态 DNG、双鱼眼布局、无内嵌图预览、影像参数和选片 |
+| 哈苏、飞思、大疆 | 7 | 8 | 3FR、FFF、IIQ、DNG，含 RGB 位图及 1.5 亿像素原片 |
+| OM、宾得、三星、苹果 | 4 | 4 | ORF、PEF、SRW 和线性 DNG |
+
+## 富士、松下、理光和徕卡
+
+| 机身 | 格式及样片数 | 显影尺寸（已转正） | 浏览时的预览来源 |
+| --- | --- | --- | --- |
+| Fujifilm X-T4 | RAF × 1 | 6240 × 4160 | 机内 JPEG |
+| Fujifilm X-T6 | RAF × 2 | 7728 × 5152 | 机内 JPEG |
+| Fujifilm X100VI | RAF × 1 | 5152 × 7728 | 机内 JPEG |
+| Fujifilm GFX100S II | RAF × 1 | 11648 × 8736 | 机内 JPEG |
+| Panasonic DC-S5M2 | RW2 × 1 | 6000 × 4000 | 机内 JPEG |
+| Panasonic DC-FZ45 | RW2 × 1 | 4896 × 3672 | 机内 JPEG |
+| Panasonic DC-G9 | RW2 × 1 | 5184 × 3888 | 机内 JPEG |
+| Ricoh GR III | DNG × 1 | 6000 × 4000 | 机内 JPEG |
+| Ricoh GR IV Monochrome | DNG × 1 | 4128 × 6192 | 机内 JPEG |
+| Leica D-LUX 6 | RWL × 1 | 3968 × 2232 | 机内 JPEG |
+| Leica M Monochrom (Typ 246) | DNG × 1 | 5976 × 3992 | 快速显影 |
+| Leica M10 | DNG × 1 | 5976 × 3984 | 多级 JPEG |
+| Leica Q2 | DNG × 1 | 8368 × 5584 | 机内 JPEG |
+
+- **富士**　读取胶片模拟、连拍与对焦记录。对焦点坐标按机内输出尺寸换算。RAF 中原始裁切与解码器对齐后的裁切仅相差数行时，保留传感器阵列位置，显影后再还原机内画幅。实测覆盖 X-T6 的压缩与无损压缩。
+- **松下**　从机身信息相符的内嵌 JPEG 补读照片格调、镜头与对焦记录。DC-S5M2 样片能读到 LUMIX 镜头、“生动”格调和一个对焦位置。
+- **理光**　GR III 样片可显示影像控制与单个对焦框。GR IV Monochrome 样片按灰度显影，显示“标准单色”和 Snap 固定距离，不标注对焦框。
+- **徕卡**　用文件内的厂商和型号识别 D-LUX 系列。M10 样片可按需要读取 1440 或 5952 像素宽的 JPEG。M Monochrom 的微型预览仅 160 × 120，单张浏览时从 RAW 生成快速预览。
+- **外观**　各品牌面板提供 10 种近似模拟。机身记录的风格名称仅作拍摄信息展示。需要核对相机实际效果时请查看机内或同拍 JPEG。
+
+## 影石静态 DNG
+
+| 机身及样片来源 | 原片尺寸 | 原始布局 | ISO | 曝光补偿 | 缩略图 | 快速预览 |
+| --- | --- | --- | ---: | ---: | --- | --- |
+| [ONE RS 1 英寸全景版](https://360rumors.com/download-1-inch-360/) | 3264 × 6528 | 上下双鱼眼 | 102 | −1 EV | 208 × 416 | 810 × 1620 |
+| [X4](https://360rumors.com/virtual-tour-2024/) | 11904 × 5952 | 左右双鱼眼 | 123 | 0 EV | 416 × 208 | 1620 × 810 |
+| [Ace Pro 2](https://www.reddit.com/r/Insta360/comments/1g9us6m/insta360_ace_pro_2_downloadable_samples/) | 8192 × 6144 | 单幅 | 100 | 0 EV | 416 × 312 | 1620 × 1215 |
+
+- **实测范围**　三份文件的厂商都是 Arashi Vision，机身名称带有 Insta360。X4 使用标准 EXIF，另外两份文件把部分拍摄信息放在首个 TIFF 目录。程序优先使用已有 EXIF，再补读 ISO、白平衡和曝光补偿。三份样片都记录了自动白平衡。
+- **预览与显影**　三份相机原片均为没有内嵌预览的 Bayer DNG。缩略图和快速预览按目标尺寸取样，完整显影仍使用整张传感器数据。已验证网格、单张、双图对比、搜索、索引重载、打星、留用和外部 XMP 读回。升级会刷新旧索引中缺少上述拍摄参数的影石记录。
+- **同拍文件**　Ace Pro 2 的配对 JPEG 在拍摄时间上晚了 2 秒。机型、尺寸、方向和曝光参数相符时可在 DNG 和 JPEG 之间切换，星级保留在 DNG 的同名 XMP。
+- **边界**　保留原始成像布局。双鱼眼预览不做全景拼接或重构图，不处理 INSP、INSV、PureShot 合成及多帧 HDR。其他影石型号、拍摄模式和软件导出的 DNG 尚未逐一验证。
+- **来源**　前两份来自 360 Rumors 的个人查看样片，第三份来自影石团队在社区中分享的样片。原片仅在本机验证，不随项目或安装包分发。文件名、来源页和 SHA-256 见源码中的 `tools/insta360-samples.csv`。
+
+## 通用兼容
+
+| 机身 | 格式及样片数 | 显影尺寸（已转正） | 浏览时的预览来源 |
+| --- | --- | --- | --- |
+| Hasselblad CFV-50c | 3FR × 1、FFF × 1 | 8272 × 6200 | RGB 位图 |
+| Hasselblad L2D-20c | DNG × 1 | 5272 × 3948 | 机内 JPEG |
+| Hasselblad X2D 100C | 3FR × 1 | 11664 × 8750 | 机内 JPEG |
+| Phase One IQ4 150MP | IIQ × 1 | 14204 × 10652 | RGB 位图 |
+| Phase One P40+ | IIQ × 1 | 7320 × 5484 | 快速显影 |
+| DJI FC4382 | DNG × 1 | 4024 × 3016 | 机内 JPEG |
+| DJI FC6310 | DNG × 1 | 5464 × 3640 | 机内 JPEG |
+| OM System OM-1 | ORF × 1 | 5184 × 3888 | 机内 JPEG |
+| Pentax K2000 | PEF × 1 | 3872 × 2592 | 机内 JPEG |
+| Samsung NX300 | SRW × 1 | 5536 × 3696 | 机内 JPEG |
+| Apple iPhone 12 Pro | 线性 DNG × 1 | 3024 × 4032 | 内嵌 JPEG |
+
+- **识别与选片**　按文件头与机身信息识别 DNG。通用相机可浏览、显影、对比、打星和设置旗标，使用通用外观。混合目录测试覆盖索引复用、写入与读回 XMP、同名文件冲突保护。DNG 只使用外部同名 XMP，内嵌的 XMP 不参与同步。请随原片一同保留 `.xmp` 文件。
+- **限制**　3.1 系列新增的十种扩展名支持到 256 MiB、1.6 亿像素、单边 16384 像素。超过 1 亿像素的显影任务依次执行。无大图预览的文件或超高像素原片首次打开可能较慢。特殊压缩、拼接和多帧计算结果未作一般性保证。
+- **样片与字段**　新增样片来自 [RawDB](https://rawdb.dnglab.org/) 和 [RevelRAW](https://github.com/tellodaniel/revelraw-sample-raw-files/releases)，地址与 SHA-256 见源码中的 `tools/extended-samples.csv`。厂商字段参考 ExifTool 的 [FujiFilm](https://github.com/exiftool/exiftool/blob/master/lib/Image/ExifTool/FujiFilm.pm)、[Panasonic](https://github.com/exiftool/exiftool/blob/master/lib/Image/ExifTool/Panasonic.pm) 和 [Pentax / Ricoh](https://github.com/exiftool/exiftool/blob/master/lib/Image/ExifTool/Pentax.pm) 说明。
+
+## 尼康与佳能
+
+| 机身 | 格式及样片数 | 显影尺寸 | 预览来源 |
+| --- | --- | --- | --- |
+| Nikon D3S | NEF × 1 | 4256 × 2832 | 机内 JPEG |
+| Nikon D4 | NEF × 1 | 4928 × 3280 | 机内 JPEG |
+| Nikon Z6 | NEF × 1 | 6048 × 4024 | 机内 JPEG |
+| Nikon Z6 III | NEF × 1 | 6048 × 4032 | 机内 JPEG |
+| Nikon Z8 | NEF × 3 | 8256 × 5504 | 机内 JPEG |
+| Nikon COOLPIX P1000 | NRW × 1 | 4608 × 3456 | 机内 JPEG |
+| Canon EOS 40D | CR2 × 1 | 1936 × 1288 | 机内 JPEG |
+| Canon EOS 5D Mark II | CR2 × 1 | 5616 × 3744 | 机内 JPEG |
+| Canon EOS M50 | CR3 × 2 | 6000 × 4000 | 机内 JPEG |
+| Canon EOS R | CR3 × 1 | 6720 × 4480 | 机内 JPEG |
+| Canon EOS R5 Mark II | CR3 × 3 | 8192 × 5464 | 1 张机内 JPEG，2 张快速显影 |
+| Canon EOS R50 | CR3 × 1 | 6000 × 4000 | 机内 JPEG |
+| Canon EOS R8 | CR3 × 1 | 6000 × 4000 | 快速显影 |
+
+- **预览与显影**　佳能部分 HDR 文件内嵌 HEVC 预览。没有可用 JPEG 时，缩略图和快速预览从 RAW 生成，会增加首次打开耗时，不能据此判断原厂 HDR 效果。按 D 或放大查看完整显影。尼康 HE 与 HE* 是传感器数据的压缩模式，Z8 三份样片均带全尺寸 JPEG。
+- **对焦位置**　实测尼康 Z6、Z6 III 和佳能 EOS M50、R、R5 Mark II 的部分样片有可用记录。仅在记录明确且比例匹配时标注。Z8 测试文件没有唯一坐标。字段含义参考 ExifTool 的 [Nikon AFInfo2](https://github.com/exiftool/exiftool/blob/master/lib/Image/ExifTool/Nikon.pm) 和 [Canon AFInfo2](https://github.com/exiftool/exiftool/blob/master/lib/Image/ExifTool/Canon.pm)。
+- **混合目录**　验证了跨品牌切换、双图独立外观、品牌搜索、同拍 JPEG、索引重载、标记和裁切写入。同目录同主名的不同 RAW 可能共用一个 XMP，遇到冲突会停止该文件的写入。
+- **样片**　来源为 [RevelRAW 样片库](https://github.com/tellodaniel/revelraw-sample-raw-files/releases)、[RawPy](https://github.com/letmaik/rawpy/tree/main/test) 和 [Canon CR3 测试文件](https://github.com/lclevy/canon_cr3/tree/master/samples)。下载地址和 SHA-256 见源码中的 `tools/brand-samples.csv`。程序不分发原片。
+
+## 索尼
+
+索尼兼容性表包含 104 个机型的 116 份样片记录。其中 19 个机型共 30 张完整原片通过了缩略图、快速预览和 RAW 显影测试，另外 85 个机型仅验证到文件头。可以用 `Ctrl+F` 搜索相机 EXIF 型号。
+
+### 按系列查看验证进度
 
 | 索尼相机系列 | EXIF 型号前缀 | 已检查文件头 | 其中已测试显影 |
 | --- | --- | ---: | ---: |
@@ -15,16 +113,16 @@
 
 表中的数字按机型去重。程序按索尼厂商信息、机型系列和 RAW 文件结构识别照片。未列出的机身也可以试用。如遇无法打开、颜色或方向异常、焦点偏移等情况，请[提交机型反馈](https://github.com/KnightSin/AlphaRawViewer/issues/new?template=camera-compatibility.md)。请注明机型、RAW 压缩模式、画幅和复现步骤，无需公开私人原片。
 
-## 如何理解测试结果
+### 如何理解索尼测试结果
 
 - **显影**　使用完整文件读取目录和机型，解码缩略图与机内预览，完成传感器解码、白平衡、色彩转换、有效画幅处理与方向校正。自动测试核对输出尺寸，未对每个机身做单独色彩标定。
 - **文件头**　检查 TIFF/EXIF、预览尺寸、索引和 LibRaw 的机身识别。额外的 86 份记录使用文件头和必要的偏移片段，尚未解码完整像素。一台机型可能有多种压缩、画幅和固件组合，各项结果仅代表本次样片。
 - **尺寸**　表中选一份代表文件，宽高以旋转前的像素为准。SRF 和 SR2 使用解码器报告的有效范围。机内预览一列为文件中找到的最大 JPEG。遇到小预览时，放大或进入裁切即可触发显影，也可按 `D` 切换。
-- **格式**　面向 ARW、SR2、SRF 单张相机原片。未验证像素转换合成 ARQ、DNG、HEIF、视频和第三方转换的 RAW。单张显影上限为 256 MiB、1 亿像素，单边不超过 16384 像素。AF 点、对焦框和连拍序号需机身写入可用记录。
+- **格式**　面向 ARW、SR2、SRF 单张相机原片。索尼测试未覆盖像素转换合成 ARQ、HEIF、视频及第三方转换的 DNG。索尼这三种原生格式的单张显影上限为 256 MiB、1 亿像素，单边不超过 16384 像素。AF 点、对焦框和连拍序号需机身写入可用记录。
 
 样片编号来自 [raw.pixls.us](https://raw.pixls.us/)。完整原片测试使用 CC0 样片，源代码中的 `tools/sony-samples.csv` 记录了文件名和 SHA-256。应用不内置原片。
 
-## 逐机型记录
+### 索尼逐机型记录
 
 | 机型 | 格式 | 验证深度 | 样片编号 | 照片尺寸 | 最大机内预览 |
 | --- | --- | --- | ---: | ---: | ---: |

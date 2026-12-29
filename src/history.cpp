@@ -176,8 +176,8 @@ std::wstring Workspace::describe(const UndoEntry& step,bool forward) const {
     case Change::Preview:{
         const auto& v=forward?step.preview->second:step.preview->first;
         bool rawPhoto=goal.photo && goal.photo->meta.raw && !goal.peer;
-        action=rawPhoto?(v.develop||v.look?L"RAW预览":L"机内预览"):L"JPEG 预览";
-        if(rawPhoto && v.look)action+=L" "+std::wstring(lookNames[v.look]);
+        action=rawPhoto?(v.develop||v.look?L"RAW预览":goal.photo->meta.rawPreviewOnly?L"快速预览":L"机内预览"):L"JPEG 预览";
+        if(rawPhoto && v.look)action+=L" "+std::wstring(cameraLooks(goal.photo->meta.brand()).names[v.look]);
         if(v.preset)action+=L" "+std::wstring(presetNames[v.preset]);
         if(v.custom)action+=L" "+v.name;
         break;

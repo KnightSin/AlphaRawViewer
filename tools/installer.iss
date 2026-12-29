@@ -56,7 +56,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
-Name: "{userprograms}\{#DisplayName}"; Filename: "{app}\{#MainExe}"; WorkingDir: "{app}"; Comment: "Sony RAW 原片浏览与选片"
+Name: "{userprograms}\{#DisplayName}"; Filename: "{app}\{#MainExe}"; WorkingDir: "{app}"; Comment: "多品牌 RAW 原片浏览与选片"
 Name: "{userdesktop}\{#DisplayName}"; Filename: "{app}\{#MainExe}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]

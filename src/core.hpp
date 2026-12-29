@@ -41,12 +41,42 @@ std::string utf8(std::wstring_view s);
 std::wstring wide(std::string_view s);
 std::wstring lower(std::wstring s);
 bool samePath(const fs::path& a, const fs::path& b);
-inline constexpr std::wstring_view rawExtensions[]{L".arw",L".sr2",L".srf"};
+enum class Brand { Sony, Nikon, Canon, Fujifilm, Panasonic, Ricoh, Leica, Hasselblad, PhaseOne, DJI, Insta360, Generic, Unknown };
+enum class RawFormat { Arw, Sr2, Srf, Nef, Nrw, Cr2, Cr3, Raf, Rw2, Rwl, Dng, ThreeFr, Fff, Iiq, Orf, Pef, Srw, Unknown };
+inline constexpr std::wstring_view rawExtensions[]{
+    L".arw",L".sr2",L".srf",L".nef",L".nrw",L".cr2",L".cr3",L".raf",L".rw2",L".rwl",
+    L".dng",L".3fr",L".fff",L".iiq",L".orf",L".pef",L".srw"};
+static_assert(std::size(rawExtensions)==size_t(RawFormat::Unknown));
+RawFormat rawFormat(std::wstring_view ext);
+constexpr Brand cameraBrand(RawFormat format) {
+    switch(format) {
+    case RawFormat::Arw: case RawFormat::Sr2: case RawFormat::Srf: return Brand::Sony;
+    case RawFormat::Nef: case RawFormat::Nrw: return Brand::Nikon;
+    case RawFormat::Cr2: case RawFormat::Cr3: return Brand::Canon;
+    case RawFormat::Raf:return Brand::Fujifilm;
+    case RawFormat::Rw2:return Brand::Panasonic;
+    case RawFormat::Rwl:return Brand::Leica;
+    case RawFormat::ThreeFr:case RawFormat::Fff:return Brand::Hasselblad;
+    case RawFormat::Iiq:return Brand::PhaseOne;
+    case RawFormat::Orf:case RawFormat::Pef:case RawFormat::Srw:return Brand::Generic;
+    default: return Brand::Unknown;
+    }
+}
+// DNG is shared by many manufacturers. Use the maker stored in the file or index.
+Brand brandFromMake(std::wstring_view make);
+constexpr bool extendedFormat(RawFormat format){return format>=RawFormat::Raf && format<RawFormat::Unknown;}
+enum class SensorKind { Bayer, XTrans, Mono, Linear };
 bool rawExtension(std::wstring_view ext);
 bool sonyCamera(std::wstring_view make,std::wstring_view model);
 bool matchesRawModel(std::wstring_view exif,std::wstring_view decoder);
 inline bool validResolution(int w,int h) {
     return w>0 && h>0 && w<=16384 && h<=16384 && uint64_t(w)*h<=100000000;
+}
+inline bool validLargeResolution(int w,int h) {
+    return w>0 && h>0 && w<=16384 && h<=16384 && uint64_t(w)*h<=160000000;
+}
+inline bool validRawResolution(RawFormat format,int w,int h) {
+    return extendedFormat(format)?validLargeResolution(w,h):validResolution(w,h);
 }
 bool isRaw(const fs::path& path);
 bool isJpeg(const fs::path& path);
@@ -102,6 +132,8 @@ struct Box {
 };
 Box orient(Box rect,int orientation);
 struct Focus {
+    // Keep the native, non-negative Sony mode values intact.
+    static constexpr int unspecifiedAf=-3,oneShot=-4,servo=-5,aiFocus=-6,snap=-7;
     int width=0, height=0, x=0, y=0, frameW=0, frameH=0, mode=-1;
     bool validFrame=false;
     // A zero-sized valid result represents a point without a trustworthy extent.
@@ -111,25 +143,31 @@ struct Focus {
 struct Preview {
     uint64_t offset=0, size=0;
     int width=0, height=0;
+    bool rgb8=false;
     int longEdge() const { return std::max(width,height); }
 };
 struct Meta {
     std::wstring cameraSerial;
-    int sequence=-1; // Sony 0xb04a, -1 unavailable, 0 single, 1.. burst
+    int sequence=-1; // -1 unavailable, 0 single, 1.. burst
+    int burstId=-1;
+    RawFormat format=RawFormat::Unknown;
+    Brand brand() const {return format==RawFormat::Dng?brandFromMake(make):cameraBrand(format);}
     std::wstring make, model, lens, when, subSecond, style, whiteBalance;
     int orientation=1, width=0, height=0, iso=0, rawType=-1, colorSpace=0;
     double exposure=0, aperture=0, focal=0, ev=0;
-    bool hasEV=false, raw=false, fullPreview=false;
+    bool hasEV=false, raw=false, fullPreview=false, rawPreviewOnly=false;
     Focus focus;
     std::vector<Preview> previews;
+    int64_t captureTimeMs() const;
     std::wstring apertureText() const;
     std::wstring shutterText() const;
     std::wstring isoText() const;
     std::wstring focalText() const;
     std::wstring typeText() const;
     std::wstring cameraName() const;
+    std::wstring cameraBadge() const;
     bool coversImage(int w,int h) const {
-        return validResolution(width,height) && validResolution(w,h) &&
+        return validRawResolution(format,width,height) && validResolution(w,h) &&
             w*1.02>=width && h*1.02>=height;
     }
     std::wstring evText() const;

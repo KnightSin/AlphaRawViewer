@@ -245,7 +245,7 @@ void PhotoView::footer() {
             left=std::format(L"{} 张   ·   {} 个目录不可读   ·   {} 个文件跳过",m.total(),m.info.unreadable,m.info.rejected);
             color=amber;
         }
-    }else left=L"就绪   ·   Sony RAW";
+    }else left=L"就绪   ·   RAW + JPEG";
     g().circle(edge+12,r.cy(),3,color);
     g().text(left,{edge+22,r.y,r.w*leftWidth-edge-26,r.h},11,mid);
     if(auto issue=m.ratingProblem(m.index(),true)){

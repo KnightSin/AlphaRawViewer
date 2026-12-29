@@ -1,4 +1,4 @@
-#include "core.hpp"
+#include "cameras.hpp"
 #include <turbojpeg.h>
 #include <lcms2.h>
 #include <libraw/libraw.h>
@@ -41,13 +41,55 @@ void colorToSrgb(Frame& frame, View profile, int space, const Cancel& stop) {
     frame.color=adobe ? L"Adobe RGB → sRGB" : L"ICC → sRGB";
 }
 void validateSensor(const libraw_data_t& data,const Meta& m) {
+    if(cameraBrand(m.format)!=Brand::Sony){
+        validateCamera(data,m);
+        return;
+    }
     auto model=wide(data.idata.model);
     if(!sonyCamera(wide(data.idata.make),model) ||
        !matchesRawModel(m.model,model) || !validResolution(data.sizes.raw_width,data.sizes.raw_height) ||
        !validResolution(data.sizes.width,data.sizes.height))
         throw Problem("无法验证 Sony RAW 的机型或传感器尺寸");
 }
-std::shared_ptr<Frame> develop(const Input& input,const Meta& m,const Cancel& cancel,bool small=false) {
+// The tested Insta360 DNGs contain no JPEG. LibRaw's half-size mode takes
+// one RGB pixel from each 2x2 Bayer cell. Select the cells the final nearest
+// resize would keep before the expensive color pass. Only the decoder's
+// private, unpacked buffer changes. Leave cropped and non-Bayer files alone.
+void compactInstaPreview(libraw_data_t& raw,const Meta& m,int edge,const Cancel& cancel){
+    auto& d=raw.rawdata;
+    auto& s=d.sizes;
+    auto& c=d.color;
+    const int w=s.raw_width,h=s.raw_height;
+    const unsigned pattern=d.iparams.filters;
+    if(!d.raw_image || !d.raw_alloc || d.iparams.colors!=3 || d.iparams.raw_count!=1 ||
+       (pattern!=0xb4b4b4b4u && pattern!=0x4b4b4b4bu && pattern!=0xe1e1e1e1u) ||
+       w!=m.width || h!=m.height || w!=s.width || h!=s.height || s.left_margin || s.top_margin ||
+       (w&1) || (h&1) || s.raw_pitch!=unsigned(w)*2 || std::max(w,h)<=2*edge ||
+       c.cblack[4]>2 || c.cblack[5]>2 || d.ioparams.fuji_width)return;
+    const float scale=float(edge)/std::max(w,h);
+    const int cols=int(w*scale),rows=int(h*scale);
+    if(cols<32 || rows<32)return;
+    auto* pixels=d.raw_image;
+    // Always finish the first scanline of a cell row before writing the
+    // second. This way each destination sample is at or behind its source.
+    for(int y=0;y<2*rows;++y){
+        if(!(y%64))checkpoint(cancel);
+        const int sy=2*((y/2)*(h/2)/rows)+(y&1);
+        const auto* src=pixels+size_t(sy)*w;
+        auto* dst=pixels+size_t(y)*(2*cols);
+        for(int x=0;x<cols;++x){
+            const int sx=2*(x*(w/2)/cols);
+            dst[2*x]=src[sx];dst[2*x+1]=src[sx+1];
+        }
+    }
+    s.raw_width=s.width=static_cast<ushort>(cols*2);
+    s.raw_height=s.height=static_cast<ushort>(rows*2);
+    s.raw_pitch=unsigned(cols)*4;
+    // dcraw_process restores its processing dimensions from rawdata.sizes.
+    raw.sizes=s;
+}
+std::shared_ptr<Frame> develop(const Input& input,const Meta& m,const Cancel& cancel,int previewEdge) {
+    const bool small=previewEdge>0;
 #ifdef C2_OPENMP
     // The UI, catalog and embedded preview workers should never have to wait
     // for a full set of AHD threads. LibRaw uses this count for per-tile buffers.
@@ -55,6 +97,12 @@ std::shared_ptr<Frame> develop(const Input& input,const Meta& m,const Cancel& ca
     omp_set_num_threads(int(count));
 #endif
     if(input.version().size>256*MiB) throw Problem("RAW 文件超出 256 MiB 显影限制");
+    // A 150 MP frame needs multiple full-size working buffers. Serialize only
+    // these large developments, leaving the established preview pools untouched.
+    static std::timed_mutex largeFrames;
+    std::unique_lock lease(largeFrames,std::defer_lock);
+    const bool large=uint64_t(m.width)*m.height>100000000;
+    if(large)while(!lease.try_lock_for(25ms))checkpoint(cancel);
     auto whole=input.read(0,input.version().size);
     checkpoint(cancel);
     std::unique_ptr<libraw_data_t,decltype(&libraw_close)> raw(libraw_init(0),libraw_close);
@@ -66,7 +114,7 @@ std::shared_ptr<Frame> develop(const Input& input,const Meta& m,const Cancel& ca
     libraw_set_progress_handler(raw.get(),[](void* data,LibRaw_progress,int,int){
         return stopped(*static_cast<const Cancel*>(data))?1:0;
     },const_cast<Cancel*>(&cancel));
-    raw->rawparams.max_raw_memory_mb=1024;
+    raw->rawparams.max_raw_memory_mb=large?2048:1024;
     check(libraw_open_buffer(raw.get(),whole.data(),whole.size()));
     validateSensor(*raw,m);
     auto& p=raw->params;
@@ -74,18 +122,30 @@ std::shared_ptr<Frame> develop(const Input& input,const Meta& m,const Cancel& ca
     p.half_size=small; p.user_qual=small ? 0 : 3;
     p.gamm[0]=1./2.4; p.gamm[1]=12.92;
     check(libraw_unpack(raw.get()));
+    if(small && m.rawPreviewOnly && m.format==RawFormat::Dng && m.brand()==Brand::Insta360)
+        compactInstaPreview(*raw,m,previewEdge,cancel);
     // Apply the camera's default active-area crop before demosaicing; the sensor
     // buffers include optical margins that differ on full-frame and APS-C files.
     const auto& crop=raw->sizes.raw_inset_crops[0];
-    if(crop.cwidth==m.width && crop.cheight==m.height)
+    int rafLeft=-1,rafTop=-1;
+    if(m.format==RawFormat::Raf && !cameraCrop(raw->sizes,m.width,m.height)){
+        const auto& s=raw->sizes;
+        rafLeft=int(crop.cleft)+crop.cwidth-m.width-s.left_margin;
+        rafTop=int(crop.ctop)+crop.cheight-m.height-s.top_margin;
+    }else if(cameraBrand(m.format)!=Brand::Sony){
+        auto mask=cameraCrop(raw->sizes,m.width,m.height);
+        if(mask)libraw_adjust_to_raw_inset_crop(raw.get(),mask,0.6f);
+    }else if(crop.cwidth==m.width && crop.cheight==m.height)
         libraw_adjust_to_raw_inset_crop(raw.get(),1,0.6f);
     check(libraw_dcraw_process(raw.get()));
     int err=0;
     std::unique_ptr<libraw_processed_image_t,decltype(&libraw_dcraw_clear_mem)> result(
         libraw_dcraw_make_mem_image(raw.get(),&err),libraw_dcraw_clear_mem);
     check(err);
-    if(!result || result->type!=LIBRAW_IMAGE_BITMAP || result->colors!=3 || result->bits!=8 ||
-       !validResolution(result->width,result->height) || result->data_size!=size_t(result->width)*result->height*3)
+    const bool mono=extendedFormat(m.format) && raw->idata.colors==1 && result && result->colors==1;
+    if(!result || result->type!=LIBRAW_IMAGE_BITMAP || (!mono && result->colors!=3) || result->bits!=8 ||
+       !validRawResolution(m.format,result->width,result->height) ||
+       result->data_size!=size_t(result->width)*result->height*result->colors)
         throw Problem("无法获得 RAW 像素");
     auto f=std::make_shared<Frame>();
     f->w=result->width; f->h=result->height; f->quality=Quality::Develop;
@@ -94,19 +154,48 @@ std::shared_ptr<Frame> develop(const Input& input,const Meta& m,const Cancel& ca
     const int w=small?(m.width+1)/2:m.width,h=small?(m.height+1)/2:m.height;
     const bool narrowMargins=f->w-w<=128 && f->h-h<=128;
     const bool wideCrop=f->w-w<=128 && h>=f->h*0.7 && std::abs(w*9-h*16)<=128;
-    if(w>0 && h>0 && w<=f->w && h<=f->h && (narrowMargins || wideCrop)) {
+    if(small && rafLeft>=0 && rafTop>=0){rafLeft/=2;rafTop/=2;}
+    bool trimRaf=m.format==RawFormat::Raf && rafLeft>=0 && rafTop>=0 &&
+        rafLeft+w<=f->w && rafTop+h<=f->h;
+    if(w>0 && h>0 && w<=f->w && h<=f->h && (narrowMargins || wideCrop || trimRaf)) {
         f->w=w; f->h=h;
     }
     int left=(result->width-f->w)/2, top=(result->height-f->h)/2;
+    if(trimRaf){left=rafLeft;top=rafTop;}
     f->reducedRaw=small;
     f->color=L"RAW → sRGB";
     f->pixels.resize(size_t(f->w)*f->h*4);
+    if(mono){
+        f->color=L"单色 RAW → sRGB";
+        for(int y=0;y<f->h;++y){
+            if(!(y%64))checkpoint(cancel);
+            auto src=result->data+size_t(y+top)*result->width+left;
+            auto dst=f->pixels.data()+size_t(y)*f->w*4;
+            for(int x=0;x<f->w;++x,dst+=4){dst[0]=dst[1]=dst[2]=src[x];dst[3]=255;}
+        }
+        return f;
+    }
     for(int y=0;y<f->h;++y) {
         if(!(y%64)) checkpoint(cancel);
         auto s=result->data+(size_t(y+top)*result->width+left)*3;
         auto d=f->pixels.data()+size_t(y)*f->w*4;
         for(int x=0;x<f->w;++x,s+=3,d+=4) { d[0]=s[2];d[1]=s[1];d[2]=s[0];d[3]=255; }
     }
+    return f;
+}
+std::shared_ptr<Frame> rgbPreview(View pixels,const Preview& p,int colorSpace,const Cancel& stop){
+    if(!validResolution(p.width,p.height) || pixels.size()!=size_t(p.width)*p.height*3)
+        throw Problem("嵌入 RGB 预览尺寸不符");
+    auto f=std::make_shared<Frame>();
+    f->w=p.width;f->h=p.height;
+    f->pixels.resize(size_t(f->w)*f->h*4);
+    for(int y=0;y<f->h;y++){
+        if(!(y%64))checkpoint(stop);
+        auto src=pixels.data()+size_t(y)*f->w*3;
+        auto dst=f->pixels.data()+size_t(y)*f->w*4;
+        for(int x=0;x<f->w;x++,src+=3,dst+=4){dst[0]=src[2];dst[1]=src[1];dst[2]=src[0];dst[3]=255;}
+    }
+    colorToSrgb(*f,{},colorSpace,stop);
     return f;
 }
 void reduce(Frame& frame,int edge) {
@@ -204,7 +293,9 @@ FramePtr decode(const Photo& photo,Quality q,const Cancel& cancel) {
     checkpoint(cancel);
     Input file(photo.path);
     if(file.version()!=photo.file) throw Problem("照片已变化，请刷新目录");
-    auto enriched=photo.meta.raw && photo.meta.previews.empty() && q!=Quality::Develop ? inspect(photo.path) : PhotoPtr{};
+    auto enriched=photo.meta.raw && (!photo.meta.rawPreviewOnly || (extendedFormat(photo.meta.format) && q==Quality::Thumb)) &&
+        photo.meta.previews.empty() &&
+        q!=Quality::Develop ? inspect(photo.path) : PhotoPtr{};
     if(enriched && enriched->file!=photo.file) throw Problem("照片已变化，请刷新目录");
     const auto& m=enriched?enriched->meta:photo.meta;
     // Prefer the medium preview over a small letterboxed EXIF thumbnail.
@@ -217,16 +308,22 @@ FramePtr decode(const Photo& photo,Quality q,const Cancel& cancel) {
             if(!choice.size || p.longEdge()<choice.longEdge() || (q!=Quality::Thumb && m.raw && p.longEdge()<512)) continue;
             try {
                 checkpoint(cancel);
-                frame=decodeJPEG(file.read(p.offset,p.size),edge,m.colorSpace,cancel);
+                if(p.rgb8){
+                    frame=rgbPreview(file.read(p.offset,p.size),p,m.colorSpace,cancel);
+                    if(q==Quality::Fast)reduce(*frame,1620);
+                }else frame=decodeJPEG(file.read(p.offset,p.size),edge,m.colorSpace,cancel);
                 frame->quality=q;
                 break;
             } catch(const Problem&) { checkpoint(cancel); if(!m.raw) throw; }
         }
     }
     if(!frame && m.raw) {
-        // Never start dozens of full developments for missing thumbnails.
-        if(q==Quality::Thumb) throw Problem("没有有效的相机缩略图");
-        frame=develop(file,m,cancel,q==Quality::Fast);
+        // Only explicitly classified RAW-only files may develop thumbnails.
+        // Their jobs share the bounded RAW queue, never the JPEG worker pool.
+        if(q==Quality::Thumb && !m.rawPreviewOnly) throw Problem("没有有效的相机缩略图");
+        frame=develop(file,m,cancel,q==Quality::Thumb?416:q==Quality::Fast?1620:0);
+        if(q==Quality::Thumb)frame->quality=q;
+        if(q==Quality::Fast && m.rawPreviewOnly)reduce(*frame,1620);
     }
     if(!frame) throw Problem("没有可读取的照片");
     if(q==Quality::Thumb) reduce(*frame,416);

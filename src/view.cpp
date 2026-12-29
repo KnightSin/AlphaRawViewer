@@ -238,7 +238,7 @@ void PhotoView::header() {
     button({x,y,29,26},{Command::Menu},L"",Icon::Menu,false,true,L"主菜单");x+=34;
     if(r.w>=1450) {
         auto current=m.primary();
-        auto camera=current?current->meta.cameraName():L"Sony RAW";
+        auto camera=current?current->meta.cameraBadge():L"RAW";
         g().fill({x,r.cy()-9,78,18},0x191f27,4);
         g().text(camera.empty()?L"JPEG":camera,{x,0,78,r.h},10,mid,Align::Middle,true);x+=86;
     }
@@ -323,10 +323,14 @@ void PhotoView::header() {
         m.split()&&m.hasPair()?L"按 E 返回单张后可切换同拍 JPEG":m.hasPair()?(s.classic?L"查看同拍 JPEG   ·   Shift+空格切换同拍文件":L"查看同拍 JPEG   ·   空格切换同拍文件"):ready&&!m.raw()?L"当前为独立 JPEG":L"没有同拍 JPEG");
     auto disabled=m.pairedView()?L"当前显示同拍 JPEG，预览模式仅适用于 RAW。":
         ready?L"当前是独立 JPEG，预览模式仅适用于 RAW。":L"打开 RAW 照片后可切换预览模式。";
-    pair(previewW,zoomGap,{Command::Embedded},{Command::Develop},L"机内预览",L"RAW预览",fromRAW&&(s.grid||!m.developing()),
+    bool rawOnly=fromRAW && m.primary()->meta.rawPreviewOnly;
+    pair(previewW,zoomGap,{Command::Embedded},{Command::Develop},rawOnly?L"快速预览":L"机内预览",L"RAW预览",fromRAW&&(s.grid||!m.developing()),
          !s.grid&&m.developing(),fromRAW,fromRAW,
-         !fromRAW?disabled:s.grid?L"单张查看机内 JPEG，网格始终使用机内预览。":L"快速显示 RAW 内的相机 JPEG，保留拍摄风格。",
-         !fromRAW?disabled:s.grid?L"在单张视图生成 RAW预览，缩略图保持机内效果。":L"软件解析传感器数据，色彩可能与机内不同。");
+         !fromRAW?disabled:rawOnly?L"机内预览过小或不可用，使用缩小的 RAW 画面。":
+         s.grid?L"单张和网格优先使用相机保存的预览。":
+         extendedFormat(m.primary()->meta.format)?L"快速显示相机保存在 RAW 内的预览，保留拍摄风格。":
+         L"快速显示 RAW 内的相机 JPEG，保留拍摄风格。",
+         !fromRAW?disabled:s.grid?L"在单张视图生成 RAW预览，缩略图保持原样。":L"软件解析传感器数据，色彩可能与机内不同。");
     const float separator=x-zoomGap/2+.5f;
     g().line(separator,y+5,separator,y+21,border);
     pair(zoomW,gap,{Command::Fit},{Command::Actual},L"适应",L"100%",s.zoom==0&&ready,s.zoom==1,single,single,L"适应窗口",L"原始像素   Z");
@@ -411,7 +415,7 @@ void PhotoView::empty() {
     g().text(status?status:welcome,title,19,high,Align::Left,true);
     y+=39;
     auto detail=filtered?L"试试其他关键词，或清除当前筛选条件。":m.scanning?L"边扫描边显示，可随时停止。":
-        m.source==Source::Library?L"全盘索引收录 Sony ARW、SR2 和 SRF。":L"Sony α、RX、NEX 等系列   ·   RAW + JPEG   ·   原片只读";
+        m.source==Source::Library?L"全盘索引收录支持的 RAW 和 DNG 照片。":L"多品牌自动识别   ·   RAW + JPEG   ·   原片只读";
     g().text(m.warning.empty()?detail:m.warning,{x,y,w,24},12,mid);y+=38;
     if(filtered){
         button({x,y,w,36},{Command::ResetFilter},L"清除筛选",Icon::None,true,true);return;
@@ -429,7 +433,7 @@ void PhotoView::empty() {
     openButton(x+openWidth+gap,Command::OpenFile,L"打开文件",Icon::Photo);
     y+=47;
     button({x,y,w,36},{m.scanning?Command::Stop:Command::Library},
-        m.scanning?L"停止扫描":L"搜索所有本地磁盘的 Sony RAW",m.scanning?Icon::Close:Icon::Disk,false,true,L"查找 ARW、SR2、SRF，跳过独立 JPEG");
+        m.scanning?L"停止扫描":L"搜索所有本地磁盘的 RAW",m.scanning?Icon::Close:Icon::Disk,false,true,L"查找 ARW、NEF、CR3、RAF、RW2、DNG 等 RAW，跳过独立 JPEG");
     y+=47;
     if(recent) {
         const auto& path=m.recentFolders().front().path;

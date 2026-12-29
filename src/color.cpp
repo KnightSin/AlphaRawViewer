@@ -3,6 +3,43 @@
 #include <lcms2.h>
 
 namespace c2 {
+const Looks& cameraLooks(Brand brand) {
+    static constexpr Looks sony{L"创意外观与预设",
+        {L"拍摄时",L"ST",L"PT",L"NT",L"VV",L"VV2",L"FL",L"IN",L"SH",L"BW",L"SE"},
+        {L"拍摄时",L"标准",L"人像",L"中性",L"鲜明",L"鲜明 2",L"胶片",L"即时",L"柔和",L"黑白",L"棕褐"}};
+    static constexpr Looks nikon{L"尼康优化校准与预设",
+        {L"拍摄时",L"SD",L"PT",L"NL",L"VI",L"LS",L"FL",L"梦幻",L"柔和",L"MC",L"棕褐"},
+        {L"拍摄时",L"标准",L"人像",L"自然",L"鲜艳",L"风景",L"平面",L"梦幻",L"柔和",L"单色",L"棕褐"}};
+    static constexpr Looks canon{L"佳能照片风格与预设",
+        {L"拍摄时",L"标准",L"人像",L"中性",L"风光",L"精细",L"可靠",L"暖调",L"柔和",L"单色",L"棕褐"},
+        {L"拍摄时",L"标准",L"人像",L"中性",L"风光",L"精致细节",L"可靠设置",L"暖调",L"柔和",L"单色",L"棕褐"}};
+    static constexpr Looks fuji{L"富士胶片模拟与预设",
+        {L"拍摄时",L"PROV",L"ASTIA",L"NS",L"Velvia",L"CC",L"ETER",L"NC",L"CN",L"ACROS",L"棕褐"},
+        {L"拍摄时",L"PROVIA",L"ASTIA",L"Pro Neg. Std",L"Velvia",L"Classic Chrome",L"ETERNA",
+         L"Nostalgic Neg.",L"Classic Neg.",L"ACROS",L"棕褐"}};
+    static constexpr Looks lumix{L"松下照片格调与预设",
+        {L"拍摄时",L"标准",L"人像",L"自然",L"生动",L"风景",L"平坦",L"影院 D",L"影院 V",L"L.单色",L"单色 D"},
+        {L"拍摄时",L"标准",L"人像",L"自然",L"生动",L"风景",L"平坦",L"Cinelike D",L"Cinelike V",L"L.单色",L"L.单色 D"}};
+    static constexpr Looks ricoh{L"理光影像控制与预设",
+        {L"拍摄时",L"标准",L"人像",L"自然",L"鲜艳",L"正片",L"负片",L"怀旧",L"漂白",L"单色",L"硬黑白"},
+        {L"拍摄时",L"标准",L"人像",L"自然",L"鲜艳",L"正片",L"负片",L"怀旧",L"漂白",L"单色",L"高对比黑白"}};
+    static constexpr Looks leica{L"徕卡色彩与预设",
+        {L"拍摄时",L"标准",L"人像",L"自然",L"鲜明",L"风景",L"经典",L"暖调",L"柔和",L"单色",L"强反差"},
+        {L"拍摄时",L"标准",L"人像",L"自然",L"鲜明",L"风景",L"经典",L"暖调",L"柔和",L"单色",L"高对比单色"}};
+    static constexpr Looks general{L"通用外观与预设",
+        {L"拍摄时",L"标准",L"人像",L"自然",L"鲜明",L"风景",L"平坦",L"暖调",L"柔和",L"黑白",L"棕褐"},
+        {L"拍摄时",L"标准",L"人像",L"自然",L"鲜明",L"风景",L"平坦",L"暖调",L"柔和",L"黑白",L"棕褐"}};
+    switch(brand){
+    case Brand::Sony:return sony;
+    case Brand::Nikon:return nikon;
+    case Brand::Canon:return canon;
+    case Brand::Fujifilm:return fuji;
+    case Brand::Panasonic:return lumix;
+    case Brand::Ricoh:return ricoh;
+    case Brand::Leica:return leica;
+    default:return general;
+    }
+}
 namespace {
 float unit(float x) {return std::clamp(x,0.f,1.f);}
 RGB mix(RGB a,RGB b,float f){return a+(b-a)*f;}
@@ -16,10 +53,79 @@ RGB tone(RGB c,float contrast,float lift=0,float highlights=0) {
     };
     return {map(c.r),map(c.g),map(c.b)};
 }
-RGB apply(RGB c,int look,int preset) {
+// Original sRGB simulations. Limit the tint to midtones so black and white
+// stay neutral. Never apply a simulation to an embedded camera JPEG.
+RGB nikonLook(RGB c,int look){
+    float y=c.y(),mid=4*y*(1-y);
+    float leaf=unit(4*(c.g-std::max(c.r,c.b))),sky=unit(3*(c.b-c.r));
+    switch(look){
+    case 1:return tone(sat(c,1.07f),.21f,.003f,.01f);
+    case 2:return tone(sat(c,.96f),-.13f,.02f,.018f)+RGB{.019f,.006f,-.008f}*mid;
+    case 3:return tone(sat(c,.91f),-.15f,.008f,.01f);
+    case 4:return tone(sat(c,1.30f),.34f)+RGB{0,.008f,.012f}*mid;
+    case 5:return tone(sat(c,1.14f+.22f*leaf+.13f*sky),.27f)+RGB{-.01f,.019f*leaf,.023f*sky}*mid;
+    case 6:return tone(sat(c,.82f),-.48f,.032f,.05f);
+    case 7:return tone(sat(c,.86f),-.20f,.085f,.01f)+RGB{.034f,.006f,.027f}*mid;
+    case 8:return tone(sat(c,.9f),-.32f,.038f,.04f);
+    case 9:return tone(gray(.28f*c.r+.62f*c.g+.10f*c.b),.32f);
+    case 10:return tone(gray(y),.24f)+RGB{.11f,.028f,-.089f}*mid;
+    default:return c;
+    }
+}
+RGB canonLook(RGB c,int look){
+    float y=c.y(),mid=4*y*(1-y);
+    float warm=unit(4*(c.r-c.b)),sky=unit(3*(c.b-c.r));
+    switch(look){
+    case 1:return tone(sat(c,1.09f),.23f)+RGB{.013f,0,-.006f}*mid;
+    case 2:return tone(sat(c,.99f-.1f*warm),-.11f,.018f,.023f)+RGB{.029f,.006f,.002f}*(warm*mid);
+    case 3:return tone(sat(c,.9f),-.20f,.01f,.018f);
+    case 4:return tone(sat(c,1.24f+.13f*sky),.31f)+RGB{-.014f*sky,.009f,.024f*sky}*mid;
+    case 5:return tone(sat(c,1.045f),.29f,.006f,.025f);
+    case 6:return tone(sat(c,.97f),-.075f)+RGB{.004f,0,-.005f}*mid;
+    case 7:return tone(sat(c,1.055f),.075f,.025f,.012f)+RGB{.055f,.009f,-.036f}*mid;
+    case 8:return tone(sat(c,.87f),-.25f,.043f,.025f)+RGB{.015f,.003f,.014f}*mid;
+    case 9:return tone(gray(.31f*c.r+.59f*c.g+.10f*c.b),.265f);
+    case 10:return tone(gray(y),.2f)+RGB{.115f,.018f,-.08f}*mid;
+    default:return c;
+    }
+}
+// Preview-only sRGB approximations. Each row follows the matching panel order.
+// Express the adjustments as percentages so no camera LUTs have to ship.
+RGB extendedLook(RGB c,Brand brand,int look){
+    if(look<1 || look>10)return c;
+    struct Curve {int saturation,contrast,black,rolloff,warmth=0,tint=0,split=0;};
+    static constexpr Curve fuji[]{
+        {105,18,0,1},{101,-8,2,3,2},{87,-16,1,3},{133,38,0,1,0,1},
+        {80,41,3,3,0,-1,4},{74,-33,5,6,-1,0,1},{94,10,5,4,4,0,3},
+        {88,55,2,4,0,-2,6},{0,48,1,1},{0,24,2,3,10,1}};
+    static constexpr Curve lumix[]{
+        {106,21,0,1},{98,-6,1,2,1,1},{93,-11,1,2},{126,36,0,1,0,-1},
+        {118,32,0,1,-2,-1},{85,-45,4,6},{90,-33,3,5,1},{107,28,2,4,-1,0,2},
+        {0,30,2,2},{0,61,0,2}};
+    static constexpr Curve ricoh[]{
+        {104,26,0,1},{98,-5,2,2,2},{92,-9,1,1},{129,36,0,0},{115,52,1,2,0,1,3},
+        {84,-5,4,5,2,-1,4},{79,18,6,4,5},{43,62,2,3,-2,-1},{0,36,1,2},{0,95,0,0}};
+    static constexpr Curve leica[]{
+        {103,28,0,2,1},{99,-3,1,3,2},{92,-5,0,1},{122,39,0,2,1},
+        {112,36,0,1,-1,-1},{92,43,2,3,1,0,2},{105,21,1,2,4},{91,-17,3,4,1},
+        {0,40,0,2},{0,73,0,1}};
+    static constexpr Curve general[]{
+        {100,14,0,0},{95,-8,2,2,2},{94,-10,0,1},{121,28,0,0},{113,28,0,1,-1},
+        {88,-34,4,5},{101,10,1,1,4},{88,-19,3,2},{0,27,0,0},{0,19,1,2,9,1}};
+    const auto& p=(brand==Brand::Fujifilm?fuji:brand==Brand::Panasonic?lumix:
+                   brand==Brand::Ricoh?ricoh:brand==Brand::Leica?leica:general)[look-1];
+    float y=c.y(),mid=4*y*(1-y);
+    float warm=.01f*(p.warmth+p.split*(2*y-1)),tint=.01f*p.tint;
+    auto base=p.saturation?sat(c,.01f*p.saturation):gray(.27f*c.r+.62f*c.g+.11f*c.b);
+    return tone(base,.01f*p.contrast,.01f*p.black,.01f*p.rolloff)+RGB{warm,-tint,-warm}*mid;
+}
+RGB apply(RGB c,int look,int preset,Brand brand) {
     // Original approximations for an sRGB rendering. Keep the camera JPEG untouched in mode 0.
     const float y=c.y(), shadows=unit(1-1.7f*y), light=unit((y-.35f)*1.6f);
-    switch(look) {
+    if(brand==Brand::Nikon)c=nikonLook(c,look);
+    else if(brand==Brand::Canon)c=canonLook(c,look);
+    else if(brand!=Brand::Sony)c=extendedLook(c,brand,look);
+    else switch(look) {
         case 1: c=tone(sat(c,1.04f),.16f);break;
         case 2: c=tone(sat(c,.93f),-.08f,.018f,.012f)+RGB{.022f,.008f,-.012f}*(1-std::abs(2*y-1));break;
         case 3: c=tone(sat(c,.84f),-.18f,.015f,.02f);break;
@@ -131,13 +237,13 @@ CubePtr readLut(const fs::path& path,const Cancel& cancel) {
     return lut;
 }
 
-CubePtr makeGrade(int look,int preset,const CubePtr& custom) {
+CubePtr makeGrade(int look,int preset,const CubePtr& custom,Brand brand) {
     if(look==0 && preset==0 && !custom) return {};
     int n=custom ? std::max(33,custom->size) : 33;
     auto cube=std::make_shared<Cube>(n);
     size_t i=0;
     for(int b=0;b<n;b++)for(int g=0;g<n;g++)for(int r=0;r<n;r++) {
-        auto c=apply(RGB{float(r),float(g),float(b)}*(1.f/(n-1)),look,preset);
+        auto c=apply(RGB{float(r),float(g),float(b)}*(1.f/(n-1)),look,preset,brand);
         cube->values[i++].color=custom?custom->sample(c).clipped():c;
     }
     return cube;

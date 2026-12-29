@@ -2,12 +2,12 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $Sample,
-    [string] $Archive = (Join-Path $PSScriptRoot '..\release\AlphaRawViewer-2.2.0-win-x64.zip')
+    [string] $Archive = (Join-Path $PSScriptRoot '..\release\AlphaRawViewer-3.1.1-win-x64.zip')
 )
 $ErrorActionPreference = 'Stop'
 $Archive = (Resolve-Path -LiteralPath $Archive).ProviderPath
 $Sample = (Resolve-Path -LiteralPath $Sample).ProviderPath
-if ([IO.Path]::GetExtension($Sample) -notin '.arw','.sr2','.srf') { throw 'Expected a Sony RAW fixture' }
+if ([IO.Path]::GetExtension($Sample) -notin '.arw','.sr2','.srf','.nef','.nrw','.cr2','.cr3','.raf','.rw2','.rwl','.dng','.3fr','.fff','.iiq','.orf','.pef','.srw') { throw 'Expected a supported RAW fixture' }
 $expected = ((Get-Content -LiteralPath "$Archive.sha256" -First 1) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $Archive).Hash -ne $expected) { throw 'Package checksum failed' }
 $before = (Get-FileHash -LiteralPath $Sample).Hash

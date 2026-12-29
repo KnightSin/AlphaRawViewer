@@ -195,14 +195,17 @@ void PhotoView::tonePanel(Box r) {
     auto& s=m.state;
     float y=r.y+5;
     auto activeGrade=m.adjusted() && !s.grid;
-    g().text(m.split()?L"外观与预设 · 双图同步":L"创意外观与预设",{r.x,y,r.w-102,23},12.5f,high,Align::Left,true);
+    auto brand=m.raw()?m.primary()->meta.brand():Brand::Unknown;
+    const auto& looks=cameraLooks(brand);
+    g().text(m.split()?L"外观与预设 · 双图同步":looks.title,{r.x,y,r.w-102,23},12.5f,high,Align::Left,true);
     button({r.x+r.w-99,y,53,22},{Command::Compare},L"按住对比",Icon::None,s.compare,activeGrade,L"按住对比原始预览   \\",accent,10.7f);
     button({r.x+r.w-42,y,42,22},{Command::ResetGrade},L"复位",Icon::None,false,activeGrade,L"清除预设和 LUT，回到原始预览",accent,11);
     y+=26;
     bool fromRaw=m.raw()&&!m.pairedView();
     auto tone=m.gradeLabel();
     std::wstring label=!fromRaw?L"模拟外观仅适用于 RAW":
-        !tone.empty()?tone:s.develop?L"RAW预览   ·   无模拟外观":L"机内预览   ·   下方为模拟外观";
+        !tone.empty()?tone:s.develop?L"RAW预览   ·   无模拟外观":
+        m.primary()->meta.rawPreviewOnly?L"快速预览   ·   缩小的 RAW 画面":L"机内预览   ·   下方为模拟外观";
     if(s.grid)label=L"缩略图保持原貌，选择预设进入单张视图";else if(s.compare)label=L"正在对比原始预览";
     g().text(label,{r.x,y,r.w,19},11,mid);
     y+=24;
@@ -211,8 +214,8 @@ void PhotoView::tonePanel(Box r) {
     float cell=(r.w-16)/5;
     for(int i=0;i<10;i++) {
         Box b{r.x+(i%5)*(cell+4),y+(i/5)*(h+4),cell,h};
-        button(b,{Command::Look,i+1},lookNames[i+1],Icon::None,s.look==i+1,fromRaw,
-            std::format(L"{}   {}  ·  模拟预览",lookNames[i+1],lookLabels[i+1]),accent,11.6f);
+        button(b,{Command::Look,i+1},looks.names[i+1],Icon::None,s.look==i+1,fromRaw,
+            std::format(L"{}   {}  ·  模拟预览",looks.names[i+1],looks.labels[i+1]),accent,11.6f);
     }
     y+=h*2+10;
     for(int i=0;i<5;i++) {
@@ -254,7 +257,7 @@ void PhotoView::metaPanel(Box r) {
         y+=step;
     };
     auto camera=meta.cameraName();
-    row(L"机身",camera!=meta.model ? camera+L"    /    "+meta.model : meta.model);
+    row(L"机身",extendedFormat(meta.format) || meta.brand()==Brand::Nikon || meta.brand()==Brand::Canon ? camera : camera!=meta.model ? camera+L"    /    "+meta.model : meta.model);
     row(L"镜头",meta.lens);
     row(L"拍摄时间",meta.when);
     auto size=meta.orientation>=5 ? std::pair{meta.height,meta.width} : std::pair{meta.width,meta.height};
@@ -265,7 +268,7 @@ void PhotoView::metaPanel(Box r) {
     if(m.raw()) {
         auto& f=m.primary()->meta.focus;
         summary=af?std::format(L"{}    ({}, {})",f.modeName(),f.x,f.y):
-            f.mode==0?L"MF   ·   手动对焦":f.modeName()+L"   ·   无可靠记录";
+            f.mode==0?L"MF   ·   手动对焦":f.mode==Focus::snap?L"Snap   ·   固定距离":f.modeName()+L"   ·   无可靠记录";
     }
     row(m.pairedView()?L"RAW 焦点":L"对焦位置",summary,af?green:mid);
 }

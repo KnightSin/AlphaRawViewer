@@ -1,32 +1,46 @@
 # Alpha RAW Viewer
 
-**面向索尼全系列相机的轻量、高性能 Windows RAW 选片软件。**
+**一款轻量的 Windows 多品牌 RAW 选片软件。**
 
-用方向键快速翻片，把连拍收成一组，挑两张同步放大看焦点，再批量打星、标色，逐张裁切。标记与裁切保存在同名 XMP 中，方便接着在 Lightroom Classic 里处理。
+把不同相机的原片放在同一文件夹，用方向键快速翻片，收起连拍，挑两张同步放大看焦点，再批量打星、标色和裁切。程序按照片自动识别品牌，切换机身信息与外观面板。照片内容保持只读，标记和裁切保存到同名 XMP。
 
-项目持续扩展对索尼 α 全画幅与 APS-C、NEX、ZV、Cyber-shot 和早期 A 卡口机型的支持。当前已检查 **104 款机型**的文件头，其中 **19 款**完成了整张 RAW 显影测试。请在[机型验证记录](docs/compatibility.md)中查看具体型号和测试范围。
+实拍验证覆盖 **15 个品牌、17 种 RAW 扩展名**。已用 **59 款机型的 77 份实拍原片**测试缩略图、快速预览和完整显影。另有 85 款索尼机型仅验证了文件头。具体型号、模式和尺寸见[机型验证记录](docs/compatibility.md)。
 
-**Windows 10 / 11 x64** · **v2.2.0** · 便携版 ZIP 约 2.95 MB · [操作手册](docs/guide.md) · [从源码构建](#从源码构建) · [反馈机型兼容问题](https://github.com/KnightSin/AlphaRawViewer/issues/new?template=camera-compatibility.md) · [MIT](LICENSE)
+**Windows 10 / 11 x64** · **v3.1.1** · 便携版 ZIP 约 3 MB · [操作手册](docs/guide.md) · [从源码构建](#从源码构建) · [反馈机型兼容问题](https://github.com/KnightSin/AlphaRawViewer/issues/new?template=camera-compatibility.md) · [MIT](LICENSE)
+
+[下载便携版 ZIP](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.1.1/AlphaRawViewer-3.1.1-win-x64.zip) · [下载安装程序](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.1.1/AlphaRawViewer-3.1.1-win-x64-Setup.exe) · [发布说明与 SHA-256](https://github.com/KnightSin/AlphaRawViewer/releases/tag/v3.1.1) · [维护日志](CHANGELOG.md)
+
+两个版本均未签名。首次升级到多品牌版本时，请留意下方的索引升级说明。
 
 ![Alpha RAW Viewer 双图对比。左侧固定组封面，右侧蓝框标出当前候选照片。](docs/images/compare.png)
 
 ## 相机支持
 
-- **格式**　同一个应用读取 Sony ARW、SR2、SRF，也支持独立 JPEG 和同拍 JPEG。用 `Ctrl+F` 输入 `ILCE-7M5`、`A7M5`、`A7C2`、`A6700`、`NEX-5` 或 `RX100` 搜索机型。
-- **预览**　优先用机内 JPEG 快速选片。A7CR、A1 等机身可直接读取全尺寸预览。只有小预览时，放大或进入裁切会自动显影，按 `D` 可手动切换。对焦位置和连拍信息取决于照片中实际保存的记录。
-- **压缩模式**　已用 A7M5 的全画幅和 APS-C 样片测试压缩、压缩 HQ、无损压缩。仅凭压缩标签无法可靠区分普通与 HQ，界面统一显示「压缩」。
-- **旧版用户**　设置和索引放在 `%LOCALAPPDATA%\AlphaRawViewer`，与 C2RawView 分开。已写入原片旁的 XMP 可以共用，旧目录中的分组、偏好和待写操作不会自动复制。
+| 适配范围 | 文件格式 | 拍摄信息与预览 |
+| --- | --- | --- |
+| 索尼、尼康、佳能 | ARW、SR2、SRF、NEF、NRW、CR2、CR3 | 创意外观、优化校准、照片风格、压缩模式和对焦信息 |
+| 富士 | RAF | X-Trans 与 Bayer、胶片模拟、有效画幅和对焦位置 |
+| 松下 | RW2 | 照片格调、镜头和对焦记录 |
+| 理光 | DNG | GR 影像控制、对焦框、Snap 和单色显影 |
+| 徕卡 | DNG、RWL | 多级预览、单色显影和徕卡色彩面板 |
+| 影石 | DNG | ONE RS、X4 双鱼眼原片，Ace Pro 2 单幅原片，无内嵌图时自动生成预览 |
+| 哈苏、飞思、大疆、OM System、宾得、三星、苹果 | 3FR、FFF、IIQ、DNG、ORF、PEF、SRW | 通用外观、基础浏览、显影、选片、打星与标色 |
+
+- **自动识别**　DNG 依照文件中的相机信息选择面板。用 `Ctrl+F` 可搜索 `A7M5`、`Z6III`、`R5 II`、`X-T4`、`LUMIX`、`GR III`、`DJI` 或 `影石`。七个重点品牌各有 10 种近似模拟。可用的对焦点和拍摄信息取决于机身记录。
+- **快速浏览**　优先读取机内 JPEG 或 RGB 位图，只有微型预览或无法使用内嵌图时，部分机型会从 RAW 生成快速预览。放大或裁切时按需显影，也可按 `D` 主动切换。超高像素原片和没有可用 JPEG 的 CR3 首次加载可能较慢。
+- **兼容范围**　通用支持限于解码器能读取的静态原片。[影石三款机型的实拍验证](docs/compatibility.md#影石静态-dng)覆盖浏览、显影、对比、选片与打星。保留相机的原始布局，不处理 INSP、INSV、全景拼接和 PureShot 合成。DNG 只使用外部同名 XMP。
+- **升级**　从 3.1.0 升级时沿用原索引，首次全盘搜索时补读缺少拍摄参数的影石记录。从 2.x 或 3.0 升级时，保留标记、分组和偏好，首次全盘搜索会另建多品牌索引。配置和索引保存在 `%LOCALAPPDATA%\AlphaRawViewer`。已写入原片旁的 XMP 可以共用，旧项目 C2RawView 中的分组、偏好和待写操作不会自动复制。
 
 ## 从一组连拍中选出一张
 
-1. **打开照片**　把文件夹拖进窗口，或按 `Ctrl+O`。按 `Ctrl+Alt+Shift+F` 可在本机各盘查找 Sony RAW。缩略图取自机内 JPEG，放大时查看细节。
+1. **打开照片**　把文件夹拖进窗口，或按 `Ctrl+O`。按 `Ctrl+Alt+Shift+F` 可在本机各盘查找支持的 RAW。缩略图优先取自机内预览，放大时查看细节。
 2. **收起相近的照片**　网格和胶片带共用连拍分组。点数字角标展开，右键可指定封面。可以调整自动分组间隔，也可以按住 `Ctrl` 多选后手动分组。配对的 RAW 和 JPEG 计作一张。
 3. **比较细节**　右键选择「组内对比」，左侧固定封面，右侧用方向键换片。滚轮和拖动会让两张照片同步缩放、平移。`J` 放大到相机记录的对焦位置，清晰度由你判断。
 4. **做出选择**　`P` 留用，`U` 清除旗标，`X` 排除。按 `1–5` 打星，`0` 清除星级。底部同时选「留用」和「无旗标」就能隐藏已排除的照片。排除不会删除文件。
 
 ## Lightroom Classic 键位
 
-2.2 默认使用 [Lightroom Classic 的 Windows 选片快捷键](https://helpx.adobe.com/lightroom-classic/desktop/introduction-to-lightroom-classic/keyboard-shortcuts.html)。按 `Ctrl+/` 或 `F1` 打开快捷键表，左右键翻页。习惯旧键位时，可在帮助页切换回 Alpha 2.1，重启后仍然有效。
+从 2.2 起默认使用 [Lightroom Classic 的 Windows 选片快捷键](https://helpx.adobe.com/lightroom-classic/desktop/introduction-to-lightroom-classic/keyboard-shortcuts.html)。按 `Ctrl+/` 或 `F1` 打开快捷键表，左右键翻页。习惯旧键位时，可在帮助页切换回 Alpha 2.1，重启后仍然有效。
 
 在网格挑出一组照片，按 `N` 并排查看。点击照片右下角的 × 将它移出选区，原文件保留。只剩两张时按 `C` 对比，按 `↓` 交换左右，按 `↑` 把候选图放到左侧继续比较。按 `E` 返回单张，按 `Esc` 返回网格。
 
@@ -74,7 +88,8 @@
 
 **RAW 和 JPEG 的照片内容保持只读。** 星级、颜色、旗标和正式裁切自动写入 RAW 旁的同名 `.xmp`。例如 `DSC02418.ARW` 对应 `DSC02418.xmp`。配对 JPEG 共用 RAW 的标记，独立 JPEG 只供浏览。创意外观属于近似模拟，预设与 LUT 只影响预览。
 
-- **和 Lightroom Classic 配合**　先在 Lightroom 按 `Ctrl+S` 将元数据存储到文件，或等待自动写入结束。再用 Alpha RAW Viewer 选片。等 XMP 同步完成，回到 Lightroom 对已导入照片执行「元数据 → 从文件中读取元数据」。两者通过磁盘文件交换信息，Alpha RAW Viewer 不直接修改 Lightroom 目录。
+- **DNG**　程序不读写 DNG 内嵌的 XMP。请同时保留同名 `.xmp` 文件。[Lightroom Classic 通常将 DNG 元数据写在文件内部](https://helpx.adobe.com/lightroom-classic/help/metadata-basics-actions.html)，标记和裁切可能无法通过旁车文件同步。
+- **其他使用外部 XMP 的 RAW**　先在 Lightroom 按 `Ctrl+S` 将元数据存储到文件，或等待自动写入结束。再用 Alpha RAW Viewer 选片。等 XMP 同步完成，回到 Lightroom 对已导入照片执行「元数据 → 从文件中读取元数据」。两者通过磁盘文件交换信息，Alpha RAW Viewer 不直接修改 Lightroom 目录。
 - **保护已有编辑**　从文件读取前，先保存并备份 Lightroom 尚未写盘的修改。请把 XMP 和已有的 ACR 一起备份。旧版首次迁移标记也会写 XMP。不同渲染器、颜色标签集和镜头校正可能造成显示差异。
 - **整理文件**　分组、折叠和指定封面不会移动原片。确认「新建文件夹并移动整组…」后，即使当前有筛选，整组原片、配对 JPEG 和关联文件也会一起移动。已导入 Lightroom 的照片可能需要重新定位。
 
@@ -84,14 +99,15 @@
 
 应用采用 C++20、Win32 和 Direct3D 11，另提供软件渲染。浏览大图时会使用内存和显存缓存解码结果。
 
-| 12 个机型混合选片（v2.1.0） | 切图次数 | 中位耗时 | P95 | 测试记录 |
-| --- | ---: | ---: | ---: | --- |
-| 单张浏览 | 140 | 1.74 ms | 3.08 ms | [单张](docs/benchmarks/single-mixed.txt) |
-| 并排对比 | 136 | 1.80 ms | 3.09 ms | [对比](docs/benchmarks/pair-mixed.txt) |
+本地打包的 ZIP 为 3,000,328 字节，较 3.1.0 增加 0.15%。24 项自动测试通过。与 3.1.0 对照，原有 74 份原片的 222 份解码结果和 80 张外观查找表逐字节一致。影石三份实拍 DNG 的快速预览解码耗时中位数降低 44% 到 49%。
 
-测试使用 36 个独立的 ARW、SR2 和 SRF 文件，在 1366 × 768 的隐藏窗口中运行。计时从发送按键到应用提交预览画面，包含首次经过照片和复访缓存的结果。文件头已预读，未计入显示器刷新与全分辨率 RAW 显影时间。两轮都没有漏片或乱序。实际耗时会随硬件、文件大小和缓存状态变化。
+最新结果见 [3.1.1 回归报告](docs/benchmarks/3.1.1.md)，包含实拍 DNG 的逐轮计时、原有品牌的逐像素对照和三组图库的切图测试。也可查看 [3.1.0 多品牌回归报告](docs/benchmarks/3.1.0.md)及 [3.0.0 三品牌回归报告](docs/benchmarks/3.0.0.md)。
 
-截图使用 [raw.pixls.us](https://raw.pixls.us/) 上的公开 A7C II 样片。多机型测试的编号、文件名和 SHA-256 记录在[样片清单](tools/sony-samples.csv)中。可查看[机型验证记录](docs/compatibility.md)、[逐张文件头检查](docs/benchmarks/sony-compatibility.csv)和[完整显影结果](docs/benchmarks/sony-development.txt)。相机样片不随应用分发。
+[影石样片清单](tools/insta360-samples.csv)列出文件名、校验值和原作者的分享页。这三份文件仅在本机查看和验证，程序和脚本均不分发。
+
+3.1.0 新增的 [26 份样片](tools/extended-samples.csv)来自 [RawDB](https://rawdb.dnglab.org/) 和 [RevelRAW](https://github.com/tellodaniel/revelraw-sample-raw-files/releases)。[逐张显影结果](docs/benchmarks/extended-development.txt)列出格式、预览及显影尺寸。
+
+截图使用 [raw.pixls.us](https://raw.pixls.us/) 上的公开 A7C II 样片。多机型测试的编号、文件名和 SHA-256 记录在[样片清单](tools/sony-samples.csv)中。可查看[机型验证记录](docs/compatibility.md)、[逐张文件头检查](docs/benchmarks/sony-compatibility.csv)、[索尼显影结果](docs/benchmarks/sony-development.txt)和[尼康与佳能显影结果](docs/benchmarks/brand-development.txt)。尼康和佳能的[样片清单](tools/brand-samples.csv)记录了原始链接与校验值，来源为 [RevelRAW 样片库](https://github.com/tellodaniel/revelraw-sample-raw-files/releases)、[RawPy](https://github.com/letmaik/rawpy/tree/main/test) 和 [Canon CR3 样片](https://github.com/lclevy/canon_cr3/tree/master/samples)。相机样片不随应用分发。
 
 ## 从源码构建
 
@@ -106,18 +122,21 @@ Set-Location AlphaRawViewer
 
 ### 在本地运行测试和打包
 
-不下载原片也能运行基础测试，包括兼容性表中全部机型的型号和扩展名筛选检查。
+不下载原片也能运行基础测试，覆盖索尼型号筛选、多品牌格式和 DNG 机身识别、对焦记录解析和外观切换。
 
 ```powershell
 .\tools\build.ps1 -Test
 ```
 
-用 `-AllSony` 获取 30 份公开样片并校验 SHA-256，再运行完整测试。文件写入测试在临时目录中进行。可通过 `-BuildRoot` 指定构建缓存目录。
+用 `-Extended` 获取 74 份公开样片并校验 SHA-256。影石实拍测试使用另行准备的三份 DNG，按来源页的使用范围获取后放入 `build\insta360`，保留文件名。脚本只核验这些本地文件，三份齐全时构建会启用 `insta360_cameras`。在同一目录放入同拍的 `IMG_20240902_172656_049.jpg`，还能复测 Ace Pro 2 的 RAW / JPEG 切换。只取原三品牌的 48 份样片可用 `-AllBrands`，只取索尼的 30 份可用 `-AllSony`。文件写入测试在临时目录中进行。可通过 `-BuildRoot` 指定构建缓存目录。
 
 ```powershell
-.\tools\samples.ps1 -AllSony
+.\tools\samples.ps1 -Extended
 .\tools\build.ps1 -Samples (Resolve-Path .\build) -Test
+.\build\win64\sony_tests.exe --all-pixels .\build .\docs\benchmarks
 ```
+
+`--all-pixels` 对照 74 份原有样片和 80 张外观查找表，独立于影石样片测试。更换编译器、解码器或浮点配置可能改变像素哈希。
 
 需要生成便携版或测量混合机型切图速度时，在获取样片后运行以下命令。
 
@@ -126,6 +145,10 @@ Set-Location AlphaRawViewer
 .\tools\check-release.ps1 -Sample .\build\8846.ARW
 .\build\win64\c2_navigation_bench.exe .\build --mixed
 .\build\win64\c2_navigation_bench.exe .\build --mixed --pair
+.\build\win64\c2_navigation_bench.exe .\build --brands
+.\build\win64\c2_navigation_bench.exe .\build --brands --pair
+.\build\win64\c2_navigation_bench.exe .\build --extended
+.\build\win64\c2_navigation_bench.exe .\build --extended --pair
 ```
 
 生成中文离线安装程序需要带简体中文语言文件的 [Inno Setup 7](https://jrsoftware.org/inno-setup/downloads)。将 `ISCC.exe` 加入 PATH，或向 `-Iscc` 传入完整路径。
@@ -138,4 +161,4 @@ Set-Location AlphaRawViewer
 
 ## 许可
 
-项目代码采用 [MIT 许可证](LICENSE)。[第三方组件](docs/third-party.md)保留各自的许可。Alpha RAW Viewer 是独立项目，与 Sony 或 Adobe 没有隶属关系。
+项目代码采用 [MIT 许可证](LICENSE)。[第三方组件](docs/third-party.md)保留各自的许可。Alpha RAW Viewer 是独立项目，与各相机厂商或 Adobe 没有隶属关系。

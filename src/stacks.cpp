@@ -1,26 +1,5 @@
 #include "stacks.hpp"
 namespace c2 {
-namespace {
-int64_t taken(const Meta& m) {
-    if(m.when.size()<19)return -1;
-    auto part=[&](size_t off,size_t n){
-        WORD value=0;
-        for(wchar_t c:std::wstring_view(m.when).substr(off,n)){
-            if(c<L'0'||c>L'9')return WORD(65535);
-            value=WORD(value*10+c-L'0');
-        }
-        return value;
-    };
-    SYSTEMTIME st{part(0,4),part(5,2),0,part(8,2),part(11,2),part(14,2),part(17,2)};
-    int unit=100;
-    for(auto c:m.subSecond){
-        if(c<L'0' || c>L'9')return -1;
-        st.wMilliseconds+=WORD(unit*(c-L'0'));unit/=10;if(!unit)break;
-    }
-    FILETIME ft{};
-    return SystemTimeToFileTime(&st,&ft)?int64_t(ticks(ft)/10000):-1;
-}
-}
 FileNo fileNumber(const fs::path& path) {
     auto stem=path.stem().native();
     auto start=stem.find_last_not_of(L"0123456789")+1;
@@ -30,10 +9,11 @@ FileNo fileNumber(const fs::path& path) {
 bool sameBurst(const Photo& a,const Photo& b,int ms) {
     auto& l=a.meta;auto& r=b.meta;
     if(!l.raw||!r.raw||l.model.empty()||l.model!=r.model||l.make!=r.make||l.cameraSerial!=r.cameraSerial||
+        (l.burstId>=0 && r.burstId>=0 && l.burstId!=r.burstId)||
         l.sequence==0||r.sequence==0||r.sequence==1|| !samePath(a.path.parent_path(),b.path.parent_path()))return false;
     auto x=fileNumber(a.path),y=fileNumber(b.path);
     bool adjacent=x.number>=0 && x.number+1==y.number && lower(x.prefix)==lower(y.prefix);
-    auto left=taken(l),right=taken(r);
+    auto left=l.captureTimeMs(),right=r.captureTimeMs();
     // SequenceNumber is an ordinal, not a globally unique burst identifier.
     if(l.sequence>0 && r.sequence>0)
         return l.sequence+1==r.sequence && ((left<0||right<0)?adjacent:
@@ -72,7 +52,7 @@ void Stacks::rebuild(std::span<const Item> items,bool reversed){
             groups_[g->second].members.push_back(i);continue;
         }
         if(!automatic || p.meta.sequence==0)continue;
-        auto [t,first]=tails.try_emplace(lower(p.path.parent_path().native())+L"\n"+p.meta.model+L"\n"+p.meta.cameraSerial,i);
+        auto [t,first]=tails.try_emplace(lower(p.path.parent_path().native())+L"\n"+p.meta.make+L"\n"+p.meta.model+L"\n"+p.meta.cameraSerial,i);
         int prev=std::exchange(t->second,i);
         if(first || !sameBurst(*items[prev].photo,p,interval))continue;
         int group=mapping_[prev];

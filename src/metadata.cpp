@@ -1,4 +1,4 @@
-#include "core.hpp"
+#include "cameras.hpp"
 #include <deque>
 #include <set>
 
@@ -104,6 +104,31 @@ class Tiff {
         for(auto& c:out) if(c<32) c=L' ';
         return out;
     }
+    // LUMIX stores its photo style, lens and AF area inside the preview's
+    // EXIF. All offsets below are relative to that bounded TIFF payload.
+    void lumix(Tag t,Meta& m) const {
+        if(t.type!=7 || t.data.size()<14 || memcmp(t.data.data(),"Panasonic\0\0\0",12))return;
+        auto tags=dir(unsigned(t.offset+12));
+        auto lens=stringTag(tags.get(0x51));
+        if(!lens.empty() && lens!=L"N/A")m.lens=std::move(lens);
+        constexpr std::wstring_view styles[]{L"自动",L"标准 / 自定义",L"生动",L"自然",L"单色",L"风景",L"人像",
+            L"",L"Cinelike D",L"Cinelike V",L"",L"L.单色",L"Like709",L"",L"",L"L.单色 D",L"平坦",
+            L"V-Log",L"Cinelike D2",L"Cinelike V2",L"L.单色 S",L"L.经典 Neo",L"Leica 单色"};
+        auto style=value(tags.get(0x89),UINT_MAX);
+        if(style<std::size(styles))m.style=styles[style];
+        auto mode=value(tags.get(7));
+        if(mode==2){m.focus.mode=0;return;}
+        if(mode!=1 && mode!=4 && mode!=5 && mode!=6 && mode!=7 && mode!=8)return;
+        auto& f=m.focus;
+        f.mode=mode==6?2:mode==5||mode==7?3:Focus::unspecifiedAf;
+        auto pos=tags.get(0x4d);
+        if(pos.type!=5 || pos.count!=2 || pos.data.size()!=16 || !validResolution(m.width,m.height))return;
+        auto dx=u32(pos.data,4),dy=u32(pos.data,12);
+        if(!dx || !dy)return;
+        double x=double(u32(pos.data))/dx,y=double(u32(pos.data,8))/dy;
+        if(x<=0 || x>=1 || y<=0 || y>=1)return;
+        f.width=m.width;f.height=m.height;f.x=int(x*f.width+.5);f.y=int(y*f.height+.5);
+    }
     void sony(Tag t,Meta& m) const {
         if(t.type!=7 || t.data.size()<2 || !sonyCamera(m.make,m.model) || t.offset>UINT_MAX-12) return;
         auto off=unsigned(t.offset);
@@ -163,7 +188,8 @@ public:
             if(stringTag(inter.get(1))==L"R03") m.colorSpace=2;
         }
         if(!ex.get(0xa403).empty()) m.whiteBalance=value(ex.get(0xa403)) ? L"手动" : L"自动";
-        sony(ex.get(0x927c),m);
+        if(!m.raw && m.format==RawFormat::Rw2)lumix(ex.get(0x927c),m);
+        else sony(ex.get(0x927c),m);
         if(!m.raw) return;
         std::set<unsigned> seen;
         for (unsigned p=first; p && seen.size()<12 && seen.insert(p).second; ) {
@@ -211,26 +237,30 @@ PhotoPtr inspect(const fs::path& path,bool catalogOnly) {
     auto photo=std::make_shared<Photo>();
     photo->path=path.is_absolute()?path.lexically_normal().make_preferred():absolutePath(path);
     auto& m=photo->meta;
-    m.raw=isRaw(path);
-    if(!m.raw && !isJpeg(path)) throw Problem("请选择 ARW、SR2、SRF、JPG 或 JPEG");
+    m.format=rawFormat(path.extension().native());
+    m.raw=m.format!=RawFormat::Unknown;
+    if(!m.raw && !isJpeg(path)) throw Problem("请选择支持的相机 RAW 或 JPEG");
     Input file(photo->path);
     photo->file=file.version();
     const auto n=photo->file.size;
     if(n<8) throw Problem("文件不完整");
     if(m.raw) {
-        // LensModel follows the large Sony MakerNotes block (around byte 43,590).
-        auto head=file.read(0,size_t(std::min<uint64_t>(n,catalogOnly?64*1024:224*1024)));
-        auto extension=lower(path.extension().native());
-        Tiff(head,&file).read(m,catalogOnly,extension);
-        // SRF has no ExifImageWidth. SR2 reports the VGA preview dimensions.
-        if(extension!=L".arw" || !m.width || !m.height) {
-            if(n>256*MiB)throw Problem("RAW 文件过大");
-            readRawSize(photo->path,m);
-        }
-        if(!validResolution(m.width,m.height))throw Problem("RAW 像素尺寸超出范围");
-        if(!catalogOnly) {
+        Bytes head;
+        const bool sony=cameraBrand(m.format)==Brand::Sony;
+        if(sony) {
+            // Keep Sony's bounded TIFF reader independent of LibRaw for ARW browsing.
+            head=file.read(0,size_t(std::min<uint64_t>(n,catalogOnly?64*1024:224*1024)));
+            Tiff(head,&file).read(m,catalogOnly,rawExtensions[size_t(m.format)]);
+            if(m.format!=RawFormat::Arw || !m.width || !m.height) {
+                if(n>256*MiB)throw Problem("RAW 文件过大");
+                readRawSize(photo->path,m);
+            }
+        } else readCamera(photo->path,file,m);
+        if(!validRawResolution(m.format,m.width,m.height))throw Problem("RAW 像素尺寸超出范围");
+        if(!catalogOnly || !sony) {
             std::erase_if(m.previews,[&](Preview& p){
                 if(p.offset>n || p.size>n-p.offset) return true;
+                if(p.rgb8)return false;
                 if(p.offset<head.size() && jpegHeader(View(head).subspan(size_t(p.offset),
                     std::min<size_t>(p.size,head.size()-p.offset)),p)) return false;
                 auto bytes=file.read(p.offset,std::min<size_t>(p.size,8192));
@@ -240,7 +270,30 @@ PhotoPtr inspect(const fs::path& path,bool catalogOnly) {
             });
             std::sort(m.previews.begin(),m.previews.end(),[](auto a,auto b){return a.longEdge()<b.longEdge();});
             auto best=m.choose(INT_MAX);
+            if(m.format==RawFormat::Rw2 && best.size && !best.rgb8){
+                Meta extra;
+                extra.format=m.format;
+                if(jpegHeader(file.read(best.offset,std::min<size_t>(best.size,128*1024)),best,&extra) &&
+                   brandFromMake(extra.make)==Brand::Panasonic && lower(extra.model)==lower(m.model)){
+                    if(!extra.lens.empty())m.lens=extra.lens;
+                    m.style=extra.style;m.focus=extra.focus;
+                    m.whiteBalance=extra.whiteBalance;
+                    if(extra.colorSpace==1 || extra.colorSpace==2)m.colorSpace=extra.colorSpace;
+                    if(!m.hasEV && extra.hasEV){m.hasEV=true;m.ev=extra.ev;}
+                }
+            }
+            // Older NEFs have no default crop tag. Trust only a full-size
+            // camera JPEG within the decoder's narrow optical margins.
+            if(cameraBrand(m.format)==Brand::Nikon && best.width<=m.width && best.height<=m.height &&
+               m.width-best.width<=128 && m.height-best.height<=128 &&
+               m.coversImage(best.width,best.height)){
+                m.width=best.width;m.height=best.height;
+            }
             m.fullPreview=m.coversImage(best.width,best.height);
+            // Some CR3 HDR files contain HEVC tracks labelled as JPEG by LibRaw.
+            // Never send these to the JPEG workers or a system codec.
+            m.rawPreviewOnly=!sony && best.longEdge()<512;
+            if(catalogOnly)m.previews.clear();
         }
     } else {
         if(n>512*MiB) throw Problem("JPEG 文件过大");

@@ -3,13 +3,13 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $Sample,
-    [string] $Setup = (Join-Path $PSScriptRoot '..\release\AlphaRawViewer-2.2.0-win-x64-Setup.exe')
+    [string] $Setup = (Join-Path $PSScriptRoot '..\release\AlphaRawViewer-3.1.1-win-x64-Setup.exe')
 )
 $ErrorActionPreference = 'Stop'
 if (![Environment]::Is64BitProcess) { throw 'Run this test in 64-bit PowerShell' }
 $Setup = (Resolve-Path -LiteralPath $Setup).ProviderPath
 $Sample = (Resolve-Path -LiteralPath $Sample).ProviderPath
-if ([IO.Path]::GetExtension($Sample) -notin '.arw','.sr2','.srf') { throw 'Specify a Sony RAW fixture' }
+if ([IO.Path]::GetExtension($Sample) -notin '.arw','.sr2','.srf','.nef','.nrw','.cr2','.cr3','.raf','.rw2','.rwl','.dng','.3fr','.fff','.iiq','.orf','.pef','.srw') { throw 'Specify a supported RAW fixture' }
 $info = (Get-Item -LiteralPath $Setup).VersionInfo
 $version = $info.ProductVersion.Trim()
 $name = "AlphaRawViewer-$version-win-x64"
@@ -43,7 +43,7 @@ $folder = Join-Path $parent $token
 $dest = Join-Path $folder '试用 安装目录'
 $exe = Join-Path $dest 'AlphaRawViewer.exe'
 $uninstaller = Join-Path $dest 'unins000.exe'
-$sampleCopy = Join-Path $folder ('Sony 样片' + [IO.Path]::GetExtension($Sample))
+$sampleCopy = Join-Path $folder ('RAW 样片' + [IO.Path]::GetExtension($Sample))
 $sentinel = Join-Path $dest '用户保留文件.txt'
 $flags = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS'
 $created = New-Item -ItemType Directory -Path $folder

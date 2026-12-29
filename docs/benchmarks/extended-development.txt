@@ -1,0 +1,26 @@
+Apple-iPhone-12-Pro.DNG | Apple iPhone13,3 back camera | DNG · 线性 | JPEG 4032x3024 | 3024x4032
+DJI-FC6310.DNG | DJI FC6310 | DNG | JPEG 960x640 | 5464x3640
+DJI-Mavic-3-Pro.DNG | DJI FC4382 | DNG | JPEG 960x720 | 4024x3016
+Fujifilm-GFX-100S-II.RAF | Fujifilm GFX100S II | RAF · Bayer | JPEG 4000x3000 | 11648x8736
+Fujifilm-X-T4.RAF | Fujifilm X-T4 | RAF · X-Trans | JPEG 4416x2944 | 6240x4160
+Fujifilm-X-T6-Compressed.RAF | Fujifilm X-T6 | RAF · X-Trans | JPEG 4416x2944 | 7728x5152
+Fujifilm-X-T6-Lossless.RAF | Fujifilm X-T6 | RAF · X-Trans | JPEG 4416x2944 | 7728x5152
+Fujifilm-X100VI.RAF | Fujifilm X100VI | RAF · X-Trans | JPEG 4416x2944 | 5152x7728
+Hasselblad-CFV50c.3FR | Hasselblad CFV-50c | 3FR | RGB 1181x885 | 8272x6200
+Hasselblad-CFV50c.FFF | Hasselblad CFV-50c | FFF | RGB 1378x1033 | 8272x6200
+Hasselblad-L2D.DNG | Hasselblad L2D-20c | DNG | JPEG 960x720 | 5272x3948
+Hasselblad-X2D-100C.3FR | Hasselblad X2D 100C | 3FR | JPEG 3888x2918 | 11664x8750
+Leica-D-LUX6.RWL | Leica D-LUX 6 | RWL | JPEG 1920x1080 | 3968x2232
+Leica-M-Monochrom-Typ-246.DNG | Leica M MONOCHROM (Typ 246) | DNG · 单色 | RAW 160x120 | 5976x3992
+Leica-M10.DNG | Leica M10 | DNG | JPEG 5952x3968 | 5976x3984
+Leica-Q2.DNG | Leica Q2 | DNG | JPEG 8368x5584 | 8368x5584
+OM-System-OM-1.ORF | OM Digital OM-1 | ORF | JPEG 3200x2400 | 5184x3888
+Panasonic-DC-S5M2.RW2 | Panasonic DC-S5M2 | RW2 | JPEG 1920x1280 | 6000x4000
+Panasonic-FZ45.RW2 | Panasonic DC-FZ45 | RW2 | JPEG 1920x1440 | 4896x3672
+Panasonic-G9.RW2 | Panasonic DC-G9 | RW2 | JPEG 1920x1440 | 5184x3888
+Pentax-K2000.PEF | Pentax K2000 | PEF | JPEG 3872x2592 | 3872x2592
+PhaseOne-IQ4-150MP.IIQ | Phase One IQ4 150MP | IIQ | RGB 640x480 | 14204x10652
+PhaseOne-P40Plus.IIQ | Phase One P40+ | IIQ | RAW 304x220 | 7320x5484
+Ricoh-GR-III.DNG | Ricoh GR III | DNG | JPEG 6000x4000 | 6000x4000
+Ricoh-GR-IV-Mono.DNG | Ricoh GR IV Monochrome | DNG · 单色 | JPEG 6192x4128 | 4128x6192
+Samsung-NX300.SRW | Samsung NX300 | SRW | JPEG 5472x3648 | 5536x3696

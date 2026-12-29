@@ -27,7 +27,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
             // An isolated, noninteractive installation check. No personal
             // catalog is opened. Exercise the actual shipped DLLs and HWND.
             if(!c2::isRaw(options.request.location)||options.request.source==c2::Source::Library)
-                throw c2::Problem("需要一张 Sony RAW 样片");
+                throw c2::Problem("需要一张支持的 RAW 样片");
             auto temp=c2::fs::temp_directory_path()/
                 std::format(L"AlphaRawViewer-check-{}-{}",GetCurrentProcessId(),GetTickCount64());
             if(!c2::fs::create_directory(temp))throw c2::Problem("无法创建临时目录");
@@ -41,14 +41,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
                 }
                 if(!m.frame||!m.raw())return;
                 if(!requested) {requested=true;PostMessageW(hwnd,WM_KEYDOWN,'D',1);return;}
-                if(m.frame->quality!=c2::Quality::Develop || !view.histogram() || view.histogram()->sampled)return;
+                if(m.frame->quality!=c2::Quality::Develop || m.frame->reducedRaw || !view.histogram() || view.histogram()->sampled)return;
                 if(!region.valid()){
                     auto im=view.layout.image;
                     if(view.histogram()->count==uint64_t(m.frame->w)*m.frame->h && !m.state.selection.localHistogram){
                         if(!m.state.hand || m.state.selection.ratio(m.imageSize())!=c2::Aspect{3,2}){
                             PostMessageW(hwnd,WM_CLOSE,0,0);return;
                         }
-                        view.key('Q',false,false); // Read-only diagnostic, even with a caller-supplied ARW.
+                        view.key('Q',false,false); // Read-only diagnostic, even with a caller-supplied RAW.
                         view.press(im.cx(),im.cy());
                         view.release(im.cx()+im.w*.21f,im.cy()+im.h*.2f);
                         region=m.state.roi;

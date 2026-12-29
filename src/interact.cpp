@@ -720,7 +720,8 @@ void PhotoView::previewTip(const Hit& h){
     }
     g().fill(b,0x1c2330,6);
     g().stroke(inset(b,.5f),0x445065,1,6);
-    auto title=h.action.id==Command::Embedded?L"机内预览":L"RAW预览";
+    auto title=h.action.id==Command::Develop?L"RAW预览":
+        m.raw() && m.primary()->meta.rawPreviewOnly?L"快速预览":L"机内预览";
     g().text(title,{b.x+12,b.y+5,130,21},12,high,Align::Left,true);
     if(h.enabled || m.pairedView()){
         float keyW=h.enabled?18.f:40.f;

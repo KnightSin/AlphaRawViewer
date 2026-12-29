@@ -15,7 +15,7 @@ BEGIN
     BEGIN
         BLOCK "080404b0"
         BEGIN
-            VALUE "FileDescription", "Alpha RAW Viewer · Sony RAW 选片器\0"
+            VALUE "FileDescription", "Alpha RAW Viewer · 多品牌 RAW 选片器\0"
             VALUE "FileVersion", "@PROJECT_VERSION@\0"
             VALUE "InternalName", "AlphaRawViewer\0"
             VALUE "OriginalFilename", "AlphaRawViewer.exe\0"

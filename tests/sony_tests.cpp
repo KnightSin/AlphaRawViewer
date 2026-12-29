@@ -1,5 +1,6 @@
 #include "fixtures.hpp"
 #include "workspace.hpp"
+#include <bcrypt.h>
 #include <set>
 #include <sstream>
 
@@ -21,8 +22,71 @@ void documentedModels(const fs::path& csv) {
     }
     CHECK(records.eof() && models.size()>=104);
     CHECK(!sonyCamera(L"SONY",L"ILCE-") && !sonyCamera(L"Canon",L"ILCE-7M5"));
-    CHECK(!rawExtension(L".ARQ") && !rawExtension(L".DNG"));
+    CHECK(!rawExtension(L".ARQ") && cameraBrand(rawFormat(L".DNG"))!=Brand::Sony);
     std::cout<<"PASS "<<models.size()<<" Sony model identifiers (filter only)\n";
+}
+
+// Optional byte-level checks against prior builds. Keep them separate from
+// portable camera tests because compiler and decoder updates can change rounding.
+std::string sha256(const void* data,size_t bytes) {
+    UCHAR hash[32]{};
+    CHECK(bytes<=ULONG_MAX);
+    CHECK(BCryptHash(BCRYPT_SHA256_ALG_HANDLE,nullptr,0,
+                     static_cast<PUCHAR>(const_cast<void*>(data)),ULONG(bytes),hash,sizeof(hash))==0);
+    std::string hex;
+    for(auto c:hash)hex+=std::format("{:02x}",c);
+    return hex;
+}
+void checkPixels(const fs::path& dir,const fs::path& baseline,size_t expected,bool sony=false) {
+    std::ifstream records(baseline);
+    std::string row;
+    std::set<std::string> photos;
+    int looks=0;
+    while(std::getline(records,row)){
+        if(row.starts_with("Look ")){
+            CHECK(sony && ++looks<=10);
+            auto grade=makeGrade(looks,0);
+            auto hash=sha256(grade->values.data(),grade->values.size()*sizeof(Node));
+            if(row!=std::format("Look {} {}",looks,hash))throw Problem(std::format("Sony look {} changed",looks));
+            continue;
+        }
+        auto name=row.substr(0,row.find(' '));
+        auto path=fs::path(name);
+        CHECK(path==path.filename() && isRaw(path));
+        CHECK((cameraBrand(rawFormat(path.extension().native()))==Brand::Sony)==sony);
+        CHECK(photos.insert(name).second);
+        auto photo=inspect(dir/path);
+        auto& m=photo->meta;
+        auto actual=std::format("{} {} {} {} {} {} {}",name,utf8(m.model),m.width,m.height,
+                                m.orientation,m.focus.mode,m.sequence);
+        for(auto q:{Quality::Thumb,Quality::Fast,Quality::Develop}){
+            auto f=decode(*photo,q);
+            actual+=std::format(" {}x{} {}",f->w,f->h,sha256(f->pixels.data(),f->size()));
+        }
+        if(actual!=row)throw Problem("Pixel or metadata output changed for "+name+"\n"+actual);
+    }
+    CHECK(records.eof() && photos.size()==expected && looks==(sony?10:0));
+}
+void allPixels(const fs::path& root,const fs::path& refs) {
+    checkPixels(root,refs/"sony-pixels-2.2.0.txt",30,true);
+    checkPixels(root/"brands",refs/"brand-pixels-3.0.0.txt",18);
+    checkPixels(root/"extended",refs/"extended-pixels-3.1.0.txt",26);
+    std::ifstream records(refs/"camera-looks-3.1.0.csv");
+    std::string row;
+    CHECK(std::getline(records,row) && row=="brand,look,sha256");
+    constexpr std::pair<Brand,const char*> profiles[]{{Brand::Nikon,"Nikon"},{Brand::Canon,"Canon"},
+            {Brand::Fujifilm,"Fujifilm"},{Brand::Panasonic,"Panasonic"},{Brand::Ricoh,"Ricoh"},
+            {Brand::Leica,"Leica"},{Brand::Generic,"Generic"}};
+    for(auto [brand,name]:profiles){
+        for(int i=1;i<=10;++i){
+            auto grade=makeGrade(i,0,{},brand);
+            auto hash=sha256(grade->values.data(),grade->values.size()*sizeof(Node));
+            if(!std::getline(records,row) || row!=std::format("{},{},{}",name,i,hash))
+                throw Problem(std::format("{} look {} changed",name,i));
+        }
+    }
+    CHECK(!std::getline(records,row) && records.eof());
+    std::cout<<"PASS 74 photos, 222 decoded frames, 80 look tables\n";
 }
 
 void camera(const fs::path& path,const std::wstring& model) {
@@ -117,6 +181,15 @@ void directories(const fs::path& src,const fs::path& temp){
 } // namespace
 
 int wmain(int argc,wchar_t** argv) try {
+    if(argc==4 && std::wstring_view(argv[1])==L"--pixels"){
+        checkPixels(argv[2],argv[3],30,true);
+        std::cout<<"PASS 30 Sony photos, 90 decoded frames, 10 look tables\n";
+        return 0;
+    }
+    if(argc==4 && std::wstring_view(argv[1])==L"--all-pixels"){
+        allPixels(argv[2],argv[3]);
+        return 0;
+    }
     CHECK(argc==3);
     if(std::wstring_view(argv[1])==L"--models") {
         documentedModels(argv[2]);
