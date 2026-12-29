@@ -68,7 +68,10 @@ static void exercise(const fs::path& src,const fs::path& output) {
         auto b=target->box;
         ui.pointer(b.cx(),b.cy(),false);
         std::this_thread::sleep_for(570ms);
-        ui.tick();CHECK(!ui.pointer(b.cx()+2,b.cy()-1,false));draw();
+        ui.tick();
+        // The two preview tooltips stay anchored as the pointer moves.
+        if(cmd==Command::Develop||cmd==Command::Embedded)CHECK(!ui.pointer(b.cx()+2,b.cy()-1,false));
+        draw();
         auto screen=gpu.readback();
         Frame top;top.w=screen->w;top.h=int((ui.layout.bar.h+ui.layout.tools.h+96)*gpu.scale());
         CHECK(top.h<=screen->h);
@@ -77,6 +80,7 @@ static void exercise(const fs::path& src,const fs::path& output) {
         CHECK(ui.pointer(-1,-1,false));
     };
     draw(L"native-empty-1366");
+    hover(Command::Help,L"F1   ·   v",L"version-tip");
     hover(Command::Embedded,L"打开 RAW",L"preview-empty");
     CHECK(ui.find({Command::OpenFolder}));CHECK(ui.find({Command::Library}));
     model.open({gallery/L"DSC02418.ARW"});

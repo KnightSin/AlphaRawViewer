@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "version_badge.hpp"
 
 namespace c2 {
 using namespace theme;
@@ -257,7 +258,7 @@ void PhotoView::header() {
         }
         end-=8;
     }else end-=10;
-    end-=28;button({end,y,28,26},{Command::Help},L"",Icon::Help,s.help,true,L"快捷键与操作   F1");
+    end-=28;button({end,y,28,26},{Command::Help},L"",Icon::Help,s.help,true,L"快捷键与操作   F1   ·   " ALPHA_VERSION);
     end-=32;button({end,y,28,26},{Command::Sidebar},L"",Icon::Info,layout.sidebar.valid(),true,s.classic?L"信息面板   F8 / Tab":L"信息面板   I");
     if(r.w>=955){end-=32;button({end,y,28,26},{Command::Strip},L"",Icon::Strip,layout.film.valid(),ready&&(s.classic||!s.grid),s.classic?L"胶片带   F6":L"胶片带   B");}
     float lockWidth=compact?30.f:76.f;
@@ -330,11 +331,17 @@ void PhotoView::empty() {
     g().fill(card,0x101318,10);
     g().stroke(inset(card,.5f),border,1,10);
     float x=card.x+25,y=card.y+20,w=width-50;
-    auto title=filtered?L"没有符合条件的照片":m.scanning?L"正在查找照片":
+    auto status=filtered?L"没有符合条件的照片":m.scanning?L"正在查找照片":
         !m.warning.empty()?L"未能打开照片":m.interrupted?L"扫描已停止":
-        !m.browse.location.empty()||m.source==Source::Library?L"没有找到可浏览的照片":L"打开照片，开始选片";
+        !m.browse.location.empty()||m.source==Source::Library?L"没有找到可浏览的照片":nullptr;
     icon(filtered?Icon::Search:Icon::Logo,x+12,y+15,26,accent);
-    g().text(title,{x+35,y-2,w-35,34},19,high,Align::Left,true);
+    constexpr std::wstring_view welcome=L"打开照片，开始选片";
+    Box title{x+35,y-2,w-35,34};
+    if(!status&&title.w>=welcome.size()*19.f+12+versionWidth){
+        title.w-=versionWidth+12;
+        drawVersion(g(),x+w-versionWidth,title.cy(),w<340);
+    }
+    g().text(status?status:welcome,title,19,high,Align::Left,true);
     y+=39;
     auto detail=filtered?L"试试其他关键词，或清除当前筛选条件。":m.scanning?L"边扫描边显示，可随时停止。":
         m.source==Source::Library?L"全盘索引收录 Sony ARW、SR2 和 SRF。":L"Sony α、RX、NEX 等系列   ·   RAW + JPEG   ·   原片只读";

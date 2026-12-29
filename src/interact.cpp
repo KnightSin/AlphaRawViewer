@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "version_badge.hpp"
 #include <cwctype>
 
 namespace c2 {
@@ -601,7 +602,16 @@ void PhotoView::drawHelp(){
     Box card{r.cx()-width/2,r.cy()-h/2,width,h};
     g().fill(card,panel,10);g().stroke(card,0x3a4454,1,10);
     icon(Icon::Logo,card.x+33,card.y+32,21,accent);
-    g().text(L"Alpha RAW Viewer     快捷键",{card.x+54,card.y+10,272,43},16,high,Align::Left,true);
+    // Leave the page tabs (or the legacy close button) their full hit area.
+    float space=card.w-54-(m.state.classic?310.f:50.f)-16;
+    Box heading{card.x+54,card.y+10,space,43};
+    constexpr float brandWidth=154,captionWidth=52;
+    if(space>=brandWidth+8+versionWidth+12+captionWidth){
+        g().text(L"Alpha RAW Viewer",{heading.x,heading.y,brandWidth,heading.h},16,high,Align::Left,true);
+        float tagX=heading.x+brandWidth+8;
+        drawVersion(g(),tagX,card.y+31);
+        g().text(L"快捷键",{tagX+versionWidth+12,heading.y,captionWidth,heading.h},16,high,Align::Left,true);
+    }else g().text(L"Alpha RAW Viewer     快捷键",heading,16,high,Align::Left,true);
     button({card.x+card.w-50,card.y+18,28,26},{Command::Help},L"",Icon::Close,false,true,L"关闭   Esc");
     if(m.state.classic){classicHelp(card);return;}
     constexpr int columnRows=19;
