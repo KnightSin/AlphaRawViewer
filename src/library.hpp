@@ -13,7 +13,7 @@ struct Browse {
     Source source=Source::Folder;
     std::vector<fs::path> roots; // Empty in production for the local drive set.
     bool refresh=false, live=true;
-    std::vector<fs::path> linked; // session-only ARWs moved from the current folder
+    std::vector<fs::path> linked; // photos moved out of this folder during this session
 };
 struct ScanInfo {
     uint64_t directories=0, candidates=0, unreadable=0, rejected=0, reused=0, files=0, mft=0, journal=0;

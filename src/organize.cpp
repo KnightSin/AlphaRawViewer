@@ -4,6 +4,98 @@ namespace c2 {
 void Workspace::project(){
     stacks.project(items_,state.reverse,[this](auto& it){return matches(it);},filtered_);
 }
+void Workspace::clearPicks(bool none){
+    picked_.clear();commonMark_.reset();rangeEnd_=-1;deselected_=none;filmBatch_=false;
+}
+void Workspace::reconcilePicks(){
+    rangeEnd_=-1;
+    if(picked_.empty())return;
+    // A filter, a folded stack or a rescan must never leave invisible targets.
+    auto prior=std::move(picked_);picked_.clear();commonMark_.reset();
+    int first=-1;
+    for(int i=0;i<count();++i){
+        auto& p=item(i)->photo;
+        if(!prior.contains(p->cache))continue;
+        if(first<0)first=i;
+        picked_.emplace(p->cache,p);
+    }
+    if(first>=0 && !picked(index_))index_=first;
+    if(prior.size()!=picked_.size())filmBatch_=false;
+    if(pickedCount()<2)clearPicks();
+}
+void Workspace::pick(Action action){
+    if(action.id==Command::StackClear || action.id==Command::SelectNone){
+        clearPicks(action.id==Command::SelectNone);return;
+    }
+    if(!primary())return;
+    if(deselected_&&action.id==Command::DropActive)return;
+    if(split())single();
+    auto add=[&](int i){
+        auto& p=item(i)->photo;
+        picked_.emplace(p->cache,p);
+    };
+    int next=index_,pos=action.value;
+    commonMark_.reset();filmBatch_=false;
+    if(action.id==Command::SelectAll){
+        picked_.reserve(count());
+        for(int i=0;i<count();++i)add(i);
+        rangeEnd_=-1;
+    }else if(action.id==Command::SelectFlagged||action.id==Command::KeepFlagged){
+        const bool within=action.id==Command::KeepFlagged,multi=!picked_.empty();
+        int first=-1;
+        for(int i=0;i<count();++i){
+            auto& p=item(i)->photo;
+            bool included=!within || (multi?picked(i):!deselected_&&i==index_);
+            if(included&&marks.get(*p).flag==1){
+                add(i);if(first<0)first=i;
+            }else picked_.erase(p->cache);
+        }
+        if(first<0){clearPicks(true);feedback(L"没有符合条件的留用照片");return;}
+        if(!picked(index_))next=first;
+        rangeEnd_=-1;
+    }else if(action.id==Command::StackSelect || action.id==Command::DropActive){
+        if(action.id==Command::DropActive)pos=index_;
+        if(!has(pos))return;
+        if(picked_.empty()&&!deselected_)add(index_);
+        if(!picked_.erase(item(pos)->photo->cache)){
+            add(pos);if(deselected_)next=pos;
+        }else if(pos==index_){
+            if(picked_.empty()){clearPicks(true);return;}
+            for(int n=1;n<count();++n)if(picked((index_+n)%count())){next=(index_+n)%count();break;}
+        }
+        rangeEnd_=-1;
+    }else{
+        if(!has(pos))return;
+        if(action.id==Command::StackRange)picked_.clear();
+        if(deselected_)next=pos;
+        // Arrows resize the current range without clearing unrelated Ctrl picks.
+        int start=action.id==Command::ExtendRange?selectionEnd():next;
+        for(int i=std::min(start,pos);i<=std::max(start,pos);++i){
+            if(i<std::min(next,pos)||i>std::max(next,pos))picked_.erase(item(i)->photo->cache);
+            else add(i);
+        }
+        rangeEnd_=pos;
+    }
+    deselected_=false;
+    if(pickedCount()<2)clearPicks();
+    if(next!=index_){index_=next;changed(true);}
+    else {demand();updateFrame();}
+}
+Mark Workspace::commonMark() const {
+    if(!batchMarks())return mark();
+    if(!commonMark_){
+        auto result=mark();
+        auto label=metadata(*primary()).label;
+        for(auto& [_,p]:picked_){
+            auto v=marks.get(*p);
+            if(result.stars!=v.stars)result.stars=-1;
+            if(result.color!=v.color || (!v.color && metadata(*p).label!=label))result.color=-1;
+            if(result.flag!=v.flag)result.flag=-2;
+        }
+        commonMark_=result;
+    }
+    return *commonMark_;
+}
 void Workspace::revealMember(const PhotoPtr& p){
     if(!p)return;
     for(int i=0;i<total();++i)if(items_[i].photo->cache==p->cache){
@@ -17,6 +109,7 @@ Metadata Workspace::metadata(const Photo& p) const {
     return labels.fromMark(marks.get(p));
 }
 void Workspace::storeMetadata(const Photo& p,const Metadata& d){
+    if(picked_.contains(p.cache))commonMark_.reset();
     auto m=labels.mark(d);
     if(marks.get(p)!=m)marks.set(p,m);
     if(d.empty())metadata_.erase(p.file.id);
@@ -151,17 +244,12 @@ void Workspace::stackAction(Action a){
             refilter(true,target);
         }
         return;
-    case Command::StackClear:picked_.clear();anchor_=-1;return;
-    case Command::StackRange:case Command::StackSelect:{
-        if(!has(pos)||!item(pos)->photo->meta.raw)return;
-        int start=a.id==Command::StackRange?(has(anchor_)?anchor_:index_):pos;
-        for(int i=std::min(start,pos);i<=std::max(start,pos);++i)if(has(i)){
-            auto& id=item(i)->photo->file.id;
-            if(a.id!=Command::StackSelect||!picked_.erase(id))picked_.insert(id);
-        }
-        if(a.id==Command::StackSelect)anchor_=pos;
+    case Command::StackClear:case Command::StackRange:case Command::StackAddRange:case Command::StackSelect:
+    case Command::SelectAll:case Command::SelectNone:case Command::DropActive:case Command::ExtendRange:
+    case Command::SelectFlagged:case Command::KeepFlagged:pick(a);return;
+    case Command::MarkScope:
+        if(!state.grid&&!split()&&pickedCount()>1)filmBatch_=a.value!=0;
         return;
-    }
     case Command::StackGroup:case Command::StackDissolve:{
         if(scanning && !refreshing_){feedback(L"请等待扫描完成");return;}
         std::vector<int> targets;
@@ -178,7 +266,7 @@ void Workspace::stackAction(Action a){
         if(targets.size()<2){feedback(L"按住 Ctrl 单击多张照片或照片组");return;}
         auto target=items_[targets.front()].photo;
         stacks.assign(items_,targets,dissolve);
-        picked_.clear();anchor_=-1;stacks.rebuild(items_,state.reverse);
+        clearPicks();stacks.rebuild(items_,state.reverse);
         refilter(true,target);
         feedback(std::format(L"已{} · {} 张照片",dissolve?L"解除分组":L"组合",targets.size()));return;
     }
@@ -186,6 +274,7 @@ void Workspace::stackAction(Action a){
         if(group){stacks.cover(items_,filtered_[pos]);feedback(L"已设为组封面");}return;
     case Command::StackCompare:
         if(group){
+            clearPicks();
             auto before=position();auto left=group->cover;
             int right=filtered_[pos]!=left?filtered_[pos]:group->members[group->members[0]==left?1:0];
             bool hidden=false;
@@ -208,31 +297,57 @@ void Workspace::stackAction(Action a){
     default:return;
     }
 }
-MovePlan Workspace::previewMove(int pos){
+MovePlan Workspace::previewMove(int pos,bool selection){
     if(scanning&&!refreshing_)throw Problem("请等待扫描完成");
-    auto group=stack(pos);
-    if(!group)throw Problem("请选择照片组");
+    if(!has(pos)||deselected_)throw Problem("请先选择照片");
+    auto target=item(pos)->photo;
+    auto previous=pickedCount();
     xmp.flush();receiveRatings();
+    if(!has(pos)||item(pos)->photo->cache!=target->cache||previous!=pickedCount())
+        throw Problem("列表已变化，请重新选择");
     std::vector<Item> items;
     int visible=0;
-    for(auto i:group->members){
-        if(xmpErrors_.contains(items_[i].photo->file.id))throw Problem("组内有 XMP 同步失败，恢复同步后再移动");
-        items.push_back(items_[i]);visible+=matches(items_[i])?1:0;
+    if(selection){
+        if(pickedCount()){
+            if(!picked(pos))throw Problem("选择已更改，请重新预览");
+            for(int i=0;i<count();++i)if(picked(i))items.push_back(*item(i));
+            if(items.size()!=pickedCount())throw Problem("文件存在重复引用，请单独移动");
+        }else items.push_back(*item(pos));
+        visible=int(items.size());
+    }else{
+        auto group=stack(pos);
+        if(!group)throw Problem("请选择照片组");
+        for(auto i:group->members){
+            items.push_back(items_[i]);visible+=matches(items_[i])?1:0;
+        }
     }
-    auto plan=planMove(std::move(items));plan.visible=visible;return plan;
+    for(auto& it:items)if(xmpErrors_.contains(it.photo->file.id))
+        throw Problem("存在 XMP 同步失败的照片，请先重试同步");
+    auto plan=planMove(std::move(items));plan.visible=visible;plan.selection=selection;return plan;
 }
 void Workspace::commitMove(MovePlan plan){
-    if(plan.photos.size()<2)throw Problem("照片组已改变，请重新预览");
-    const Stack* current=nullptr;
-    for(int i=0;i<total();++i)if(items_[i].photo->cache==plan.photos.front().photo->cache){
-        current=stacks.get(i);break;
-    }
-    if(!current||current->members.size()!=plan.photos.size())throw Problem("组内张数已变化，请重新预览");
-    for(size_t i=0;i<plan.photos.size();++i){
-        auto& member=items_[current->members[i]];
-        if(member.photo->cache!=plan.photos[i].photo->cache ||
-            !samePath(member.photo->path,plan.photos[i].photo->path))
-            throw Problem("组内成员已变化，请重新预览");
+    if(plan.photos.empty())throw Problem("请选择照片");
+    if(plan.selection){
+        if(deselected_||!primary()||plan.photos.size()!=std::max<size_t>(1,pickedCount()))
+            throw Problem("选择已更改，请重新预览");
+        for(auto& it:plan.photos){
+            auto found=picked_.find(it.photo->cache);
+            auto p=found==picked_.end()?primary():found->second;
+            if(p->cache!=it.photo->cache || !samePath(p->path,it.photo->path))
+                throw Problem("照片已更改，请重新预览");
+        }
+    }else{
+        const Stack* current=nullptr;
+        for(int i=0;i<total();++i)if(items_[i].photo->cache==plan.photos.front().photo->cache){
+            current=stacks.get(i);break;
+        }
+        if(!current||current->members.size()!=plan.photos.size())throw Problem("组内张数已变化，请重新预览");
+        for(size_t i=0;i<plan.photos.size();++i){
+            auto& member=items_[current->members[i]];
+            if(member.photo->cache!=plan.photos[i].photo->cache ||
+                !samePath(member.photo->path,plan.photos[i].photo->path))
+                throw Problem("组内成员已变化，请重新预览");
+        }
     }
     auto step=std::make_shared<MovePlan>(std::move(plan));
     auto before=position();
@@ -243,7 +358,7 @@ void Workspace::commitMove(MovePlan plan){
 void Workspace::relocateGroup(MovePlan& plan,bool reverse,bool replay){
     xmp.cancelChecks();xmp.flush();receiveRatings();
     try{
-        for(auto& it:plan.photos)if(xmpErrors_.contains(it.photo->file.id))throw Problem("组内有 XMP 同步失败，恢复同步后再移动");
+        for(auto& it:plan.photos)if(xmpErrors_.contains(it.photo->file.id))throw Problem("存在 XMP 同步失败的照片，请先重试同步");
         if(!marks.flush())throw Problem("本地标记尚未保存，请先重试");
         moves.execute(plan,reverse,replay);
     }catch(...){watchRatings();throw;}
@@ -268,7 +383,8 @@ void Workspace::remapFiles(const MovePlan& plan,bool reverse){
         auto mark=marks.get(*it.photo);
         if(mark!=Mark{})marks.set(*it.photo,mark);
     }
-    if(browse.source==Source::Folder){
+    if(browse.source!=Source::Library){
+        browse.source=source;
         browse.linked.clear();
         for(auto& it:items_)if(!samePath(it.photo->path.parent_path(),browse.location))browse.linked.push_back(it.photo->path);
     }

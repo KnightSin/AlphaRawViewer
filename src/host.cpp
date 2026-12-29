@@ -370,7 +370,7 @@ LRESULT Native::message(UINT msg,WPARAM w,LPARAM l) {
         if(model_->state.compare)view.action({Command::Compare});
         drawSoon();return 0;
     case WM_KEYDOWN:
-        if(view.key(unsigned(w),pressed(VK_CONTROL),pressed(VK_SHIFT),(l&(1u<<30))!=0)) {
+        if(view.key(unsigned(w),pressed(VK_CONTROL),pressed(VK_SHIFT),(l&(1u<<30))!=0,pressed(VK_MENU))) {
             drawSoon();return 0;
         }
         break;

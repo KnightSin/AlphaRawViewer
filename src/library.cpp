@@ -383,9 +383,10 @@ void scan(const Browse& b,uint64_t seq,const fs::path& data,const Cancel& cancel
     all.reserve(total);
     for(auto& part:parts)
         std::move(part.items.begin(),part.items.end(),std::back_inserter(all));
-    if(!library && source==Source::Folder)for(auto& path:b.linked){
+    if(!library)for(auto& path:b.linked){
         checkpoint(cancel);
-        try{all.push_back({inspect(path),peer(path)});}catch(const Problem&){++info.unreadable;}
+        if(isRaw(path)!=(source==Source::Folder))continue;
+        try{all.push_back({inspect(path),isRaw(path)?peer(path):fs::path{}});}catch(const Problem&){++info.unreadable;}
     }
     checkpoint(cancel);
     order(all);

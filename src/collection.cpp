@@ -18,12 +18,16 @@ void PhotoView::tile(int pos,Box r,bool grid) {
     if(!box.valid())return;
     Action a{Command::Select,pos};
     auto tip=p->path.filename().native();
-    if(p->meta.raw)tip+=L"   ·   Ctrl + 单击多选，右键分组";
-    if(pos!=m.index() && !m.split())tip+=L"   ·   Shift + 单击与当前照片对比";
+    tip+=L"   ·   Shift 连选   ·   Ctrl 增减   ·   右键整理";
     hit(box,a,tip);
-    bool over=hot(a),selected=m.index()==pos;
+    bool over=hot(a),selected=m.index()==pos&&!m.deselected();
     auto color=mark.color ? labels[mark.color]:border;
     auto stack=m.stack(pos);
+    bool picked=m.picked(pos);
+    if(picked){
+        Box cell{r.x-3,r.y-3,r.w+6,r.h+(grid?29.f:6.f)};
+        g().fill(cell,selected?0x395475:0x1c304a,4);
+    }
     if(stack && stack->collapsed){
         for(int d:{4,2}){
             Box layer{r.x+float(d),r.y+float(d),r.w,r.h};
@@ -78,10 +82,11 @@ void PhotoView::tile(int pos,Box r,bool grid) {
         icon(stack->collapsed?Icon::Right:Icon::Down,badge.x+10,badge.cy(),13,accent);
         g().text(label,{badge.x+17,badge.y,w-20,badge.h},11,high,Align::Middle,true);
     }
-    if(m.picked(pos)){
-        g().stroke(inset(r,2),accent,2,3);
-        g().fill({r.x+5,r.y+6,nw,16},accent,3);
-        icon(Icon::Check,r.x+5+nw/2,r.y+14,13,black);
+    if(picked&&!paired){
+        g().stroke(inset(r,2),selected?high:accent,selected?1.8f:1.4f,3);
+        g().fill({r.x+5,r.y+6,nw,16},selected?high:accent,3);
+        if(selected)g().text(L"主",{r.x+5,r.y+6,nw,16},10.5f,black,Align::Middle,true);
+        else icon(Icon::Check,r.x+5+nw/2,r.y+14,13,black);
     }
     if(m.ratingProblem(pos)){
         float dotY=r.y+r.h-(grid?15.f:32.f);
@@ -177,11 +182,10 @@ void PhotoView::filterBar() {
         m.state.reverse?L"改为拍摄时间升序":L"改为拍摄时间降序",accent,11,true);
     if(raw && end-x>=36){
         float w=end-x>=170?86.f:end-x>=78?59.f:36.f;end-=w;
-        auto label=w<80?L"分组":m.pickedCount()?std::format(L"已选 {}",m.pickedCount()):
-            std::format(L"分组  {}",m.stacks.count());
+        auto label=w<80?L"分组":std::format(L"分组  {}",m.stacks.count());
         bool open=panel_.mode==Command::StackSettings;
-        button({end,y,w-3,23},{Command::StackSettings},L"",Icon::None,open||m.pickedCount()>0,true,
-            L"连拍设置、展开与折叠 · Ctrl + 单击多选，右键分组",accent,11);
+        button({end,y,w-3,23},{Command::StackSettings},L"",Icon::None,open,true,
+            L"连拍设置、展开与折叠 · Ctrl 增减，Shift 连选",accent,11);
         g().text(label,{end,y,w-(w<50?3:16),23},11,open?accent:mid,Align::Middle,open);
         if(w>=50)icon(open?Icon::Down:Icon::Up,end+w-14,r.cy(),12,open?accent:mid);
     }
@@ -236,8 +240,21 @@ void PhotoView::footer() {
         button({r.w*leftWidth,r.y+2,r.w*(.66f-leftWidth),r.h-4},{Command::XmpRetry},
             std::format(L"XMP 同步失败  {}   ·   重试",m.problemCount()),Icon::None,true,true,tip,red,11);
     }else if(m.pickedCount()){
-        g().text(std::format(L"已选 {} 项   ·   右键分组   ·   Esc 取消",m.pickedCount()),
-            {r.w*leftWidth,r.y,r.w*(.66f-leftWidth),r.h},11,accent,Align::Middle,true);
+        float x=r.w*leftWidth,available=r.w*(.66f-leftWidth);
+        float moveW=available<236?86.f:122.f;
+        float infoW=std::min(available-moveW-32,160.f);
+        auto summary=std::format(L"已选 {} 张",m.pickedCount());
+        if(infoW>=133 && m.raw())summary+=m.batchMarks()?L" · 批量标记":L" · 仅当前";
+        button({x,r.y+2,infoW,r.h-4},{Command::StackMenu,m.index()},summary,Icon::None,true,true,
+            L"所选照片操作   ·   Ctrl+D 取消全选",accent,11,true);
+        x+=infoW+4;
+        button({x,r.y+2,moveW,r.h-4},{Command::SelectionMove},
+            moveW<100?L"新文件夹…":L"移到新文件夹…",Icon::Folder,false,true,
+            L"新建子文件夹并移动所选照片及关联文件   Ctrl+Shift+N",accent,11);
+        button({x+moveW+3,r.y+2,22,r.h-4},{Command::StackClear},L"",Icon::Close,false,true,
+            L"仅保留主照片   Ctrl+Shift+D 或 Esc",accent,11,true);
+    }else if(m.deselected()){
+        g().text(L"未选择照片   ·   单击选择",{r.w*leftWidth,r.y,r.w*(.66f-leftWidth),r.h},11,mid,Align::Middle);
     }else if(m.frame) {
         std::wstring hint=r.w<1040?L"R 裁切   ·   Ctrl+Z 后退":L"拖动平移   ·   双击 100%   ·   滚轮缩放";
         if(m.browsingRaw()&&m.hasViewableCrop()){
@@ -259,7 +276,7 @@ void PhotoView::footer() {
             else if(m.state.roi.valid())hint=r.w<1040?L"拖圆柄旋转   ·   Esc 退出":L"拖圆柄旋转   ·   O 辅助线   ·   Esc 退出";
             else hint=r.w<1040?L"O 辅助线   ·   Esc 退出":L"松手写入 XMP   ·   O 辅助线   ·   Esc 退出";
         }
-        if(m.state.grid)hint=r.w<1040?L"双击查看   ·   Shift + 单击对比":L"双击进入单张   ·   Shift + 单击对比   ·   Ctrl + 滚轮缩放";
+        if(m.state.grid)hint=r.w<1040?L"Shift 连选   ·   Ctrl 增减":L"Shift 连选   ·   Ctrl 增减   ·   C 对比   ·   右键整理";
         if(m.split())hint=r.w<1040?L"联动缩放   ·   Tab 切换当前图":L"联动缩放   ·   单击切换当前图   ·   ← → 换图   ·   Esc 退出";
         g().text(hint,{r.w*leftWidth,r.y,r.w*(.66f-leftWidth),r.h},11,mid,Align::Middle);
     }

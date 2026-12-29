@@ -113,7 +113,7 @@ void Native::menu(){
     auto divider=[&]{AppendMenuW(popup,MF_SEPARATOR,0,nullptr);};
     add(Command::OpenFolder,L"打开文件夹\tCtrl+O");
     add(Command::OpenFile,L"打开照片\tCtrl+Shift+O");
-    add(Command::Library,L"搜索所有本地磁盘的 RAW\tCtrl+G");
+    add(Command::Library,L"搜索所有本地磁盘的 RAW\tCtrl+Shift+F");
     if(!m.recent.empty())add(Command::Recent,L"打开最近的文件夹");
     add(m.scanning?Command::Stop:Command::Refresh,m.scanning?L"停止扫描":L"重新扫描\tF5",m.source==Source::Library||!m.browse.location.empty());
     divider();

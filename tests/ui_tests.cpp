@@ -88,7 +88,7 @@ static void exercise(const fs::path& src,const fs::path& output) {
     CHECK(s.hand && s.selection.ratio(model.imageSize())==Aspect{3,2});
     CHECK(ui.histogram() && ui.histogram()->count==7008ULL*4672);
     CHECK(model.markable());
-    press('4');press('3',false,true);press('P');
+    press('4');press('8');press('P');
     CHECK(model.mark()==Mark{4,3,1});
     draw(L"native-arw-1366");
     CHECK(model.modeLabel()==L"机内预览 · 全尺寸");

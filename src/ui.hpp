@@ -74,6 +74,7 @@ class PhotoView {
     struct OrganizePanel {
         Command mode=Command::None;
         int pos=-1,caret=0;
+        size_t selected=0;
         bool select=true;
         std::wstring text,error;
         PhotoPtr photo;
@@ -166,7 +167,7 @@ public:
     void cancelDrag();
     void right(float x,float y);
     void wheel(float x,float y,float delta,bool control,bool shift=false);
-    bool key(unsigned key,bool ctrl,bool shift,bool repeated=false);
+    bool key(unsigned key,bool ctrl,bool shift,bool repeated=false,bool alt=false);
     void input(std::wstring_view);
     bool tick();
     int timer() const;

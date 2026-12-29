@@ -131,11 +131,25 @@ void PhotoView::infoPanel(Box r) {
 }
 void PhotoView::markPanel(Box r) {
     bool locked=m.state.locked;
-    bool enabled=m.raw()&&!locked;
-    auto mark=m.mark();
+    bool enabled=m.raw()&&!locked&&!m.deselected();
+    auto mark=m.deselected()?Mark{}:m.commonMark();
+    bool batch=m.batchMarks();
     float a=enabled?1:.38f;
     float y=r.y+5;
-    g().text(locked?L"选片标记   ·   已锁定":m.split()?(m.activeLeft()?L"选片标记   ·   X":L"选片标记   ·   Y"):L"选片标记",{r.x,y,r.w-70,22},12.5f,locked?amber:high,Align::Left,true);
+    std::wstring title=locked?L"选片标记   ·   已锁定":m.deselected()?L"选片标记   ·   未选择照片":
+        m.split()?(m.activeLeft()?L"选片标记   ·   X":L"选片标记   ·   Y"):L"选片标记";
+    bool scope=m.pickedCount()>1 && m.raw() && !m.split() && !locked;
+    if(scope && m.state.grid)title=panel_.mode==Command::StackMenu?L"批量标记":std::format(L"批量标记   ·   {} 张",m.pickedCount());
+    g().text(title,{r.x,y,r.w,22},12.5f,locked?amber:batch?accent:high,Align::Left,true);
+    if(scope && !m.state.grid){
+        float wide=std::min(155.f,r.w-71),x=r.x+r.w-wide;
+        g().fill({x,y,wide,22},black,4);
+        button({x+1,y+1,54,20},{Command::MarkScope,0},L"仅当前",Icon::None,!batch,true,
+            L"仅修改主照片的旗标、星级和颜色",accent,11,true);
+        button({x+56,y+1,wide-57,20},{Command::MarkScope,1},std::format(L"全部所选 {}",m.pickedCount()),
+            Icon::None,batch,true,L"将旗标、星级和颜色应用到全部所选照片",accent,11,true);
+    }else if(scope && mark.flag==-2)
+        g().text(L"旗标不一",{r.x+r.w-76,y,76,22},11,mid,Align::Right);
     y+=27;
     float flagH=std::clamp(r.h*.23f,32.f,36.f);
     g().fill({r.x,y,r.w,flagH},black,5);
@@ -145,7 +159,7 @@ void PhotoView::markPanel(Box r) {
         Box cell{r.x+2+i*(w+2),y+2,w,flagH-4};
         Action action{Command::Flag,opt.value};
         hit(cell,action,opt.tip,enabled);
-        bool on=m.raw()&&mark.flag==opt.value;
+        bool on=m.raw()&&!m.deselected()&&mark.flag==opt.value;
         bool over=enabled&&hot(action);
         if(on||over)g().fill(cell,over&&down_==action?0x333e50:on?opt.background:hover,4,a);
         if(on)g().stroke(inset(cell,.5f),opt.tint,1,4,.45f*a);
@@ -156,10 +170,10 @@ void PhotoView::markPanel(Box r) {
     }
     y+=flagH+3;
     float row=(r.y+r.h-y-5)/2,step=std::min(28.f,(r.w-73)/6);
-    g().text(L"星级评定",{r.x,y,79,row},11.6f,mid,Align::Left,false,a);
+    g().text(mark.stars<0?L"星级不一":L"星级评定",{r.x,y,79,row},11.6f,mid,Align::Left,false,a);
     auto caption=m.primary()?m.metadata(*m.primary()).label:std::string{};
-    bool custom=!mark.color&&!caption.empty();
-    g().text(custom?L"自定义标签":L"颜色标签",{r.x,y+row,79,row},11.6f,custom?amber:mid,Align::Left,false,a);
+    bool custom=!m.deselected()&&!mark.color&&!caption.empty();
+    g().text(mark.color<0?L"颜色不一":custom?L"自定义标签":L"颜色标签",{r.x,y+row,79,row},11.6f,custom?amber:mid,Align::Left,false,a);
     if(custom)hit({r.x,y+row,70,row},{},L"Lightroom 标签 · "+wide(caption),false);
     for(int i=0;i<=5;i++) {
         float x=r.x+r.w-step*(6-i);
@@ -167,7 +181,8 @@ void PhotoView::markPanel(Box r) {
         hit({x,y,step,row},star,i?std::format(L"{} 星   {}",i,i):L"清除星级   0",enabled);
         if(i==0)g().text(L"0",{x,y,step,row},11,hot(star)?high:mid,Align::Middle,false,a);
         else icon(Icon::Star,x+step/2,y+row/2,16,i<=mark.stars||hot(star)?amber:low,a,i<=mark.stars);
-        hit({x,y+row,step,row},color,std::format(L"{}   Shift+{}",i?m.labels.names[i]:std::wstring(swatches[i]),i),enabled);
+        auto shortcut=i==5?L"V":std::to_wstring(i+5);
+        hit({x,y+row,step,row},color,i?m.labels.names[i]+L"   "+shortcut+L"   ·   再按一次清除":std::wstring(swatches[i]),enabled);
         float cy=y+row*1.5f;
         if((mark.color==i&&i)||hot(color))g().circle(x+step/2,cy,9.1f,high,1.2f,a);
         g().circle(x+step/2,cy,5.6f,labels[i],i?0:1.2f,a);

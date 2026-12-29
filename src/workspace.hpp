@@ -11,18 +11,21 @@ enum class Command {
     None,Menu,OpenFolder,OpenFile,Recent,Library,Refresh,Stop,Retry,Help,Minimize,Maximize,Close,Fullscreen,
     Grid,Single,SideBySide,PairWith,SwitchSide,SwapSides,Promote,GridLarger,GridSmaller,Sidebar,Strip,Raw,Jpeg,Embedded,Develop,Fit,Actual,PinZoom,Area,Hand,Focus,Jump,Lock,
     Prev,Next,First,Last,Select,Enter,ClearArea,Search,ClearSearch,ResetFilter,FlagFilter,StarsFilter,ColorFilter,PairFilter,
-    Flag,Stars,Color,Undo,Redo,Look,Preset,LoadCube,ClearCube,ResetGrade,Compare,Backup,Restore,DataFolder,Reveal,
+    Flag,Stars,Color,StepStars,StepFlag,Undo,Redo,Look,Preset,LoadCube,ClearCube,ResetGrade,Compare,Backup,Restore,DataFolder,Reveal,
     Back,More,TogglePanel,Sort,HistChannel,CopyName,
     RatioLock,RatioMenu,RatioPreset,RatioFlip,RatioField,RatioApply,HistScope,ExitArea,CropPreview,CropFrame,
     GuideMenu,CropGuide,RotateCrop,StraightenPreview,
     StackMenu,StackSettings,StackToggle,StackAuto,StackInterval,StackExpand,StackCollapse,StackGroup,StackDissolve,
-    StackCover,StackCompare,StackSelect,StackRange,StackClear,StackMove,MoveConfirm,MoveReveal,MoveRecover,
+    StackCover,StackCompare,StackSelect,StackRange,StackAddRange,ExtendRange,StackClear,
+    SelectAll,SelectNone,DropActive,SelectFlagged,KeepFlagged,
+    MarkScope,SelectionMove,StackMove,MoveConfirm,MoveReveal,MoveRecover,
     XmpRetry,PanelEdit,PanelClose,CopyTarget
 };
 struct Action {
     Command id=Command::None;
     int value=0;
     bool repeat=false;
+    bool advance=false;
     bool operator==(const Action&) const=default;
 };
 enum class Guide { Thirds, Golden, Grid, Off, Count };
@@ -86,6 +89,7 @@ class Workspace {
         bool operator==(const PreviewState&) const=default;
     };
     struct Edit { Metadata before,after;unsigned fields; };
+    struct BatchItem { PhotoPtr photo; Edit edit; };
     struct UndoEntry {
         Change kind;
         Position before,after;
@@ -93,7 +97,8 @@ class Workspace {
         std::optional<std::pair<PreviewState,PreviewState>> preview;
         std::shared_ptr<MovePlan> files;
         std::shared_ptr<Edit> edit;
-        bool changesMark() const {return bool(edit);}
+        std::vector<BatchItem> batch;
+        bool changesMark() const {return bool(edit)||!batch.empty();}
         bool changesRegion() const {return kind>=Change::Create && kind<=Change::Ratio;}
     };
     std::function<void()> wake_;
@@ -124,14 +129,22 @@ class Workspace {
     std::vector<int> filtered_;
     std::unordered_map<std::wstring,PhotoPtr> bySidecar_;
     std::unordered_map<std::string,RatingResult> xmpErrors_;
-    std::unordered_set<std::string> picked_;
+    // File versions survive sorting and renames. The preview is the active photo.
+    std::unordered_map<std::string,PhotoPtr> picked_;
+    bool deselected_=false,filmBatch_=false;
+    int rangeEnd_=-1;
+    mutable std::optional<Mark> commonMark_;
     std::unordered_map<std::string,Metadata> metadata_;
     void storeMetadata(const Photo&,const Metadata&);
     void inspectXmp(PhotoPtr,SyncOp);
     bool changeMetadata(PhotoPtr,const Metadata&,const Metadata&,unsigned);
     std::string comparisonGroup_;
     std::wstring recoveryNotice_;
-    int anchor_=-1;
+    void clearPicks(bool none=false);
+    void pick(Action);
+    void reconcilePicks();
+    bool applyBatch(Mark,Change,unsigned bits,int delta);
+    bool replayBatch(UndoEntry&,bool forward);
     void watchRatings();
     void receiveRatings();
     void stackAction(Action);
@@ -161,7 +174,9 @@ class Workspace {
     void refilter(bool keep=true,PhotoPtr target={});
     bool matches(const Item&) const;
     void append(std::vector<Item>&& items);
-    void apply(Mark,Change);
+    bool activate(int pos);
+    bool apply(Mark,Change,int delta,bool advance);
+    Mark updatedMark(Mark before,Mark request,Change kind,int delta) const;
     Position position() const;
     PreviewState previewState() const;
     void record(UndoEntry);
@@ -215,12 +230,16 @@ public:
     fs::path lastMove;
     const Stack* stack(int pos) const {return has(pos)?stacks.get(filtered_[pos]):nullptr;}
     bool cover(int pos) const {auto group=stack(pos);return group&&group->cover==filtered_[pos];}
-    bool picked(int pos) const {return has(pos)&&picked_.contains(item(pos)->photo->file.id);}
+    bool picked(int pos) const {return has(pos)&&picked_.contains(item(pos)->photo->cache);}
     size_t pickedCount() const {return picked_.size();}
+    bool deselected() const {return deselected_;}
+    int selectionEnd() const {return has(rangeEnd_)?rangeEnd_:index_;}
+    bool batchMarks() const {return pickedCount()>1 && !split() && (state.grid || filmBatch_);}
+    Mark commonMark() const;
     size_t problemCount() const {return xmpErrors_.size();}
     const RatingResult* ratingProblem(int pos,bool any=false) const;
     void retryXmp(bool force=false);
-    MovePlan previewMove(int pos);
+    MovePlan previewMove(int pos,bool selection=false);
     void commitMove(MovePlan);
     Workspace(const fs::path& db,std::function<void()> wake={},size_t limit=0);
     ~Workspace();

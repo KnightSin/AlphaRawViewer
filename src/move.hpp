@@ -13,6 +13,7 @@ struct MovePlan {
     std::vector<Item> photos;
     uint64_t bytes=0;
     int visible=0;
+    bool selection=false;
     fs::path target() const {return parent/folder;}
 };
 MovePlan planMove(std::vector<Item> items);

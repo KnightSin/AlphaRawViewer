@@ -107,6 +107,7 @@ std::wstring defaultName(const std::vector<Item>& items){
         FileTimeToLocalFileTime(&time,&local);FileTimeToSystemTime(&local,&st);
         t=std::format(L"{:04}{:02}{:02}{:02}{:02}{:02}",st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute,st.wSecond);
     }
+    if(items.size()==1)return t.substr(0,8)+L"_"+p.path.stem().native().substr(0,100);
     auto first=fileNumber(p.path),last=first;
     for(auto& item:items){
         auto n=fileNumber(item.photo->path);
@@ -130,14 +131,17 @@ bool validFolder(std::wstring_view name){
         std::wstring_view(L"0123456789¹²³").find(base[3])!=name.npos);
 }
 MovePlan planMove(std::vector<Item> items){
-    if(items.size()<2)throw Problem("请选择照片组");
+    if(items.empty())throw Problem("请选择要移动的照片");
     std::sort(items.begin(),items.end(),[](auto& a,auto& b){return earlier(a.photo,b.photo);});
     MovePlan plan;
     plan.parent=items.front().photo->path.parent_path();
+    bool raw=items.front().photo->meta.raw;
+    std::unordered_set<std::wstring> originals;
     auto hold=directory(plan.parent,FILE_ADD_SUBDIRECTORY|FILE_LIST_DIRECTORY);
     for(auto& i:items){
-        if(!i.photo->meta.raw||!samePath(i.photo->path.parent_path(),plan.parent)||Input(i.photo->path).version()!=i.photo->file)
-            throw Problem("组内原片已变化或不在同一目录，请刷新");
+        if(!samePath(i.photo->path.parent_path(),plan.parent))throw Problem("所选照片来自不同目录，请按目录分别移动");
+        if(i.photo->meta.raw!=raw || !originals.insert(lower(i.photo->path.filename().native())).second ||
+           Input(i.photo->path).version()!=i.photo->file)throw Problem("所选原片已变化或重复，请刷新");
         if(!i.companion.empty()&&!present(i.companion))throw Problem("配对 JPEG 已移动，请刷新");
     }
     plan.files=inventory(plan.parent,items);
@@ -149,6 +153,12 @@ MovePlan planMove(std::vector<Item> items){
         companions.emplace(lower(item.companion.filename().native()),item.photo.get());
     for(auto& file:plan.files){
         plan.bytes+=file.version.size;
+        if(!raw) {
+            if(isRaw(file.name))throw Problem("同名 RAW 存在，请从 RAW 视图移动配对照片");
+            if(isJpeg(file.name)&&!originals.contains(lower(file.name.native())))
+                throw Problem("存在未选中的同名 JPEG，请检查选择范围");
+            continue;
+        }
         if(!isJpeg(file.name))continue;
         auto match=companions.find(lower(file.name.native()));
         if(match==companions.end())
@@ -161,7 +171,7 @@ MovePlan planMove(std::vector<Item> items){
     return plan;
 }
 void Moves::execute(MovePlan& plan,bool reverse,bool history,const std::function<void(size_t)>& progress){
-    if(!validFolder(plan.folder)||plan.photos.size()<2 || !plan.parent.is_absolute())
+    if(!validFolder(plan.folder)||plan.photos.empty() || !plan.parent.is_absolute())
         throw Problem("请输入有效的子文件夹名称");
     Guard gate;
     Db db(db_);db.sql(schema);
@@ -177,13 +187,17 @@ void Moves::execute(MovePlan& plan,bool reverse,bool history,const std::function
     // Adobe and our own rating writer replace XMP atomically. On replay only
     // sidecars can have changed identity. Never accept a substituted photograph.
     if(history){
+        std::unordered_map<std::wstring,const MoveFileEntry*> remaining;
+        remaining.reserve(current.size());
+        for(auto& f:current)remaining.emplace(f.name.native(),&f);
         for(auto& f:plan.files){
-            auto match=std::find_if(current.begin(),current.end(),[&](auto& n){return n.name==f.name;});
-            if(match==current.end() || (*match!=f && lower(f.name.extension().native())!=L".xmp"))
-                throw Problem("组内文件已丢失或被替换 · "+utf8(f.name.native()));
+            auto match=remaining.find(f.name.native());
+            if(match==remaining.end() || (*match->second!=f && lower(f.name.extension().native())!=L".xmp"))
+                throw Problem("文件已丢失或被替换 · "+utf8(f.name.native()));
+            remaining.erase(match);
         }
-        for(auto& f:current)if(lower(f.name.extension().native())!=L".xmp" &&
-            std::find(plan.files.begin(),plan.files.end(),f)==plan.files.end())throw Problem("出现新的关联文件，请重新预览");
+        for(auto& [_,f]:remaining)if(lower(f->name.extension().native())!=L".xmp")
+            throw Problem("出现新的关联文件，请重新预览");
     }
     if(reverse && !inventory(to,plan.photos,false).empty())throw Problem("原目录已有同名文件或关联文件，无法撤销");
     std::vector<Handle> files;

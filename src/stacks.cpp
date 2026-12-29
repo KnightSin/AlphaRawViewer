@@ -65,7 +65,9 @@ void Stacks::rebuild(std::span<const Item> items,bool reversed){
         auto it=manual_.find(p.file.id);
         if(it!=manual_.end()){
             if(it->second.empty())continue;
-            auto [g,fresh]=manual.try_emplace(it->second,-1);
+            // Moving just the selected members splits a manual stack by
+            // directory. Undo reunites its members using the original ID.
+            auto [g,fresh]=manual.try_emplace(it->second+"\n"+utf8(lower(p.path.parent_path().native())),-1);
             if(fresh)g->second=add(it->second,true);
             groups_[g->second].members.push_back(i);continue;
         }
@@ -86,6 +88,15 @@ void Stacks::rebuild(std::span<const Item> items,bool reversed){
         auto& group=groups_[g];
         group.cover=group.members.front();
         auto choice=choices_.find(group.key);
+        // A partial move can leave a usable stack in each folder. Keep the
+        // original choice on reunion, and save the split's controls separately.
+        if(group.manual && std::none_of(group.members.begin(),group.members.end(),[&](int i){
+            return group.key=="m:"+items[i].photo->file.id;
+        })){
+            group.key+="\n"+items[group.cover].photo->file.id;
+            auto split=choices_.find(group.key);
+            if(split!=choices_.end())choice=split;
+        }
         for(int i:group.members){
             mapping_[i]=g;
             if(choice!=choices_.end()){

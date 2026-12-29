@@ -149,7 +149,8 @@ std::wstring Workspace::describe(const UndoEntry& step,bool forward) const {
     const auto& photo=step.changesMark()?step.before.photo:goal.peer?goal.peer:goal.photo;
     std::wstring action;
     switch(step.kind){
-    case Change::Files:return std::format(L"{}整组 · {} 张",forward?L"移动":L"移回",step.files->photos.size());
+    case Change::Files:return std::format(L"{}{} · {} 张",forward?L"移动":L"移回",
+        step.files->selection?L"所选照片":L"整组",step.files->photos.size());
     case Change::Photo:action=L"选择照片";break;
     case Change::Companion:action=goal.peer?L"查看同拍 JPEG":L"查看 RAW";break;
     case Change::Stars:action=value.stars?std::format(L"评分 {} 星",value.stars):L"清除评分";break;
@@ -181,6 +182,10 @@ std::wstring Workspace::describe(const UndoEntry& step,bool forward) const {
         break;
     }
     }
+    if(!step.batch.empty()){
+        auto field=step.kind==Change::Flag?L"旗标":step.kind==Change::Stars?L"评分":L"颜色";
+        return std::format(L"{} {} 张照片的{}",forward?L"重做":L"恢复",step.batch.size(),field);
+    }
     if(step.changesRegion()&&step.edit)action=L"裁切 · "+action;
     if(photo)action+=L"   ·   "+photo->path.filename().native();
     return action;
@@ -191,6 +196,33 @@ std::wstring Workspace::historyHint(bool forward) const {
     if(list.empty())return text+L"   ·   暂无记录";
     if(state.locked && list.back().changesMark())return text+L"   ·   防误标已开启，按 L 解锁";
     return text+L"   ·   "+describe(list.back(),forward);
+}
+bool Workspace::replayBatch(UndoEntry& entry,bool forward){
+    // Resolve every member before submitting even the first write. Never
+    // retarget a previous action to the current selection or a replacement.
+    std::unordered_map<std::string,PhotoPtr> originals;
+    originals.reserve(entry.batch.size());
+    for(auto& item:entry.batch)originals.try_emplace(item.photo->cache);
+    for(auto& item:items_){
+        auto found=originals.find(item.photo->cache);
+        if(found!=originals.end())found->second=item.photo;
+    }
+    receiveRatings();
+    for(auto& item:entry.batch){
+        auto original=originals.at(item.photo->cache);
+        if(!original)return false;
+        item.photo=std::move(original);
+        auto& e=item.edit;
+        if(metadata(*item.photo).diff(forward?e.before:e.after)&e.fields)return false;
+    }
+    for(auto& item:entry.batch){
+        auto& e=item.edit;
+        auto was=metadata(*item.photo),value=was;
+        value.overlay(forward?e.after:e.before,e.fields);
+        changeMetadata(item.photo,was,value,e.fields);
+    }
+    if(filter.needsMark())refilter();
+    return true;
 }
 void Workspace::history(bool forward) {
     auto& from=forward?redo_:undo_;
@@ -208,6 +240,12 @@ void Workspace::history(bool forward) {
         to.push_back(std::move(entry));from.pop_back();return;
     }
     if(entry.changesMark() && state.locked){notify(L"防误标已开启，按 L 解锁后可恢复标记");return;}
+    if(!entry.batch.empty()){
+        if(!replayBatch(entry,forward)){
+            from.pop_back();notify(L"原片或标记已改变 · 已跳过整批操作");return;
+        }
+        notify(describe(entry,forward));to.push_back(std::move(entry));from.pop_back();return;
+    }
     auto& goal=forward?entry.after:entry.before;
     if(!resolve(goal) || (forward && entry.changesMark() && !resolve(entry.before))){
         from.pop_back();
@@ -233,6 +271,7 @@ void Workspace::history(bool forward) {
         state.custom=v.custom;state.customName=v.name;state.compare=false;
         state.updateGrade();
     }
+    if(!sameItem(primary(),goal.photo)&&!picked_.contains(goal.photo?goal.photo->cache:std::string{}))clearPicks();
     restorePosition(goal,entry);
     notify((forward?L"前进   ·   ":L"后退   ·   ")+describe(entry,forward));
     to.push_back(std::move(from.back()));from.pop_back();

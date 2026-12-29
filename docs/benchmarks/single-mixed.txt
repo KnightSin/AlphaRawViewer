@@ -1,9 +1,9 @@
 Hidden 1366 x 768 HWND, 36 unique file IDs, 1393544076 bytes in temporary copies of 12 Sony cameras (ARW/SR2/SRF)
 Single photo
 Adapter: hardware GPU (model omitted)
-Delivered 140 different adjacent selections over 2318.35 ms, image cache 201 MiB, GPU textures 250 MiB
+Delivered 140 different adjacent selections over 2319.94 ms, image cache 201 MiB, GPU textures 250 MiB
 phase,n,p50_ms,p95_ms,p99_ms,max_ms,slower_than_16.667_ms
-initial_forward,35,1.821,4.048,6.167,6.167,0
-return_and_repeat,105,1.218,1.903,2.208,2.425,0
-post_key_to_submitted_view,140,1.290,2.425,4.048,6.167,0
+initial_forward,35,2.445,5.625,7.075,7.075,0
+return_and_repeat,105,1.646,2.630,2.955,3.022,0
+post_key_to_submitted_view,140,1.736,3.075,5.625,7.075,0
 PASS 463 checks. No missing or out-of-order selected files.

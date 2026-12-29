@@ -170,6 +170,14 @@ bool XmpSync::submit(PhotoPtr p,Metadata local,SyncOp op,Metadata base,unsigned 
 void XmpSync::cancelChecks(){
     std::lock_guard l(lock_);for(auto& lane:lanes_)lane.checks.clear();idle_.notify_all();
 }
+bool XmpSync::checking(const std::unordered_map<std::string,PhotoPtr>& photos){
+    std::lock_guard l(lock_);
+    for(const auto& lane:lanes_){
+        if(lane.checking && photos.contains(lane.checking->cache))return true;
+        for(const auto& w:lane.checks)if(photos.contains(w.photo->cache))return true;
+    }
+    return false;
+}
 void XmpSync::flush(bool all){
     std::unique_lock l(lock_);flush_=true;for(auto& lane:lanes_)lane.signal.notify_one();
     idle_.wait(l,[&]{
@@ -204,6 +212,7 @@ void XmpSync::loop(Lane& lane){
             w=std::move(lane.checks.front());lane.checks.pop_front();
             auto last=latest_.find(w.photo->file.id);
             if(last!=latest_.end()&&last->second>w.serial){idle_.notify_all();continue;}
+            lane.checking=w.photo;
         }
         ++busy_;l.unlock();
         RatingResult r{w.photo};
@@ -243,7 +252,7 @@ void XmpSync::loop(Lane& lane){
             !w.local.empty()||!r.external.empty());
         bool notify=send&&replies_.empty();
         if(send)replies_.push_back(std::move(r));
-        --busy_;idle_.notify_all();
+        lane.checking.reset();--busy_;idle_.notify_all();
         if(notify&&wake_){l.unlock();wake_();l.lock();}
     }
     if(SUCCEEDED(co))CoUninitialize();

@@ -26,6 +26,7 @@ class XmpSync {
     };
     struct Lane {
         std::deque<Work> checks;
+        PhotoPtr checking;
         std::deque<std::string> order;
         std::unordered_map<std::string,Work> edits;
         std::condition_variable signal;
@@ -55,6 +56,7 @@ public:
     void enqueue(PhotoPtr,int local,SyncOp=SyncOp::Check,int previous=0);
     bool submit(PhotoPtr,Metadata local,SyncOp=SyncOp::Check,Metadata base={},unsigned fields=0);
     void cancelChecks();
+    bool checking(const std::unordered_map<std::string,PhotoPtr>& photos);
     void flush(bool includeChecks=false);
     std::vector<RatingResult> take();
 };

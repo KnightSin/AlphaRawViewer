@@ -40,19 +40,20 @@ void Layout::arrange(Box b,const Workspace& m,float size) {
 void PhotoView::visibility(bool force) {
     if(m.index()<0)return;
     auto& l=layout;
-    if(force||lastIndex_!=m.index()||previousCount_!=m.count()||lastGrid_!=m.state.grid) {
+    int focus=m.selectionEnd();
+    if(force||lastIndex_!=focus||previousCount_!=m.count()||lastGrid_!=m.state.grid) {
         if(m.state.grid) {
-            float y=float(m.index()/l.columns)*l.rowH;
+            float y=float(focus/l.columns)*l.rowH;
             if(y<gridScroll_)gridScroll_=y;
             if(y+l.rowH+l.pad*2>gridScroll_+l.canvas.h)gridScroll_=y+l.rowH+l.pad*2-l.canvas.h;
         }else if(l.film.valid()) {
             int columns=std::max(1,int((l.film.w-2*l.pad+8)/(l.tileW+8)));
-            if(m.index()<stripStart_ || m.index()>=stripStart_+columns)
-                stripStart_=std::max(0,m.index()-columns/2);
+            if(focus<stripStart_ || focus>=stripStart_+columns)
+                stripStart_=std::max(0,focus-columns/2);
         }
     }
     gridScroll_=std::clamp(gridScroll_,0.f,l.gridMax);
-    lastIndex_=m.index();previousCount_=m.count();lastGrid_=m.state.grid;
+    lastIndex_=focus;previousCount_=m.count();lastGrid_=m.state.grid;
 }
 void PhotoView::arrange() {
     auto& l=layout;
@@ -269,7 +270,7 @@ void PhotoView::header() {
     button({x+34,y+2,31,22},{Command::Single},L"",Icon::Single,!s.grid&&!m.split(),ready,
         L"单张视图   E   ·   查看当前照片",accent,12,true);
     button({x+66,y+2,31,22},{Command::SideBySide},L"",Icon::Split,m.split(),m.count()>=2,
-        m.count()<2?L"对比视图   C   ·   至少需要两张照片":L"对比视图   C   ·   Shift + 单击缩略图指定另一张",accent,12,true);
+        m.count()<2?L"对比视图   C   ·   至少需要两张照片":L"对比视图   C   ·   先 Ctrl 单击选中两张照片",accent,12,true);
     x+=viewsW+gap;
     auto pair=[&](float w,float after,Action a,Action b,std::wstring_view left,std::wstring_view right,bool activeL,bool activeR,
         bool enL,bool enR,std::wstring_view hintL,std::wstring_view hintR,Icon i=Icon::None,Icon j=Icon::None){

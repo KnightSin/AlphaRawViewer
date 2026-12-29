@@ -22,6 +22,7 @@ void PhotoView::organizeAction(Action a){
         case Command::PanelClose:p={};return;
         case Command::StackSettings:case Command::StackMenu:{
             p={};p.mode=a.id;p.pos=a.value<0?m.index():a.value;
+            p.selected=m.pickedCount();
             if(m.has(p.pos))p.photo=m.item(p.pos)->photo;
             p.x=px_;p.y=py_;p.text=std::to_wstring(m.stacks.interval);p.caret=int(p.text.size());
             if(a.id==Command::StackSettings){
@@ -37,25 +38,33 @@ void PhotoView::organizeAction(Action a){
             if(ms<1 || ms>60000){p.error=L"间隔应为 1 至 60000 毫秒";return;}
             m.run({a.id,ms});p={};m.feedback(std::format(L"自动分组间隔 · {} 毫秒",ms));return;
         }
-        case Command::StackMove:{
-            if(!m.has(p.pos)||!p.photo || m.item(p.pos)->photo->cache!=p.photo->cache)
+        case Command::SelectionMove:case Command::StackMove:{
+            bool selected=a.id==Command::SelectionMove;
+            if(p.mode!=Command::StackMenu){
+                p={};p.pos=m.index();p.photo=m.primary();p.selected=m.pickedCount();
+            }
+            if(!m.has(p.pos)||!p.photo || m.item(p.pos)->photo->cache!=p.photo->cache || p.selected!=m.pickedCount())
                 throw Problem("照片列表已改变，请重新选择");
-            p.plan=m.previewMove(p.pos);p.mode=a.id;
+            p.plan=m.previewMove(p.pos,selected);p.mode=Command::StackMove;
             p.text=p.plan->folder;p.select=true;p.caret=int(p.text.size());p.error.clear();verifyMoveName();return;
         }
         case Command::MoveConfirm:{
             if(!p.plan||!validFolder(p.text))return;
             p.plan->folder=p.text;
-            m.commitMove(*p.plan);p={};p.mode=Command::MoveConfirm;return;
+            auto count=p.plan->photos.size();
+            m.commitMove(*p.plan);p={};p.mode=Command::MoveConfirm;
+            p.selected=count;return;
         }
         case Command::MoveReveal:p={};if(external)external(a);return;
         case Command::CopyTarget:
             if(external){external(a);p.copied=true;}return;
         case Command::XmpRetry:m.retryXmp(true);return;
         default:
-            if(p.mode==Command::StackMenu && p.photo && (!m.has(p.pos)||m.item(p.pos)->photo->cache!=p.photo->cache))
+            if(p.mode==Command::StackMenu && p.photo && (!m.has(p.pos)||m.item(p.pos)->photo->cache!=p.photo->cache||p.selected!=m.pickedCount()))
                 throw Problem("照片列表已改变，请重新选择");
-            m.run(a);p={};
+            m.run(a);
+            if(a.id==Command::MarkScope && p.mode==Command::StackMenu)return;
+            p={};
             if(m.filter.query.empty())searchInput_.clear();
         }
     }catch(const std::exception& e){
@@ -125,10 +134,11 @@ bool PhotoView::panelKey(unsigned k,bool ctrl){
 void PhotoView::drawOrganize(){
     auto& p=panel_;
     bool settings=p.mode==Command::StackSettings,menu=p.mode==Command::StackMenu||settings;
-    bool move=p.mode==Command::StackMove;
+    bool move=p.mode==Command::StackMove,multi=p.mode==Command::StackMenu&&p.selected>1;
+    bool jpeg=p.photo&&!p.photo->meta.raw;
     auto all=layout.all;
-    float w=menu?(settings?244.f:208.f):std::min(all.w-36.f,460.f);
-    float h=menu?(settings?170.f:212.f):move?326.f:206.f;
+    float w=menu?(settings?244.f:multi?286.f:252.f):std::min(all.w-36.f,460.f);
+    float h=menu?(settings?170.f:multi?(jpeg?138.f:289.f):jpeg?81.f:240.f):move?346.f:206.f;
     float x=menu?std::clamp(p.x,8.f,std::max(8.f,layout.canvas.w-w-8)):all.cx()-w/2;
     float y=menu?std::clamp(p.y,8.f,std::max(8.f,layout.bottom.y-h-8)):all.cy()-h/2;
     Box b{x,y,w,h};p.bounds=b;
@@ -162,34 +172,54 @@ void PhotoView::drawOrganize(){
         text(p.error.empty()?L"无机内序号时按间隔分组（毫秒）":p.error,73,p.error.empty()?mid:amber,11.5f);
         btn(0,101,103,{Command::StackExpand},L"全部展开",false,m.stacks.count()>0);
         btn(109,101,103,{Command::StackCollapse},L"全部折叠",false,m.stacks.count()>0);
-        text(L"Ctrl + 单击多选，右键组合或合并",135,mid,11.5f);
+        text(L"Shift 连选，Ctrl 增减，Ctrl+G 组合",135,mid,11.5f);
     }else if(menu){
         auto group=m.stack(p.pos);
-        auto title=group?std::format(L"{}分组   ·   {} 张",group->manual?L"手动":L"连拍",group->members.size()):L"照片分组";
-        text(title,11,high,13,true);
+        auto title=multi?std::format(L"已选 {} 张照片",p.selected):group?std::format(L"{}分组   ·   {} 张",group->manual?L"手动":L"连拍",group->members.size()):L"整理照片";
+        text(title,11,multi?accent:high,13,true);
         auto row=[&](Command id,int n,float y0,Icon glyph,std::wstring_view label,bool enabled=true,Ink tint=mid){
             Box r{x-7,y+y0,w+14,26};Action command{id,n};hit(r,command,{},enabled);
             bool over=hot(command);
             if(over)g().fill(r,hover,4);
             auto color=enabled?(over?high:tint):low;
             icon(glyph,r.x+14,r.cy(),14,color,enabled?1.f:.6f);
-            g().text(label,{r.x+28,r.y,r.w-30,26},12,color,Align::Left,false,enabled?1.f:.64f);
+            auto key=label.find(L'\t');
+            if(key!=label.npos)g().text(label.substr(key+1),{r.x+r.w-103,r.y,94,26},11,
+                enabled?mid:low,Align::Right,false,enabled?1.f:.64f);
+            g().text(label.substr(0,key),{r.x+28,r.y,r.w-(key==label.npos?30.f:119.f),26},12,color,Align::Left,false,enabled?1.f:.64f);
         };
-        row(Command::StackToggle,p.pos,40,!group || group->collapsed?Icon::Right:Icon::Down,
-            group && !group->collapsed?L"折叠此组":L"展开此组",group);
-        row(Command::StackGroup,0,66,Icon::Plus,m.pickedCount()?std::format(L"组合 / 合并   ·   {} 项",m.pickedCount()):L"组合 / 合并",m.pickedCount()>=2);
-        row(Command::StackDissolve,p.pos,92,Icon::Less,L"解除分组",group);
-        row(Command::StackCover,p.pos,118,m.cover(p.pos)?Icon::Check:Icon::Photo,
-            m.cover(p.pos)?L"当前封面":L"设为组封面",group&&!m.cover(p.pos));
-        row(Command::StackCompare,p.pos,144,Icon::Split,L"组内对比",group);
-        line(174);
-        row(Command::StackMove,p.pos,179,Icon::Folder,L"新建文件夹并移动整组…",group,accent);
+        if(multi){
+            float start=40;
+            if(!jpeg){
+                markPanel({x,y+34,w,124});
+                line(163);start=169;
+            }
+            row(Command::SelectionMove,0,start,Icon::Folder,L"移到新文件夹…\tCtrl+Shift+N",true,accent);
+            row(Command::SideBySide,0,start+27,Icon::Split,L"对比所选照片\tC",!m.split());
+            if(!jpeg)row(Command::StackGroup,0,start+54,Icon::Plus,L"组合 / 合并分组\tCtrl+G");
+            row(Command::StackClear,0,start+(jpeg?54:81),Icon::Single,L"仅保留主照片\tCtrl+Shift+D");
+        }else{
+            row(Command::SelectionMove,0,40,Icon::Folder,L"移到新文件夹…\tCtrl+Shift+N",true,accent);
+            if(!jpeg){
+                line(70);
+                row(Command::StackToggle,p.pos,76,!group || group->collapsed?Icon::Right:Icon::Down,
+                    group && !group->collapsed?L"折叠此组":L"展开此组",group);
+                row(Command::StackDissolve,p.pos,102,Icon::Less,L"解除分组",group);
+                row(Command::StackCover,p.pos,128,m.cover(p.pos)?Icon::Check:Icon::Photo,
+                    m.cover(p.pos)?L"当前封面":L"设为组封面",group&&!m.cover(p.pos));
+                row(Command::StackCompare,p.pos,154,Icon::Split,L"组内对比",group);
+                line(184);
+                row(Command::StackMove,p.pos,192,Icon::Folder,L"新建文件夹并移动整组…",group,accent);
+            }
+        }
         if(!p.error.empty()){
-            g().fill({x-5,y+40,w+10,52},control,4);text(p.error,51,amber,11);
+            hits_.clear();g().fill({x-8,y+38,w+16,h-43},control,4);
+            g().text(p.error,{x,y+40,w,h-47},11.5f,amber,Align::Left,false,1,true);
+            hit({x+w-22,y+10,24,24},{Command::PanelClose});
         }
     }else if(move && p.plan){
         auto& plan=*p.plan;
-        text(L"新建文件夹并移动整组",14,high,15,true);
+        text(plan.selection?L"将所选照片移到新文件夹":L"新建文件夹并移动整组",14,high,15,true);
         text(L"子文件夹名称",50);
         field({x,y+77,w,34});
         text(L"目标路径",121);
@@ -197,20 +227,22 @@ void PhotoView::drawOrganize(){
             Icon::None,false,true,{},accent,11,true);
         g().text(targetPath(),{x,y+146,w,55},12,high,Align::Left,false,1,true);
         line(204);
-        text(std::format(L"整组 {} 张照片   ·   {} 个文件（含 {} 个关联文件）   ·   {}",
-            plan.photos.size(),plan.files.size(),plan.files.size()-plan.photos.size(),sizeText(plan.bytes)),213,accent,12.5f,true);
+        text(std::format(L"{} {} 张照片   ·   {} 个文件（含 {} 个关联文件）   ·   {}",
+            plan.selection?L"所选":L"整组",plan.photos.size(),plan.files.size(),plan.files.size()-plan.photos.size(),sizeText(plan.bytes)),213,accent,12.5f,true);
         if(!p.error.empty())text(p.error,242,red);
         else if(!validFolder(p.text))text(L"名称无效，请检查保留字、结尾空格或特殊字符",242,red);
         else if(p.occupied)text(L"目标名称已被占用，请修改名称",242,red);
+        else if(plan.selection)text(L"只移动选中的照片及关联文件。跳过未选中的组员，可撤销。",242);
         else if(m.filter.active()||plan.visible!=int(plan.photos.size())){
             g().fill({x-4,y+239,w+8,28},0x40321e,4);
             text(std::format(L"筛选命中 {} 张，仍将移动全部 {} 张及其关联文件",plan.visible,plan.photos.size()),242,amber);
         }
         else text(L"包含配对 JPEG 和关联文件。不会覆盖文件，可用 Ctrl+Z 撤销。",242);
-        btn(w-218,280,90,{Command::PanelClose},L"取消");
-        btn(w-118,280,118,{Command::MoveConfirm},L"移动整组",true,validFolder(p.text)&&!p.occupied);
+        text(L"已导入 Lightroom 的照片，移动后可能需要重新定位。",266,mid,11.5f);
+        btn(w-218,300,90,{Command::PanelClose},L"取消");
+        btn(w-118,300,118,{Command::MoveConfirm},plan.selection?L"移动所选照片":L"移动整组",true,validFolder(p.text)&&!p.occupied);
     }else{
-        text(L"整组移动完成",14,green,15,true);
+        text(std::format(L"已移动 {} 张照片",p.selected),14,green,15,true);
         g().text(targetPath(),{x,y+54,w,60},12,high,Align::Left,false,1,true);
         text(L"Ctrl+Z 撤销移动    ·    Ctrl+Shift+Z 重做",118);
         btn(0,160,85,{Command::CopyTarget},p.copied?L"已复制":L"复制路径");

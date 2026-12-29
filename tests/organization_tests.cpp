@@ -362,7 +362,7 @@ void integration(const fs::path& gallery,const fs::path& out){
         m.open({gallery});wait();CHECK(m.total()==5);
         m.xmp.flush(true);m.tick();
         ui.key('G',false,false);wait();
-        click(Command::Select,1,true);click(Command::Select,3,true,true);
+        click(Command::Select,1);click(Command::Select,3,true,true);
         CHECK(m.pickedCount()==3);right(2);draw(L"01-selection");click(Command::StackGroup);
         CHECK(m.count()==3&&m.stack(1)&&m.stack(1)->members.size()==3);
         m.toast.clear();wait();draw(L"02-grid");
@@ -903,7 +903,7 @@ void integration(const fs::path& gallery,const fs::path& out){
         CHECK(until([&]{m.tick();return !m.scanning;}));
         CHECK(m.count()==3&&m.stack(1)&&m.cover(1)&&m.item(1)->photo->path==raw);
         CHECK(m.stacks.interval==250);
-        m.run({Command::StackSelect,0});m.run({Command::StackSelect,1});m.run({Command::StackGroup});
+        m.run({Command::Select,0});m.run({Command::StackSelect,1});m.run({Command::StackGroup});
         CHECK(m.count()==2&&m.stack(0)->members.size()==4);
         m.run({Command::StackDissolve,0});CHECK(m.count()==5&&!m.stacks.count());
         m.run({Command::StackAuto});CHECK(!m.stacks.automatic);

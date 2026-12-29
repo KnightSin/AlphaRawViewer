@@ -83,7 +83,7 @@ void Workspace::open(Browse request) {
         }
     }
     undo_.clear();redo_.clear();historyNotice=0;
-    picked_.clear();anchor_=-1;xmpErrors_.clear();xmpRetry_={};metadata_.clear();bySidecar_.clear();xmp.cancelChecks();
+    clearPicks();xmpErrors_.clear();xmpRetry_={};metadata_.clear();bySidecar_.clear();xmp.cancelChecks();
     stacks.rebuild({},false);
     browse=std::move(request);source=browse.source;
     frame.reset();jpeg_.reset();presented_.clear();state.resetRegion();state.fit();
@@ -157,6 +157,7 @@ void Workspace::handle(Message&& m) {
             if(prev && (prev->path==it.photo->path || (chosen<0&&same(prev,it.photo)))) chosen=i;
         }
         index_=count()? (chosen>=0 ? chosen:std::clamp(last,0,count()-1)):-1;
+        reconcilePicks();
         watchRatings();
         if(fixed)restoreOther(fixed,otherIndex_,activeLeft_);
         if(!same(primary(),prev) || (jpeg_ && (!selected() || oldPair!=selected()->companion))) changed(true);
@@ -221,6 +222,7 @@ void Workspace::refilter(bool keep,PhotoPtr target) {
     project();
     for(int i=0;i<count();++i)if(target==item(i)->photo)next=i;
     index_=count()?(next>=0?next:std::clamp(keep?cur:0,0,count()-1)):-1;
+    reconcilePicks();
     if(fixed)restoreOther(fixed,otherIndex_,activeLeft_);
     if(prev!=primary())changed(true);
     else demand();
@@ -263,12 +265,18 @@ int Workspace::stepTo(int target,int direction) const {
         }
     }
     int pos=std::clamp(target,0,count()-1);
+    if(split() && pickedCount()>2){
+        for(;has(pos);pos+=direction)if(pos!=otherIndex_ && picked(pos))return pos;
+        return index_;
+    }
     if(pos!=otherIndex_)return pos;
     if(has(pos+direction))return pos+direction;
     return index_;
 }
 void Workspace::beginPair(int target) {
     if(!has(target) || target==index_){feedback(L"请选择两张不同的照片");return;}
+    if(!picked(target))clearPicks();
+    rangeEnd_=-1;
     auto before=position();
     single();
     otherIndex_=index_;index_=target;activeLeft_=false;
@@ -276,16 +284,21 @@ void Workspace::beginPair(int target) {
     changed(true);
     record({Change::Photo,std::move(before),position()});
 }
-void Workspace::select(int pos,bool repeat) {
-    if(count()==0)return;
+bool Workspace::activate(int pos) {
+    if(count()==0)return false;
     pos=std::clamp(pos,0,count()-1);
-    if(index_==pos) return;
-    auto before=position();
+    if(!picked(pos))clearPicks();
+    rangeEnd_=-1;
+    if(index_==pos)return false;
     direction_=pos<index_?-1:1;
     if(pos==otherIndex_){otherIndex_=index_;activeLeft_=!activeLeft_;}
     index_=pos;
     changed(true);
-    if(!before.photo)return;
+    return true;
+}
+void Workspace::select(int pos,bool repeat) {
+    auto before=position();
+    if(!activate(pos)||!before.photo)return;
     if(repeat && redo_.empty() && !undo_.empty() && undo_.back().kind==Change::Photo &&
        undo_.back().after.photo==before.photo && undo_.back().after.hint==before.hint){
         undo_.back().after=position();
@@ -424,7 +437,7 @@ void Workspace::shown(bool visible) {
 }
 bool Workspace::markable() const {
     auto p=primary();
-    return p && p->meta.raw && !state.locked && p->cache==presented_ && !presented_.empty();
+    return !deselected_ && p && p->meta.raw && !state.locked && p->cache==presented_ && !presented_.empty();
 }
 CubePtr Workspace::applied(bool other) const {
     if(state.compare || state.grid) return {};
@@ -506,25 +519,83 @@ void Workspace::zoomAt(float z,float x,float y) {
     state.cx=std::clamp(x,0.f,1.f);state.cy=std::clamp(y,0.f,1.f);
     askFull();dirty_=true;
 }
-void Workspace::apply(Mark mark,Change kind) {
-    if(!markable()) {
-        feedback(state.locked?L"防误标已开启，按 L 解锁":!raw()?L"仅 RAW 支持选片标记":L"请等待当前照片显示");
-        return;
+Mark Workspace::updatedMark(Mark before,Mark request,Change kind,int delta) const {
+    if(kind==Change::Stars)before.stars=delta?std::clamp(before.stars+delta,0,5):request.stars;
+    if(kind==Change::Flag)before.flag=delta?std::clamp(before.flag+delta,-1,1):request.flag;
+    if(kind==Change::Color)before.color=request.color;
+    return before;
+}
+bool Workspace::applyBatch(Mark request,Change kind,unsigned bits,int delta) {
+    // Don't capture guessed old values while the initial sidecars are loading.
+    if((scanning&&!refreshing_)||xmp.checking(picked_)){
+        feedback(L"正在读取所选照片的标记，请稍后重试");return false;
     }
+    auto selectedCount=pickedCount();
+    receiveRatings();
+    if(selectedCount!=pickedCount()){
+        feedback(L"筛选结果已变化，请确认选区后重试");return false;
+    }
+    // Snapshot before changing any filter membership. Each original gets
+    // its own inverse, including custom Lightroom labels and absent ratings.
+    auto where=position();
+    std::vector<BatchItem> changes;
+    changes.reserve(pickedCount());
+    std::wstring error;
+    for(auto& [_,p]:picked_){
+        auto current=marks.get(*p);
+        auto next=updatedMark(current,request,kind,delta);
+        if(next==current && bits!=Label)continue;
+        auto before=metadata(*p),after=before;
+        if(bits==Rating)after.rating=next.stars;
+        else if(bits==Pick)after.flag=next.flag;
+        else after.label=labels.name(next.color);
+        try {
+            if(!changeMetadata(p,before,after,bits))continue;
+            Edit edit{{},{},bits};
+            edit.before.overlay(before,bits);edit.after.overlay(after,bits);
+            changes.push_back({p,std::move(edit)});
+        }catch(const std::exception& e){error=wide(e.what());break;}
+    }
+    auto edited=changes.size();
+    if(edited){
+        if(filter.needsMark())refilter();
+        UndoEntry entry{kind,std::move(where),position(),{},request};
+        entry.batch=std::move(changes);record(std::move(entry));
+    }
+    if(!error.empty()){
+        feedback(std::format(L"已提交 {} / {} 张，批量操作中断 · {}",edited,selectedCount,error),5000);return false;
+    }
+    feedback(edited?std::format(L"已更新 {} / {} 张   ·   Ctrl+Z 整批撤销",edited,selectedCount):
+                    L"所选照片的标记已一致",1600);
+    return true;
+}
+bool Workspace::apply(Mark mark,Change kind,int delta,bool advance) {
+    if(deselected_){feedback(L"请先选择照片");return false;}
+    if(!raw() || state.locked || (!batchMarks()&&!markable())) {
+        feedback(state.locked?L"防误标已开启，按 L 解锁":!raw()?L"仅 RAW 支持选片标记":L"请等待当前照片显示");
+        return false;
+    }
+    unsigned bits=kind==Change::Stars?Rating:kind==Change::Color?Label:Pick;
+    if(batchMarks())return applyBatch(mark,kind,bits,delta);
     auto p=primary();
     auto before=marks.get(*p);
     auto was=metadata(*p),value=was;
-    unsigned bits=kind==Change::Stars?Rating:kind==Change::Color?Label:Pick;
+    mark=updatedMark(before,mark,kind,delta);
     if(bits==Rating){
-        if(mark.stars==before.stars)return;
-        value.rating=mark.stars;
+        if(mark.stars!=before.stars)value.rating=mark.stars;
     }else if(bits==Label)value.label=labels.name(mark.color);
     else value.flag=mark.flag;
     auto where=position();
-    if(!changeMetadata(p,was,value,bits))return;
+    if(!changeMetadata(p,was,value,bits)){
+        if(advance)select(stepTo(index_+1,1));
+        return true;
+    }
     if(filter.needsMark())refilter();
+    // Auto-advance is part of the edit. A filter might already have advanced.
+    if(advance && primary()==p)activate(stepTo(index_+1,1));
     record({kind,std::move(where),position(),before,mark});
     undo_.back().edit=std::make_shared<Edit>(Edit{was,value,bits});
+    return true;
 }
 void Workspace::openPeer() {
     if(!hasPair()){feedback(L"没有可配对的同名 JPEG");return;}
@@ -663,6 +734,9 @@ void Workspace::run(Action a) {
     case Command::SideBySide:
         if(split()){single();break;}
         if(count()<2){feedback(L"对比视图需要至少两张照片");return;}
+        if(pickedCount()>1){
+            for(int i=0;i<count();++i)if(i!=index_&&picked(i)){beginPair(i);return;}
+        }
         beginPair(has(index_+1)?index_+1:index_-1);return;
     case Command::PairWith:beginPair(a.value);return;
     case Command::SwitchSide:if(split())select(otherIndex_);return;
@@ -672,10 +746,15 @@ void Workspace::run(Action a) {
             int y=activeLeft_?otherIndex_:index_;
             int x=activeLeft_?index_:otherIndex_;
             int next=y+1;
-            if(next==x)++next;
-            if(!has(next)){next=y-1;if(next==x)--next;}
+            auto candidate=[&](int i){return i!=x && (pickedCount()<=2||picked(i));};
+            while(has(next)&&!candidate(next))++next;
+            if(!has(next)){
+                next=y-1;
+                while(has(next)&&!candidate(next))--next;
+            }
             if(!has(next))next=x;
             auto before=position();
+            if(!picked(next))clearPicks();
             otherIndex_=y;index_=next;activeLeft_=false;direction_=next>y?1:-1;
             changed(true);
             record({Change::Photo,std::move(before),position()});
@@ -696,6 +775,7 @@ void Workspace::run(Action a) {
         std::reverse(filtered_.begin(),filtered_.end());
         for(auto& i:filtered_)i=total()-1-i;
         if(index_>=0)index_=count()-1-index_;
+        if(rangeEnd_>=0)rangeEnd_=count()-1-rangeEnd_;
         if(split())otherIndex_=count()-1-otherIndex_;
         demand();return;
     case Command::Strip:s.strip=!s.strip;return;
@@ -791,9 +871,17 @@ void Workspace::run(Action a) {
         s.locked=!s.locked;
         feedback(s.locked?L"防误标已开启  ·  L 解锁":L"防误标已解除",1250);
         marks.setting("lock",s.locked?L"1":L"0");return;
-    case Command::Flag:label.flag=a.value;apply(label,Change::Flag);return;
-    case Command::Stars:label.stars=a.value;apply(label,Change::Stars);return;
-    case Command::Color:label.color=a.value;apply(label,Change::Color);return;
+    case Command::Flag:case Command::Stars:case Command::Color:
+    case Command::StepStars:case Command::StepFlag:{
+        auto kind=a.id==Command::Color?Change::Color:
+            a.id==Command::Stars || a.id==Command::StepStars?Change::Stars:Change::Flag;
+        if(kind==Change::Stars)label.stars=a.value;
+        else if(kind==Change::Color)label.color=a.value;
+        else label.flag=a.value;
+        int delta=a.id==Command::StepStars || a.id==Command::StepFlag?a.value:0;
+        apply(label,kind,delta,a.advance);
+        return;
+    }
     case Command::Undo:case Command::Redo:history(a.id==Command::Redo);return;
     case Command::Jpeg:
         if(split()){feedback(L"按 E 返回单张后可切换同拍 JPEG");return;}

@@ -19,11 +19,11 @@ void exercise(const fs::path& src,const fs::path& out,bool software) {
         if(name&&!out.empty())capture(*gpu.readback(),out/(std::wstring(name)+L".png"));
     };
     auto key=[&](unsigned k,bool ctrl=false,bool shift=false){CHECK(ui.key(k,ctrl,shift));};
-    auto click=[&](Command id,int n=0,bool twice=false,bool shift=false){
+    auto click=[&](Command id,int n=0,bool twice=false,bool shift=false,bool ctrl=false){
         auto h=ui.find({id,n});
         CHECK(h && h->enabled && ui.at(h->box.cx(),h->box.cy())->action==h->action);
         auto b=h->box;
-        ui.press(b.cx(),b.cy(),twice,false,shift);ui.release(b.cx(),b.cy(),shift);
+        ui.press(b.cx(),b.cy(),twice,false,shift,ctrl);ui.release(b.cx(),b.cy(),shift);
     };
     auto settle=[&]{
         draw();
@@ -47,7 +47,12 @@ void exercise(const fs::path& src,const fs::path& out,bool software) {
     }
     key('P');key('5');key('8');key(VK_RIGHT);draw();key('3');key('7');key('X');
     key(VK_HOME);draw(L"grid-1366");
-    click(Command::Select,3,false,true);settle();
+    click(Command::Select,3,false,true);draw();
+    CHECK(m.pickedCount()==4 && m.primary()==first && !m.split());
+    key('D',true,true);
+    click(Command::Select,3,false,false,true);draw();
+    CHECK(m.pickedCount()==2 && m.picked(0) && m.picked(3));
+    key('C');settle();
     CHECK(m.split() && !s.grid && m.index()==3 && m.otherPhoto()==first && !m.activeLeft());
     CHECK(m.frame->serial!=m.otherFrame->serial && m.thumb(0)->serial==serial);
     CHECK(!ui.find({Command::Jpeg})->enabled && !ui.find({Command::Area})->enabled);
@@ -110,7 +115,7 @@ void exercise(const fs::path& src,const fs::path& out,bool software) {
     for(int i=0;i<10;++i){key(i%2?VK_HOME:VK_END);draw();CHECK(m.frame->quality==Quality::Thumb);}
     auto now=m.images.starts();
     for(auto q:{Quality::Develop,Quality::Fast,Quality::Full})CHECK(counts[int(q)]==now[int(q)]);
-    std::cout<<"PASS embedded grid and film, Shift+click, active marks and lock, skipping fixed, undo/redo, linked zoom and drag, both RAW, hold original, zero new grid fast/full/develop jobs"<<std::endl;
+    std::cout<<"PASS embedded grid and film, Shift range, Ctrl selection, C comparison, active marks and lock, skipping fixed, undo/redo, linked zoom and drag, both RAW, hold original, zero new grid fast/full/develop jobs"<<std::endl;
     click(Command::Embedded);settle();CHECK(!s.grid && !s.develop);
     draw(L"single-1366");
     click(Command::ResetGrade);draw();click(Command::SideBySide);settle();

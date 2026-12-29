@@ -279,7 +279,7 @@ struct Viewer {
         click(Command::Redo);CHECK(m.index()==0 && s.grid);
         notice(L"region-grid-1366",1,L"DSC02415.ARW");
         press('I');control(Command::HistScope,1,false);
-        press('G');ready();
+        press('E');ready();
         press(VK_RIGHT);press(VK_RIGHT,false,false,true);press(VK_RIGHT,false,false,true);
         CHECK(m.index()==3);undo();CHECK(m.index()==0);redo();CHECK(m.index()==3);
         press(VK_LEFT);press(VK_LEFT);CHECK(m.index()==1);undo();CHECK(m.index()==2);

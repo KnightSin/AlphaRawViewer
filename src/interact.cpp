@@ -58,6 +58,13 @@ void PhotoView::resetPosition() {
     cancelDrag();invalidateDevice();
 }
 void PhotoView::action(Action command) {
+    if(panel_.mode==Command::StackMenu && command.id<Command::StackMenu){
+        if(panel_.selected!=m.pickedCount() || !m.has(panel_.pos) || !panel_.photo ||
+           panel_.photo->cache!=m.item(panel_.pos)->photo->cache){
+            panel_={};m.feedback(L"选择已变化，请重新操作");return;
+        }
+        panel_={};
+    }
     if(command.id>=Command::StackMenu){organizeAction(command);return;}
     auto& s=m.state;
     if(drag_==Drag::Roi&&command.id!=Command::CropGuide)cancelDrag();
@@ -230,14 +237,15 @@ bool PhotoView::press(float x,float y,bool twice,bool middle,bool shift,bool ctr
                 h->action.id==Command::Color||h->action.id==Command::Flag))m.feedback(L"防误标已开启  ·  L 解锁");
             return true;
         }
+        if((ctrl||shift) && (h->action.id==Command::Select || h->action.id==Command::StackToggle)){
+            auto command=shift?(ctrl?Command::StackAddRange:Command::StackRange):Command::StackSelect;
+            m.run({command,h->action.value});return true;
+        }
         if(h->action.id==Command::Select) {
-            if(ctrl){
-                m.run({shift?Command::StackRange:Command::StackSelect,h->action.value});return true;
-            }
-            if(m.pickedCount())m.run({Command::StackClear});
-            if(shift && m.index()!=h->action.value && !m.split()){
-                action({Command::PairWith,h->action.value});return true;
-            }
+            // Clicking a selected image activates it. Its outer cell border
+            // is the explicit gesture for keeping this photo alone.
+            auto box=h->box;
+            if(m.pickedCount() && !inset(box,4).contains(x,y))m.run({Command::StackClear});
             action({twice?Command::Enter:Command::Select,h->action.value});return true;
         }
         if((h->action.id==Command::Grid && s.grid) || (h->action.id==Command::SideBySide && m.split()))return true;
@@ -294,7 +302,11 @@ bool PhotoView::release(float x,float y,bool shift) {
         return true;
     }
     auto h=at(x,y);
-    if(h&&h->enabled&&command.id!=Command::None&&command==h->action)action(command);
+    if(h&&h->enabled&&command.id!=Command::None&&command==h->action){
+        if(command.id==Command::Stars && m.commonMark().stars==command.value)command.value=0;
+        if(command.id==Command::Color && m.commonMark().color==command.value)command.value=0;
+        action(command);
+    }
     return true;
 }
 void PhotoView::cancelDrag(){
@@ -312,10 +324,11 @@ void PhotoView::right(float x,float y){
     if(!m.state.help){
         px_=x;py_=y;
         if(auto h=at(x,y);h && (h->action.id==Command::Select||h->action.id==Command::StackToggle)
-            &&m.has(h->action.value)&&m.item(h->action.value)->photo->meta.raw){
+            &&m.has(h->action.value)){
+            if(!m.picked(h->action.value))m.select(h->action.value);
             action({Command::StackMenu,h->action.value});return;
         }
-        if(!m.state.grid && !m.state.roi.valid() && layout.canvas.contains(x,y) && m.stack(m.index())){
+        if(!m.state.grid && !m.state.roi.valid() && layout.canvas.contains(x,y) && (m.stack(m.index())||m.pickedCount())){
             action({Command::StackMenu,m.index()});return;
         }
     }
@@ -363,11 +376,8 @@ void PhotoView::wheel(float x,float y,float delta,bool ctrl,bool shift) {
     }
     zoom(x,y,current*std::pow(1.22f,delta));
 }
-bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat) {
+bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt) {
     if(organizing())return panelKey(k,ctrl);
-    if(!m.state.searching && !m.state.help && !cropPopup_.open() && k==VK_ESCAPE && m.pickedCount()){
-        m.run({Command::StackClear});return true;
-    }
     auto& s=m.state;
     if(ratioOpen())return ratioKey(k,ctrl,shift);
     if(cropPopup_.menu==Command::GuideMenu){
@@ -392,8 +402,9 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat) {
     }
     if(dragging() && ctrl && (k=='Z' || k=='Y'))return true;
     if(k==VK_ESCAPE&&!s.hand&&!s.searching&&!s.grid&&!m.split()&&!s.compare)return go(Command::ExitArea);
+    if(k==VK_ESCAPE&&!s.searching&&!m.split()&&m.pickedCount())return go(Command::StackClear);
     if(k==VK_ESCAPE)return go(Command::Back);
-    if(ctrl&&k=='F')return go(Command::Search);
+    if(ctrl&&k=='F')return go(shift?Command::Library:Command::Search);
     if(s.searching) {
         auto& text=searchInput_;
         if(k==VK_RETURN || k==VK_TAB){s.searching=false;return true;}
@@ -426,8 +437,17 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat) {
         }
         return true;
     }
+    if(ctrl&&alt){
+        if(k=='A'&&!shift)return go(Command::SelectFlagged);
+        if(k=='D'&&shift)return go(Command::KeepFlagged);
+        return false;
+    }
     if(ctrl) {
         switch(k) {
+        case 'A':return go(Command::SelectAll);
+        case 'D':return go(shift?Command::StackClear:Command::SelectNone);
+        case 'N':return shift?go(Command::SelectionMove,m.index()):false;
+        case VK_UP:case VK_DOWN:return go(Command::StepFlag,k==VK_UP?1:-1);
         case 'O':return go(shift?Command::OpenFile:Command::OpenFolder);
         case 'L':return go(Command::LoadCube);
         case 'Z':return go(shift?Command::Redo:Command::Undo);
@@ -436,15 +456,22 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat) {
         case 'C':return go(Command::CopyName);
         case 'R':return go(Command::Refresh);
         case 'E':return go(Command::Reveal);
-        case 'G':return go(Command::Library);
+        case 'G':return go(shift?Command::StackDissolve:Command::StackGroup,m.index());
         case '0':return go(Command::Fit);
         case '1':return go(Command::Actual);
         case 'W':return go(Command::Close);
         default:return false;
         }
     }
+    if(shift && !m.split() && (k==VK_LEFT || k==VK_RIGHT || k==VK_UP || k==VK_DOWN || k==VK_HOME || k==VK_END)){
+        if(!m.count())return true;
+        int step=(s.grid && (k==VK_UP||k==VK_DOWN))?layout.columns:1;
+        int target=k==VK_HOME?0:k==VK_END?m.count()-1:m.selectionEnd()+((k==VK_LEFT||k==VK_UP)?-step:step);
+        return go(Command::ExtendRange,std::clamp(target,0,m.count()-1));
+    }
     switch(k) {
     case VK_OEM_4:case VK_OEM_6:
+        if((s.grid||s.hand)&&!dragging()&&!shift)return go(Command::StepStars,k==VK_OEM_6?1:-1);
         if(!m.quickCrop()||!s.roi.valid()||dragging())return false;
         return go(Command::RotateCrop,(k==VK_OEM_6?1:-1)*(shift?10:1));
     case VK_LEFT:return go(Command::Prev);
@@ -467,13 +494,18 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat) {
     }
     if(repeat)return true;
     if(k>=VK_NUMPAD0&&k<=VK_NUMPAD9)k='0'+k-VK_NUMPAD0;
-    if(k>='0'&&k<='5')return go(shift?Command::Color:Command::Stars,int(k-'0'));
-    if(k>='6'&&k<='9')return go(Command::Color,int(k-'5'));
+    auto mark=[&](Command id,int value){
+        if(id==Command::Color && m.commonMark().color==value)value=0;
+        action({id,value,false,shift});return true;
+    };
+    if(k>='0'&&k<='5')return mark(Command::Stars,int(k-'0'));
+    if(k>='6'&&k<='9')return mark(Command::Color,int(k-'5'));
     switch(k){
-    case 'V':return go(Command::Color,5);
-    case 'P':return go(Command::Flag,1);
-    case 'U':return go(Command::Flag,0);
-    case 'X':return go(Command::Flag,-1);
+    case VK_OEM_2:case VK_DIVIDE:return go(shift?Command::Help:Command::DropActive);
+    case 'V':return mark(Command::Color,5);
+    case 'P':return mark(Command::Flag,1);
+    case 'U':return mark(Command::Flag,0);
+    case 'X':return mark(Command::Flag,-1);
     case 'L':return go(Command::Lock);
     case 'F':return go(Command::Focus);
     case 'O':
@@ -481,10 +513,11 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat) {
         if(!m.browsingRaw()||dragging())return false;
         return go(shift?Command::CropFrame:Command::CropPreview);
     case 'J':return go(Command::Jump);
-    case 'G':return go(Command::Grid);
+    case 'G':return s.grid||go(Command::Grid);
     case 'E':return go(Command::Single);
     case 'C':return go(Command::SideBySide);
-    case 'S':if(m.split())return go(Command::SwapSides);return false;
+    case 'S':if(m.split())return go(Command::SwapSides);
+        return m.stack(m.index())?go(shift?Command::StackCover:Command::StackToggle,m.index()):false;
     case VK_RETURN:if(s.grid||m.split())return go(Command::Enter,m.index());return go(Command::Fullscreen);
     case 'B':return go(Command::Strip);
     case 'I':return go(Command::Sidebar);
@@ -498,7 +531,6 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat) {
     case VK_F5:return go(Command::Refresh);
     case VK_F11:return go(Command::Fullscreen);
     case VK_OEM_5:if(!s.compare)return go(Command::Compare);return true;
-    case VK_OEM_2:return go(Command::Help);
     case VK_TAB:if(m.split())return go(Command::SwitchSide);
         s.panel=!s.panel;s.strip=s.panel;return true;
     default:return false;
@@ -508,24 +540,30 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat) {
 void PhotoView::drawHelp(){
     auto r=layout.all;
     g().fill(r,0x030509,0,.74f);
-    float width=std::min(692.f,r.w-42),h=std::min(480.f,r.h-38);
+    float width=std::min(768.f,r.w-42),h=std::min(570.f,r.h-38);
     Box card{r.cx()-width/2,r.cy()-h/2,width,h};
     g().fill(card,panel,10);g().stroke(card,0x3a4454,1,10);
     icon(Icon::Logo,card.x+33,card.y+32,21,accent);
     g().text(L"Alpha RAW Viewer     快捷键",{card.x+54,card.y+10,272,43},16,high,Align::Left,true);
     button({card.x+card.w-50,card.y+18,28,26},{Command::Help},L"",Icon::Close,false,true,L"关闭   Esc");
-    constexpr int columnRows=16;
+    constexpr int columnRows=19;
     std::array<std::pair<std::wstring_view,std::wstring_view>,columnRows*2> rows{{
-        {L"Ctrl + O",L"打开文件夹"},{L"Ctrl + Shift + O",L"打开照片"},{L"Ctrl + G",L"搜索全盘 RAW"},
+        {L"Ctrl + O",L"打开文件夹"},{L"Ctrl + Shift + O",L"打开照片"},{L"Ctrl + Shift + F",L"搜索全盘 RAW"},
         {L"Ctrl + F",L"在当前结果中查找"},{L"←   /   →",L"上一张 / 下一张"},{L"Shift + 滚轮",L"在照片上滚动切图"},
         {L"G   /   E   /   C",L"网格 / 单张 / 对比视图"},
-        {L"Shift + 单击",L"指定第二张缩略图进行对比"},
+        {L"Shift + 单击",L"从主照片连选，Ctrl 追加范围"},
+        {L"Ctrl + 单击",L"逐张增减，点已选照片切换主图"},
+        {L"Ctrl+A / Ctrl+D",L"全选可见照片 / 全不选"},
+        {L"Ctrl + Shift + D",L"只选主照片，按 / 移出主照片"},
+        {L"Ctrl + Shift + N",L"移动所选照片到新文件夹"},
+        {L"Ctrl + G",L"组合照片，按 Ctrl+Shift+G 解组"},
+        {L"Shift + 标记键",L"单张打标后前往下一张"},
         {L"Space",L"切换同拍 RAW / JPEG"},{L"D",L"机内预览 / RAW预览"},{L"Z   /   双击",L"适应窗口 / 100%"},
         {L"F   /   J",L"显示对焦框 / 跳转到焦点"},{L"R   /   Q",L"裁切 / 临时框选"},{L"H   /   中键拖动",L"浏览 / 临时平移"},
         {L"O   /   Shift + O",L"浏览时预览裁切 / 显隐裁切框"},{L"Shift+R / Shift+H",L"切换比例锁定 / 直方图范围"},
         {L"框内 / 边 / 角",L"移动 / 单轴 / 双轴缩放"},{L"Shift + 拖边角",L"以中心对称缩放"},
         {L"P   /   U   /   X",L"留用 / 无旗标 / 排除"},{L"0   –   5",L"清除星级 / 评星"},
-        {L"Shift + 0 – 5",L"清除颜色 / 标色"},{L"L",L"开关防误标"},
+        {L"6 – 9   /   V",L"红黄绿蓝 / 紫，再按一次清除"},{L"L",L"开关防误标"},
         {L"Ctrl + Z",L"后退一步"},{L"Ctrl + Shift + Z",L"前进一步，亦可 Ctrl + Y"},
         {L"Esc   /   右键",L"退出裁切 / 清除当前框"},{L"O   ·   裁切时",L"切换构图辅助线"},
         {L"Ctrl + L",L"加载三维 .cube LUT"},{L"按住    \\",L"对比原始预览"},
