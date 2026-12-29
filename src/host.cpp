@@ -371,7 +371,7 @@ LRESULT Native::message(UINT msg,WPARAM w,LPARAM l) {
     case WM_SETFOCUS:
         view.capsState(!options_.test&&(GetKeyState(VK_CAPITAL)&1)!=0);drawSoon();return 0;
     case WM_KILLFOCUS:
-        view.cancelDrag();view.dismissCropMenu();
+        view.cancelDrag();view.dismissCropMenu();view.dismissFolderMenu();
         if(model_->state.compare)view.action({Command::Compare});
         drawSoon();return 0;
     case WM_KEYDOWN:

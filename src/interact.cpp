@@ -56,7 +56,7 @@ void PhotoView::input(std::wstring_view input) {
 void PhotoView::resetPosition() {
     returnView_=Command::None;returnFixed_.reset();
     panel_={};
-    dismissCropMenu();
+    dismissCropMenu();dismissFolderMenu();
     scroll_=gridScroll_=0;stripStart_=0;lastIndex_=-1;previousCount_=0;
     searchInput_.clear();caret_=0;selectAll_=false;hoverReady_=false;tipTime_=never;
     cancelDrag();invalidateDevice();
@@ -92,6 +92,19 @@ void PhotoView::action(Action command) {
         ratioAction(command);return;
     default:dismissCropMenu();break;
     }
+    if(command.id==Command::FolderMenu){
+        if(folderPopup_)dismissFolderMenu();
+        else folderPopup_=FolderPopup{m.recentFolders()};
+        return;
+    }
+    if(command.id==Command::Recent){
+        const auto& folders=folderPopup_?folderPopup_->folders:m.recentFolders();
+        if(command.value>=0 && command.value<int(folders.size()) && m.openRecent(folders[command.value]))
+            resetPosition();
+        dismissFolderMenu();
+        return;
+    }
+    dismissFolderMenu();
     switch(command.id) {
     case Command::KeyLayout:
         if(s.immersive)screen(Command::ScreenNormal);
@@ -125,7 +138,7 @@ void PhotoView::action(Action command) {
     case Command::ClearSearch:
         searchInput_.clear();caret_=0;editQuery();return;
     case Command::ResetFilter:searchInput_.clear();caret_=0;selectAll_=false;break;
-    case Command::Recent:case Command::Library:resetPosition();break;
+    case Command::Library:resetPosition();break;
     case Command::GridLarger:case Command::GridSmaller:
         gridSize_=std::clamp(gridSize_+(command.id==Command::GridLarger?24.f:-24.f),114.f,372.f);
         lastIndex_=-1;return;
@@ -162,6 +175,7 @@ int PhotoView::timer() const {
     return ms;
 }
 bool PhotoView::handCursor(float x,float y) const {
+    if(folderPopup_ && !folderPopup_->bounds.contains(x,y) && y>=layout.titleH)return false;
     if(cropPopup_.open() && !cropPopup_.bounds.contains(x,y))return false;
     if(auto h=at(x,y);h&&h->enabled)return true;
     return (m.split() && layout.canvas.contains(x,y)) ||
@@ -205,6 +219,14 @@ bool PhotoView::pointer(float x,float y,bool left,bool shift) {
     }
     auto now=at(x,y);
     bool changed=bool(old)!=bool(now) || (old&&now&&(old->action!=now->action || old->box!=now->box));
+    if(folderPopup_){
+        if(changed){
+            folderPopup_->focus=-1;
+            if(now && now->action.id==Command::Recent && folderPopup_->bounds.contains(x,y))showHint();
+            else {hoverReady_=false;tipTime_=never;}
+        }
+        return changed;
+    }
     if(!changed && !left && now && (now->action.id==Command::Embedded || now->action.id==Command::Develop)){
         // These tips have fixed anchors. Motion inside the same button should not restart the delay.
         if(hoverReady_ || tipTime_!=never)return false;
@@ -232,6 +254,16 @@ void PhotoView::zoom(float sx,float sy,float z) {
 bool PhotoView::press(float x,float y,bool twice,bool middle,bool shift,bool ctrl) {
     if(drag_!=Drag::Idle)cancelDrag();
     px_=x;py_=y;down_={};hoverReady_=false;tipTime_=never;
+    if(folderPopup_){
+        auto h=at(x,y);
+        if(folderPopup_->bounds.contains(x,y)){
+            if(h && h->enabled && !middle)down_=h->action;
+            return true;
+        }
+        dismissFolderMenu();
+        // An outside click dismisses the list without selecting or marking a photo.
+        if(!h || y>=layout.titleH || h->action.id==Command::FolderMenu)return true;
+    }
     if(organizing()){
         auto h=at(x,y);
         if(!panel_.bounds.contains(x,y))panel_={};
@@ -358,6 +390,7 @@ void PhotoView::cancelDrag(){
     down_={};
 }
 void PhotoView::right(float x,float y){
+    if(folderPopup_){dismissFolderMenu();return;}
     if(organizing()){panel_={};return;}
     if(cropPopup_.open()){dismissCropMenu();return;}
     if(dragging()){cancelDrag();return;}
@@ -377,7 +410,7 @@ void PhotoView::right(float x,float y){
     else if(!m.state.searching)action({Command::Menu});
 }
 void PhotoView::wheel(float x,float y,float delta,bool ctrl,bool shift) {
-    if(organizing())return;
+    if(organizing()||folderPopup_)return;
     auto& l=layout;
     if(m.state.help || cropPopup_.open() || drag_!=Drag::Idle || delta==0)return;
     hoverReady_=false;tipTime_=never;
@@ -416,8 +449,32 @@ void PhotoView::wheel(float x,float y,float delta,bool ctrl,bool shift) {
     }
     zoom(x,y,current*std::pow(1.22f,delta));
 }
+void PhotoView::folderKey(unsigned key){
+    hoverReady_=false;tipTime_=never;
+    auto& popup=*folderPopup_;
+    int last=int(popup.folders.size()); // The final row opens the folder picker.
+    int& row=popup.focus;
+    switch(key){
+    case VK_ESCAPE:dismissFolderMenu();break;
+    case VK_HOME:row=0;break;
+    case VK_END:row=last;break;
+    case VK_DOWN:
+        if(row<0 && last>1 && samePath(m.currentFolder(),popup.folders.front().path))row=0;
+        row=(row+1)%(last+1);break;
+    case VK_UP:row=row<=0?last:row-1;break;
+    case VK_RETURN:case VK_SPACE:
+        if(row==last)action({Command::OpenFolder});
+        else if(row>=0)action({Command::Recent,row});
+        break;
+    }
+}
 bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt,bool caps) {
     capsState(caps);
+    if(folderPopup_){
+        if(ctrl&&k=='O'&&!repeat)action({shift?Command::OpenFile:Command::OpenFolder});
+        else folderKey(k);
+        return true;
+    }
     if(organizing())return panelKey(k,ctrl);
     auto& s=m.state;
     if(ratioOpen())return ratioKey(k,ctrl,shift);
@@ -707,6 +764,21 @@ void PhotoView::drawTip(){
         if(!h||h->tip.empty())return;
         if(h->action.id==Command::Embedded || h->action.id==Command::Develop){
             previewTip(*h);
+            return;
+        }
+        if(h->action.id==Command::FolderMenu || h->action.id==Command::Recent){
+            // Anchor the path outside the row, leaving the list and pointer unobstructed.
+            float width=24;
+            for(auto ch:h->tip)width+=ch>=0x2e80?12.f:7.5f;
+            auto r=h->box;
+            float x=folderPopup_?folderPopup_->bounds.x+folderPopup_->bounds.w+6:r.x;
+            float w=std::min({width,layout.all.w-x-8,720.f});
+            float lines=std::ceil((width-16)/std::max(1.f,w-16));
+            float height=std::min(layout.all.h-16,10+18*lines);
+            float y=folderPopup_?r.cy()-height/2:r.y+r.h+5;
+            Box b{x,std::clamp(y,8.f,layout.all.h-height-8),w,height};
+            g().fill(b,0x242c38,4);g().stroke(b,0x3b475c,1,4);
+            g().text(h->tip,inset(b,8,5),11.6f,high,Align::Left,false,1,lines>1,true);
             return;
         }
         float w=std::clamp(h->tip.size()*11.6f+22.f,66.f,layout.all.w-20);

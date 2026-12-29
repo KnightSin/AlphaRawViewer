@@ -26,7 +26,7 @@ inline Box intersection(Box a,Box b){
 }
 }
 enum class Icon {
-    None,Logo,Folder,Photo,Refresh,Grid,Single,Split,Survey,Info,Strip,Crop,CropFrame,Move,Focus,Lock,Unlock,Help,
+    None,Logo,Menu,Folder,OpenFolder,Photo,Refresh,Grid,Single,Split,Survey,Info,Strip,Crop,CropFrame,Move,Focus,Lock,Unlock,Help,
     Minimize,Maximize,Restore,Close,Down,Up,Left,Right,Check,Star,Search,Undo,Redo,Pin,Sort,Disk,Plus,Less,More,Flip
 };
 struct Hit {
@@ -75,6 +75,15 @@ class PhotoView {
         std::array<std::wstring,2> text;
         std::optional<Aspect> parsed() const {return parseRatio(text[0],text[1]);}
     } cropPopup_;
+    struct FolderPopup {
+        // Freeze the displayed order while a background scan finishes.
+        std::vector<RecentFolder> folders;
+        int focus=-1;
+        Box bounds{};
+    };
+    std::optional<FolderPopup> folderPopup_;
+    void drawFolderMenu();
+    void folderKey(unsigned key);
     struct OrganizePanel {
         Command mode=Command::None;
         int pos=-1,caret=0;
@@ -179,6 +188,7 @@ public:
     bool modifier(bool shift);
     bool ratioOpen() const {return cropPopup_.menu==Command::RatioMenu;}
     void dismissCropMenu() {cropPopup_.menu=Command::None;}
+    void dismissFolderMenu() {folderPopup_.reset();}
     LPCWSTR regionCursor(float x,float y) const;
     void cancelDrag();
     void right(float x,float y);

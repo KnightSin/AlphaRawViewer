@@ -1,10 +1,16 @@
 #include "workspace.hpp"
+#include <sstream>
 
 namespace c2 {
 namespace {
 using Time=Clock::time_point;
 bool same(const PhotoPtr& a,const PhotoPtr& b) {
     return (!a&&!b) || (a&&b && a->cache==b->cache);
+}
+constexpr size_t folderLimit=10;
+fs::path folderPath(fs::path path) {
+    if(path.has_relative_path() && !path.has_filename())path=path.parent_path();
+    return path;
 }
 }
 
@@ -21,7 +27,16 @@ Workspace::Workspace(const fs::path& db,std::function<void()> wake,size_t limit)
     if(auto v=_wtoi(marks.setting("burst.ms").c_str());v>0)stacks.interval=std::clamp(v,1,60000);
     recoveryNotice_=moves.recover();
     if(!recoveryNotice_.empty())feedback(recoveryNotice_,12000);
-    recent=marks.setting("recent");
+    // The old preference contained just one path. Never probe removable drives on startup.
+    auto savedFolders=marks.setting("recent.folders");
+    if(savedFolders.empty())savedFolders=marks.setting("recent");
+    std::wistringstream folders(savedFolders);
+    for(std::wstring row;recentFolders_.size()<folderLimit && std::getline(folders,row);) {
+        bool jpeg=row.starts_with(L"J|");
+        auto path=folderPath(fs::path(jpeg?row.substr(2):row).lexically_normal());
+        if(path.is_absolute() && !std::ranges::any_of(recentFolders_,[&](const auto& f){return samePath(f.path,path);}))
+            recentFolders_.push_back({path,jpeg?Source::Jpeg:Source::Folder});
+    }
     state.locked=marks.setting("lock")==L"1";
     state.classic=marks.setting("keyboard.layout")!=L"2.1";
     state.cropPreview=marks.setting("view.cropPreview")!=L"0";
@@ -60,6 +75,41 @@ float Workspace::toastOpacity() const {
     if(!historyNotice)return 1.f;
     float ms=std::chrono::duration<float,std::milli>(toastEnd_-Clock::now()).count();
     return std::clamp(std::min(ms/250.f,(1570.f-ms)/120.f),0.f,1.f);
+}
+fs::path Workspace::currentFolder() const {
+    if(source==Source::Library)return {};
+    const auto& path=browse.location;
+    // A file request becomes its parent directory when the scanner completes.
+    if(direct_ || (scanning && !refreshing_ && (isRaw(path)||isJpeg(path))))return path.parent_path();
+    return folderPath(path);
+}
+void Workspace::rememberFolder() {
+    auto path=currentFolder();
+    if(path.empty() || !total())return;
+    if(!recentFolders_.empty() && samePath(recentFolders_.front().path,path) &&
+        recentFolders_.front().source==browse.source)return;
+    std::erase_if(recentFolders_,[&](const auto& f){return samePath(f.path,path);});
+    recentFolders_.insert(recentFolders_.begin(),{path,browse.source});
+    if(recentFolders_.size()>folderLimit)recentFolders_.pop_back();
+    // Windows paths cannot contain a newline or '|'. Preserve explicit JPEG browsing in mixed folders.
+    std::wstring rows;
+    for(const auto& f:recentFolders_){
+        if(f.source==Source::Jpeg)rows+=L"J|";
+        rows+=f.path.native()+L'\n';
+    }
+    try{marks.setting("recent.folders",rows);}catch(const std::exception& e){feedback(wide(e.what()));}
+}
+bool Workspace::openRecent(const RecentFolder& folder) {
+    if(total() && samePath(currentFolder(),folder.path))return false;
+    auto attrs=GetFileAttributesW(extendedPath(folder.path).c_str());
+    if(attrs==INVALID_FILE_ATTRIBUTES || !(attrs&FILE_ATTRIBUTE_DIRECTORY)){
+        feedback(L"文件夹不可用，请检查路径或磁盘连接",4000);
+        return false;
+    }
+    bool grid=state.grid;
+    open({folder.path,folder.source});
+    state.grid=grid;
+    return true;
 }
 void Workspace::open(Browse request) {
     if(request.source!=Source::Library) {
@@ -171,10 +221,7 @@ void Workspace::handle(Message&& m) {
         }
         direct_=refreshing_=false;
         warning=info.warning;
-        if(source!=Source::Library && !browse.location.empty() && total()>0 && recent!=browse.location.native()) {
-            recent=browse.location.native();
-            try{marks.setting("recent",recent);}catch(const std::exception& e){feedback(wide(e.what()));}
-        }
+        rememberFolder();
         break;
     }
     default:break;
@@ -735,7 +782,6 @@ void Workspace::run(Action a) {
         oldPreview=previewState();
     switch(a.id) {
     case Command::Library:open({{},Source::Library});return;
-    case Command::Recent:if(!recent.empty())open({recent});return;
     case Command::Refresh:reload(true);return;
     case Command::Stop:
         if(scanning) {browser.cancel();++sequence_;scanning=false;interrupted=true;feedback(L"已停止扫描");}

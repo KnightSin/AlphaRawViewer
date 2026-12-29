@@ -57,7 +57,9 @@ void Native::choose(Command kind) {
             dialog->SetFileTypes(3,types);dialog->SetTitle(L"打开照片");
         }
     }
-    fs::path location=kind==Command::Restore?model_->data/L"backups":fs::path(model_->recent);
+    fs::path location;
+    if(kind==Command::Restore)location=model_->data/L"backups";
+    else if(!model_->recentFolders().empty())location=model_->recentFolders().front().path;
     if(!location.empty()) {
         ComPtr<IShellItem> item;
         if(SUCCEEDED(SHCreateItemFromParsingName(location.c_str(),nullptr,IID_PPV_ARGS(&item))))
@@ -115,7 +117,6 @@ void Native::menu(){
     add(Command::OpenFile,L"打开照片\tCtrl+Shift+O");
     bool classic=m.state.classic;
     add(Command::Library,classic?L"搜索所有本地磁盘的 RAW\tCtrl+Alt+Shift+F":L"搜索所有本地磁盘的 RAW\tCtrl+Shift+F");
-    if(!m.recent.empty())add(Command::Recent,L"打开最近的文件夹");
     add(m.scanning?Command::Stop:Command::Refresh,m.scanning?L"停止扫描":L"重新扫描\tF5",m.source==Source::Library||!m.browse.location.empty());
     divider();
     add(Command::Reveal,classic?L"在资源管理器中定位\tCtrl+R":L"在资源管理器中定位\tCtrl+E",m.selected()!=nullptr);
@@ -143,6 +144,14 @@ void Native::menu(){
     add(Command::Help,L"快捷键与操作\tF1");
     add(Command::Close,L"退出\tAlt+F4");
     POINT p{};GetCursorPos(&p);
+    if(auto menu=ui_->find({Command::Menu})){
+        POINT client=p;ScreenToClient(window_,&client);
+        auto b=menu->box;
+        if(b.contains(client.x*96.f/dpi_,client.y*96.f/dpi_)){
+            p={LONG(std::round(b.x*dpi_/96)),LONG(std::round((b.y+b.h+5)*dpi_/96))};
+            ClientToScreen(window_,&p);
+        }
+    }
     int id=TrackPopupMenuEx(popup,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,p.x,p.y,window_,nullptr);
     DestroyMenu(popup);
     if(id>0&&id<=int(actions.size()))ui_->action(actions[id-1]);

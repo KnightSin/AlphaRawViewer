@@ -2,6 +2,14 @@
 #include "capture.hpp"
 
 using namespace test;
+namespace c2 {
+struct WorkspaceFixture {
+    static void welcomeFolder(Workspace& m,const fs::path& path) {
+        m.recentFolders_.clear();
+        if(!path.empty())m.recentFolders_.push_back({path});
+    }
+};
+}
 namespace {
 void exercise(const fs::path& src,const fs::path& out,bool warp){
     Temp temp;
@@ -37,7 +45,7 @@ void exercise(const fs::path& src,const fs::path& out,bool warp){
         };
         for(auto size:{std::array{800,600,96},std::array{1920,1080,144},std::array{1366,768,96}}){
             gpu.resize(size[0],size[1],float(size[2]));
-            m.recent=size[0]==800?L"":L"示例照片";
+            WorkspaceFixture::welcomeFolder(m,size[0]==800?fs::path{}:temp.path/L"示例照片");
             draw(L"welcome-"+std::to_wstring(size[0]));
             auto scan=ui.find({Command::Library});CHECK(scan);
             auto row=scan->box;

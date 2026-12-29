@@ -41,6 +41,9 @@ static void exercise(const fs::path& src,const fs::path& output) {
         ui.press(x,y,dbl);ui.release(x,y);model.tick();
     };
     auto toolbar=[&](){
+        auto main=ui.find({Command::Menu}),folders=ui.find({Command::FolderMenu});
+        CHECK(main && main->tip==L"主菜单" && folders && folders->box.w>=82);
+        CHECK(main->box.x+main->box.w<folders->box.x);
         auto camera=ui.find({Command::Embedded}),raw=ui.find({Command::Develop});
         CHECK(camera && raw && camera->enabled==raw->enabled);
         CHECK(camera->enabled==(model.raw()&&!model.pairedView()));
@@ -81,10 +84,19 @@ static void exercise(const fs::path& src,const fs::path& output) {
     };
     draw(L"native-empty-1366");
     hover(Command::Help,L"F1   ·   v",L"version-tip");
+    Action external;
+    ui.external=[&](Action a){external=a;};
+    click(Command::Menu);CHECK(external.id==Command::Menu);
+    external={};click(Command::FolderMenu);draw(L"folders-empty");
+    CHECK(!ui.find({Command::Recent}) && external.id==Command::None);
+    press(VK_DOWN);press(VK_RETURN);CHECK(external.id==Command::OpenFolder);
+    ui.external={};draw();
     hover(Command::Embedded,L"打开 RAW",L"preview-empty");
     CHECK(ui.find({Command::OpenFolder}));CHECK(ui.find({Command::Library}));
     model.open({gallery/L"DSC02418.ARW"});
+    CHECK(model.currentFolder()==gallery);
     wait([&]{return !model.scanning && model.frame;});
+    CHECK(model.recentFolders().size()==1 && model.recentFolders()[0].path==gallery);
     CHECK(model.count()==5 && model.index()==3 && model.hasPair());
     CHECK(!model.markable());
     press('5');CHECK(model.mark()==Mark{});
@@ -254,12 +266,70 @@ static void exercise(const fs::path& src,const fs::path& output) {
     model.open({gallery/L"旁观.jpeg"});
     wait([&]{return !model.scanning && model.frame;});
     draw();CHECK(!model.raw()&&!model.markable()&&model.count()==2);
+    CHECK(ui.find({Command::FolderMenu})->tip==gallery.native());
+    CHECK(model.recentFolders().size()==1 && model.recentFolders()[0].source==Source::Jpeg);
     hover(Command::Embedded,L"独立 JPEG",L"preview-jpeg");
     model.open({{},Source::Library,{gallery},false,false});
     wait([&]{return !model.scanning && model.frame;});draw();
     CHECK(model.source==Source::Library && model.count()==5 && model.raw());
+    CHECK(model.currentFolder().empty() && model.recentFolders().size()==1);
+    s.classic=true;
+    for(int w:{640,999,1000,1024,1059,1060,1209,1210,1339,1340,1449,1450,1520}){
+        gpu.resize(w,768,96);draw();toolbar();
+    }
+    auto other=temp.path/L"第二天"/L"影集",longName=temp.path/L"春季花展 · 仙人掌温室与多肉植物微距摄影";
+    auto openFolder=[&](const fs::path& dir){
+        fs::create_directories(dir);
+        fs::copy_file(gallery/L"旁观.jpeg",dir/L"test.jpg");
+        model.open({dir,Source::Folder,{},false,false});
+        wait([&]{return !model.scanning && model.frame;});
+    };
+    openFolder(longName);draw(L"folders-long");
+    CHECK(ui.find({Command::FolderMenu})->tip==longName.native());
+    openFolder(other);settle();
+    click(Command::FolderMenu);draw(L"folders-recent");
+    CHECK(ui.find({Command::Recent,0})->tip==other.native());
+    CHECK(ui.find({Command::Recent,2})->tip==gallery.native());
+    CHECK(!ui.find({Command::Recent,3}));
+    click(Command::Recent,2);
+    wait([&]{return !model.scanning && model.frame;});draw();
+    CHECK(model.currentFolder()==gallery && model.source==Source::Jpeg && model.count()==2);
+    CHECK(model.recentFolders().size()==3 && model.recentFolders().front().path==gallery);
+    press('G');press('A',true);draw();
+    auto active=model.primary();CHECK(model.pickedCount()==2);
+    click(Command::FolderMenu);draw();click(Command::Recent,0);draw();
+    CHECK(!model.scanning && model.pickedCount()==2 && model.primary()==active);
+    click(Command::FolderMenu);draw();press(VK_ESCAPE);draw();
+    CHECK(!ui.find({Command::Recent}) && model.pickedCount()==2);
+    click(Command::FolderMenu);draw();
+    ui.press(680,240);ui.release(680,240);draw();
+    CHECK(!ui.find({Command::Recent}) && model.pickedCount()==2);
+    fs::rename(longName,temp.path/L"已改名");
+    click(Command::FolderMenu);draw();click(Command::Recent,2);draw();
+    CHECK(!model.scanning && model.pickedCount()==2 && model.primary()==active && !model.toast.empty());
+    click(Command::FolderMenu);draw();press(VK_DOWN);press(VK_RETURN);
+    wait([&]{return !model.scanning && model.frame;});
+    CHECK(s.grid && model.currentFolder()==other && model.recentFolders().front().path==other);
+    for(int i=0;i<8;++i)openFolder(temp.path/std::format(L"照片 {:02}",i));
+    CHECK(model.recentFolders().size()==10 && model.recentFolders().back().path==gallery);
+    gpu.resize(1600,1160,192);draw();click(Command::FolderMenu);draw(L"folders-200");
+    CHECK(ui.find({Command::Recent,9})->box.cy()<ui.layout.all.h);
+    if(!output.empty()){
+        auto b=ui.find({Command::Recent,8})->box;
+        ui.pointer(b.cx(),b.cy(),false);
+        std::this_thread::sleep_for(570ms);
+        ui.tick();draw(L"folders-path");
+    }
+    press(VK_ESCAPE);
     CHECK(model.marks.flush());
     model.shutdown();
+    Workspace reopened(data);
+    CHECK(reopened.recentFolders().size()==10 && reopened.recentFolders().front().path==temp.path/L"照片 07");
+    CHECK(reopened.recentFolders().back().path==gallery && reopened.recentFolders().back().source==Source::Jpeg);
+    auto oldData=temp.path/L"previous";
+    {MarkStore store(oldData);store.setting("recent",gallery.native());}
+    Workspace migrated(oldData);
+    CHECK(migrated.recentFolders().size()==1 && migrated.recentFolders()[0].path==gallery);
 }
 int wmain(int argc,wchar_t**argv)try {
     if(argc<2)throw Problem("Usage: c2_ui_tests SAMPLES [CAPTURES]");

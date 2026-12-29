@@ -201,6 +201,10 @@ void PhotoView::render(Graphics& graphics,bool sync) {
     else if(cropPopup_.menu==Command::GuideMenu)drawGuideMenu();
     if(m.state.help)drawHelp();
     if(organizing())drawOrganize();
+    else if(folderPopup_){
+        drawFolderMenu();
+        if(hoverReady_ && m.toast.empty())drawTip();
+    }
     else drawTip();
     g().end();
     g().present();
@@ -211,6 +215,11 @@ void PhotoView::render(Graphics& graphics,bool sync) {
     }
 }
 
+namespace {
+std::wstring folderName(const fs::path& path) {
+    return path.has_filename()?path.filename().native():path.root_path().native();
+}
+}
 void PhotoView::header() {
     auto r=layout.bar;
     r.h=layout.titleH;
@@ -219,34 +228,20 @@ void PhotoView::header() {
     bool compact=r.w<1340, narrow=r.w<1210;
     g().fill(layout.bar,top);g().line(0,layout.bar.h-.5f,r.w,layout.bar.h-.5f,border);
     float y=(r.h-26)/2;
-    float x=12;
-    icon(Icon::Logo,x+9,r.cy(),19,accent);
-    if(!narrow){
-        g().text(L"Alpha RAW Viewer",{x+25,0,135,r.h},14,high,Align::Left,true);
-        x+=166;
-    }else x+=26;
+    bool stacked=layout.bar.h>r.h;
+    float x=8;
+    if(stacked || r.w>=1060){
+        icon(Icon::Logo,x+9,r.cy(),19,accent);
+        if(!narrow)g().text(L"Alpha RAW Viewer",{x+25,0,138,r.h},14,high,Align::Left,true);
+        x+=narrow?26.f:166.f;
+    }
+    button({x,y,29,26},{Command::Menu},L"",Icon::Menu,false,true,L"主菜单");x+=34;
     if(r.w>=1450) {
         auto current=m.primary();
         auto camera=current?current->meta.cameraName():L"Sony RAW";
-        g().fill({x,r.cy()-9,92,18},0x191f27,4);
-        g().text(camera.empty()?L"JPEG":camera,{x,0,92,r.h},10,mid,Align::Middle,true);x+=102;
+        g().fill({x,r.cy()-9,78,18},0x191f27,4);
+        g().text(camera.empty()?L"JPEG":camera,{x,0,78,r.h},10,mid,Align::Middle,true);x+=86;
     }
-    g().line(x,10,x,r.h-10,border);x+=10;
-    auto source=m.source==Source::Library?L"全盘 RAW":m.source==Source::Jpeg?L"JPEG":L"文件夹";
-    std::wstring caption=m.browse.location.empty()&&m.source!=Source::Library?L"打开":source;
-    float menuW=narrow?73.f:98.f;
-    Box menu{x,y,menuW,26};
-    hit(menu,{Command::Menu},L"来源、标记备份与选项");
-    g().fill(menu,hot({Command::Menu})?hover:control,4);
-    g().text(caption,{x+8,y,menuW-26,26},12,high,Align::Left,true);
-    icon(Icon::Down,x+menuW-12,r.cy(),14,mid);
-    x+=menuW+5;
-    button({x,y,29,26},{Command::OpenFolder},L"",Icon::Folder,false,true,L"打开文件夹   Ctrl+O");x+=32;
-    if(!narrow) {button({x,y,29,26},{Command::OpenFile},L"",Icon::Photo,false,true,L"打开文件   Ctrl+Shift+O");x+=32;}
-    auto cmd=m.scanning?Command::Stop:Command::Refresh;
-    button({x,y,29,26},{cmd},L"",m.scanning?Icon::Close:Icon::Refresh,false,
-        m.scanning||!m.browse.location.empty()||m.source==Source::Library,m.scanning?L"停止扫描":L"重新扫描   F5");
-    x+=39;
     float end=r.w;
     if(!fullscreen) {
         for(int i=0;i<3;i++){
@@ -265,22 +260,44 @@ void PhotoView::header() {
     end-=lockWidth+4;button({end,y,lockWidth,26},{Command::Lock},compact?L"":s.locked?L"已锁定":L"防误标",
         s.locked?Icon::Lock:Icon::Unlock,s.locked,true,s.classic?L"防误标   Ctrl+Alt+L":L"防误标   L",amber);
     end-=10;
-    bool toolIcons=!compact||layout.bar.h>r.h;
+    bool toolIcons=!compact||stacked;
     float toolsW=toolIcons?119.f:66.f;
     float focusW=compact?31.f:62.f;
-    if(layout.bar.h>r.h){
-        x=layout.pad;end=r.w-layout.pad;y=r.h+1;
-    }
-    // Budget the actual space left by the title, file actions and window controls.
-    // Keep the preview names in full, with equal halves and the same font as their neighbours.
+    // Reserve room for the view controls before sizing the folder selector.
+    // Its width never changes with the name or the number of recent folders.
+    float room=end-x-5-32-(narrow?0:32)-39;
     float fileW=85,previewW=145,zoomW=91,gap=8;
     constexpr float sourceGap=6,zoomGap=10;
     float viewsW=99;
     auto width=[&](){return viewsW+fileW+previewW+zoomW+toolsW+focusW+3*gap+sourceGap+zoomGap;};
-    if(width()>end-x){
+    float available=stacked?r.w-layout.pad*2:room;
+    if(available-width()-(s.classic?32:0)<(stacked?0:104)){
         fileW=75;previewW=129;zoomW=81;gap=6;
     }
-    if(s.classic&&width()+32<=end-x)viewsW+=32;
+    if(s.classic && available-width()-32>=(stacked?0:82))viewsW+=32;
+    float folderW=std::min(200.f,std::floor(room-(stacked?0:width())));
+    auto folder=m.currentFolder();
+    bool library=m.source==Source::Library;
+    auto label=library?L"全盘 RAW":folder.empty()?L"最近打开":folderName(folder);
+    Box field{x,y,folderW,26};
+    hit(field,{Command::FolderMenu},folder.empty()?L"切换最近打开的文件夹":folder.native());
+    bool expanded=folderPopup_.has_value();
+    g().fill(field,expanded?active:hot({Command::FolderMenu})?hover:control,4);
+    if(expanded)g().stroke(inset(field,.5f),accent,1,4,.55f);
+    float textX=folderW>=102?26.f:8.f;
+    if(folderW>=102)icon(library?Icon::Disk:Icon::Folder,x+13,r.cy(),15,accent);
+    g().text(label,{x+textX,y,folderW-textX-21,26},12,high,Align::Left,true);
+    icon(expanded?Icon::Up:Icon::Down,x+folderW-11,r.cy(),14,expanded?accent:mid);
+    x+=folderW+5;
+    button({x,y,29,26},{Command::OpenFolder},L"",Icon::OpenFolder,false,true,L"打开文件夹   Ctrl+O");x+=32;
+    if(!narrow) {button({x,y,29,26},{Command::OpenFile},L"",Icon::Photo,false,true,L"打开照片   Ctrl+Shift+O");x+=32;}
+    auto cmd=m.scanning?Command::Stop:Command::Refresh;
+    button({x,y,29,26},{cmd},L"",m.scanning?Icon::Close:Icon::Refresh,false,
+        m.scanning||!m.browse.location.empty()||library,m.scanning?L"停止扫描":L"重新扫描   F5");
+    x+=39;
+    if(stacked){
+        x=layout.pad;end=r.w-layout.pad;y=r.h+1;
+    }
     float groupW=width();
     x=std::clamp(std::round((r.w-groupW)/2),x,std::max(x,end-groupW));
     g().fill({x,y,viewsW,26},black,5);
@@ -321,11 +338,61 @@ void PhotoView::header() {
     button({x,y,focusW,26},{Command::Focus},compact?L"":L"AF",Icon::Focus,s.focus&&m.focus().has_value(),
         m.raw()&&single&&m.focus().has_value(),m.focus()?(s.classic?L"相机记录的对焦位置   Shift+J   ·   J 放大":L"相机记录的对焦位置   F   ·   J 放大"):L"照片没有可验证的对焦位置",green);
 }
+void PhotoView::drawFolderMenu() {
+    auto anchor=find({Command::FolderMenu});
+    if(!anchor){dismissFolderMenu();return;}
+    auto& popup=*folderPopup_;
+    int count=int(popup.folders.size());
+    float w=std::min(366.f,layout.all.w-16);
+    float x=std::min(anchor->box.x,layout.all.w-w-8),y=anchor->box.y+anchor->box.h+5;
+    float rowH=std::min(44.f,std::floor((layout.all.h-y-84)/std::max(1,count)));
+    float listH=count?count*rowH:42;
+    Box b{x,y,w,76+listH};
+    popup.bounds=b;
+    hit(b,{},L"",false);
+    for(int i=6;i>0;--i)g().fill(inset(b,-float(i)),black,8,.08f);
+    g().fill(b,panel,7);g().stroke(inset(b,.5f),0x3c4655,1,7);
+    g().text(L"最近打开的文件夹",{x+15,y+2,w-30,30},12,mid,Align::Left,true);
+    auto current=m.currentFolder();
+    auto row=[&](Box r,int i,Action a,bool selected,std::wstring_view tip){
+        hit(r,a,tip);
+        bool over=popup.focus<0 && hot(a);
+        if(selected||over)g().fill(r,selected?active:hover,4);
+        if(popup.focus==i)g().stroke(inset(r,.5f),blue,1,4);
+        return selected?accent:over||popup.focus==i?high:mid;
+    };
+    if(!count)g().text(L"还没有打开过照片文件夹",{x+15,y+32,w-30,listH},12,mid);
+    for(int i=0;i<count;++i){
+        const auto& entry=popup.folders[i];
+        bool selected=samePath(current,entry.path);
+        Box r{x+6,y+32+i*rowH,w-12,rowH-2};
+        Ink tint=row(r,i,{Command::Recent,i},selected,entry.path.native());
+        icon(Icon::Folder,r.x+16,r.cy(),15,tint);
+        if(selected)icon(Icon::Check,r.x+r.w-16,r.cy(),15,accent);
+        auto parent=entry.path.parent_path();
+        bool twoLines=r.h>=36 && parent!=entry.path;
+        float nameW=twoLines||parent==entry.path?r.w-62:std::floor(r.w*.44f);
+        g().text(folderName(entry.path),{r.x+32,r.y+(twoLines?2:0),nameW,twoLines?20.f:r.h},
+            12.5f,selected?accent:high,Align::Left,true);
+        if(parent!=entry.path){
+            Box pathBox=twoLines?Box{r.x+32,r.y+20,r.w-62,r.h-21}:
+                Box{r.x+40+nameW,r.y,r.w-70-nameW,r.h};
+            g().text(parent.native(),pathBox,11.5f,mid,Align::Left,false,1,false,true);
+        }
+    }
+    float foot=y+listH+35;
+    g().line(x+12,foot,x+w-12,foot,border);
+    Box other{x+6,foot+5,w-12,30};
+    auto tint=row(other,count,{Command::OpenFolder},false,L"打开文件夹   Ctrl+O");
+    icon(Icon::OpenFolder,other.x+16,other.cy(),15,tint);
+    g().text(count?L"打开其他文件夹…":L"打开文件夹…",{other.x+32,other.y,w-122,other.h},12,high);
+    g().text(L"Ctrl+O",{other.x+other.w-78,other.y,66,other.h},11.5f,mid,Align::Right);
+}
 void PhotoView::empty() {
     auto r=layout.canvas;
     bool filtered=m.filter.active()&&m.count()==0;
     float width=std::min(466.f,r.w-48);
-    bool recent=!m.recent.empty()&&r.h>385;
+    bool recent=!m.recentFolders().empty()&&r.h>385;
     float height=std::min(r.h-28,filtered?173.f:recent?348.f:298.f);
     Box card{std::round(r.cx()-width/2),std::round(r.cy()-height/2),width,height};
     g().fill(card,0x101318,10);
@@ -365,10 +432,8 @@ void PhotoView::empty() {
         m.scanning?L"停止扫描":L"搜索所有本地磁盘的 Sony RAW",m.scanning?Icon::Close:Icon::Disk,false,true,L"查找 ARW、SR2、SRF，跳过独立 JPEG");
     y+=47;
     if(recent) {
-        auto path=fs::path(m.recent);
-        auto folder=path.filename().native();
-        if(folder.empty())folder=path.root_path().native();
-        button({x,y,w,33},{Command::Recent},L"最近打开     "+folder,Icon::Folder,false,true,m.recent,accent,12,true);
+        const auto& path=m.recentFolders().front().path;
+        button({x,y,w,33},{Command::Recent},L"最近打开     "+folderName(path),Icon::Folder,false,true,path.native(),accent,12,true);
         y+=43;
     }
     if(y+66<card.y+card.h){

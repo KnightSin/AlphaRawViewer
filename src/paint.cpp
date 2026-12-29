@@ -71,9 +71,9 @@ void Graphics::path(std::span<const Vec> pts,Ink c,float width,float alpha,bool 
     if(width>0) paint_->DrawGeometry(shape.Get(),ink(c,alpha),width);
     else paint_->FillGeometry(shape.Get(),ink(c,alpha));
 }
-void Graphics::text(std::wstring_view label,Box r,float size,Ink c,Align align,bool bold,float alpha,bool wrap) {
+void Graphics::text(std::wstring_view label,Box r,float size,Ink c,Align align,bool bold,float alpha,bool wrap,bool pathEllipsis) {
     if(label.empty()||!r.valid()) return;
-    int key=int(std::round(size*4.f))*16+int(align)*2+bold+(wrap?8:0);
+    int key=int(std::round(size*4.f))*32+int(align)*2+bold+(wrap?8:0)+(pathEllipsis?16:0);
     auto& format=formats_[key];
     if(!format) {
         verify(write_->CreateTextFormat(L"Microsoft YaHei UI",nullptr,
@@ -85,7 +85,8 @@ void Graphics::text(std::wstring_view label,Box r,float size,Ink c,Align align,b
         format->SetParagraphAlignment(wrap?DWRITE_PARAGRAPH_ALIGNMENT_NEAR:DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         ComPtr<IDWriteInlineObject> dots;
         if(SUCCEEDED(write_->CreateEllipsisTrimmingSign(format.Get(),&dots))) {
-            DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
+            // Keep the last directory visible even when several paths share a long prefix.
+            DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,pathEllipsis?L'\\':0u,pathEllipsis?1u:0u};
             format->SetTrimming(&trim,dots.Get());
         }
     }

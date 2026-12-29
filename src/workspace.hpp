@@ -8,7 +8,7 @@
 
 namespace c2 {
 enum class Command {
-    None,Menu,OpenFolder,OpenFile,Recent,Library,Refresh,Stop,Retry,Help,Minimize,Maximize,Close,Fullscreen,
+    None,Menu,FolderMenu,OpenFolder,OpenFile,Recent,Library,Refresh,Stop,Retry,Help,Minimize,Maximize,Close,Fullscreen,
     Grid,Single,SideBySide,PairWith,SwitchSide,SwapSides,Promote,GridLarger,GridSmaller,Sidebar,Strip,Raw,Jpeg,Embedded,Develop,Fit,Actual,PinZoom,Area,Hand,Focus,Jump,Lock,
     Prev,Next,First,Last,Select,Enter,ClearArea,Search,ClearSearch,ResetFilter,FlagFilter,StarsFilter,ColorFilter,PairFilter,
     Flag,Stars,Color,StepStars,StepFlag,Undo,Redo,Look,Preset,LoadCube,ClearCube,ResetGrade,Compare,Backup,Restore,DataFolder,Reveal,
@@ -69,6 +69,10 @@ struct ViewState {
 // The image on screen can be a fallback while the requested preview loads.
 const wchar_t* previewSource(const Frame& frame,bool raw);
 
+struct RecentFolder {
+    fs::path path;
+    Source source=Source::Folder;
+};
 class Workspace {
     friend struct WorkspaceFixture;
     enum class Change { Photo,Companion,Stars,Color,Flag,Create,Replace,Move,Resize,Rotate,Clear,Ratio,Preview,Files,Quick };
@@ -128,6 +132,8 @@ class Workspace {
     void acceptLut(LutJob&&);
     uint64_t sequence_=0;
     bool closing_=false,refreshing_=false,direct_=false;
+    std::vector<RecentFolder> recentFolders_;
+    void rememberFolder();
     bool dirty_=false;
     int direction_=1,firstThumb_=-1,lastThumb_=-1,thumbMargin_=3;
     int extraFirst_=-1,extraLast_=-1;
@@ -229,7 +235,9 @@ public:
     std::wstring toast,warning,issue;
     bool scanning=false,interrupted=false;
     int historyNotice=0; // -1 undo, +1 redo, 0 ordinary status
-    std::wstring recent;
+    fs::path currentFolder() const;
+    const auto& recentFolders() const {return recentFolders_;}
+    bool openRecent(const RecentFolder& folder);
     FramePtr frame,otherFrame;
     std::wstring otherIssue;
     // Destroy threads before the state and the incoming mailbox they use.

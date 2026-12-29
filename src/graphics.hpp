@@ -125,7 +125,8 @@ public:
     void dashedLine(Vec from,Vec to,Ink c,float width=1,float alpha=1);
     void circle(float x,float y,float radius,Ink c,float stroke=0,float alpha=1);
     void path(std::span<const Vec> pts,Ink c,float stroke=0,float alpha=1,bool closed=false);
-    void text(std::wstring_view label,Box r,float size,Ink color,Align align=Align::Left,bool bold=false,float alpha=1,bool wrap=false);
+    void text(std::wstring_view label,Box r,float size,Ink color,Align align=Align::Left,bool bold=false,
+        float alpha=1,bool wrap=false,bool pathEllipsis=false);
     void thumb(const Frame&,Box dest,float alpha=1,Projection map={});
 };
 } // namespace c2

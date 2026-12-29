@@ -23,6 +23,10 @@ void PhotoView::icon(Icon name,float x,float y,float size,Ink c,float a,bool fil
         if(name==Icon::Logo){ring(0,0,2.9f,1.5f);ring(0,0,.8f,0);}
         else {line(-2.5f,0,2.5f,0);line(0,-2.5f,0,2.5f);}
         break;
+    case Icon::Menu:for(float v:{-4.5f,0.f,4.5f})line(-6,v,6,v,1.55f);break;
+    case Icon::OpenFolder:
+        poly({{-6.5f,5},{-6.5f,-5},{-2,-5},{0,-3},{5,-3},{5,-1}});
+        poly({{-6.5f,5},{-4,-1},{7,-1},{4.5f,5}},true);break;
     case Icon::Folder:poly({{-6.5f,-5},{-1.5f,-5},{.5f,-3},{6.5f,-3},{6.5f,5},{-6.5f,5}},true);line(-6.5f,-1,6.5f,-1);break;
     case Icon::Photo:rect(-6,-5.5f,6,5.5f);ring(-2.3f,-2,1,0);poly({{-5.8f,4},{-2,.3f},{0,2},{3,-1.2f},{6,2}});break;
     case Icon::Grid:
