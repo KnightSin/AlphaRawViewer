@@ -1,0 +1,9 @@
+Hidden 1366 x 768 HWND, 36 unique file IDs, 1064042496 bytes in temporary copies of 6868 and 6869
+Single photo
+Adapter: hardware GPU (model omitted)
+Delivered 140 different adjacent selections over 2318.94 ms, image cache 504 MiB, GPU textures 486 MiB
+phase,n,p50_ms,p95_ms,p99_ms,max_ms,slower_than_16.667_ms
+initial_forward,35,2.320,6.330,6.605,6.605,0
+return_and_repeat,105,1.346,2.179,2.512,2.692,0
+post_key_to_submitted_view,140,1.484,3.022,6.330,6.605,0
+PASS 463 checks. No missing or out-of-order selected files.

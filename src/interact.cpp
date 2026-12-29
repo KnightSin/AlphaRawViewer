@@ -1,0 +1,612 @@
+#include "ui.hpp"
+#include <cwctype>
+
+namespace c2 {
+using namespace theme;
+namespace {
+constexpr auto never=Clock::time_point{};
+int previousChar(const std::wstring& s,int i) {
+    if(!i)return 0;
+    if(i>1 && IS_LOW_SURROGATE(s[i-1]) && IS_HIGH_SURROGATE(s[i-2]))return i-2;
+    return i-1;
+}
+int nextChar(const std::wstring& s,int i) {
+    if(i>=int(s.size()))return int(s.size());
+    if(i+1<int(s.size()) && IS_HIGH_SURROGATE(s[i]) && IS_LOW_SURROGATE(s[i+1]))return i+2;
+    return i+1;
+}
+}
+std::optional<Hit> PhotoView::at(float x,float y) const {
+    for(auto i=hits_.rbegin();i!=hits_.rend();++i)if(i->box.contains(x,y))return *i;
+    return {};
+}
+std::optional<Hit> PhotoView::find(Action command) const {
+    for(auto& h:hits_)if(h.action==command && h.box.valid()) return h;
+    return {};
+}
+void PhotoView::showHint() {
+    hoverReady_=false;tipTime_=never;
+    if(auto h=at(px_,py_);h&&!h->tip.empty() && drag_==Drag::Idle && !m.state.help)
+        tipTime_=Clock::now()+540ms;
+}
+void PhotoView::startSearch() {
+    if(!layout.filters.valid()) {m.feedback(L"请先打开照片或开始全盘搜索");return;}
+    if(lower(searchInput_)!=m.filter.query)searchInput_=m.filter.query;
+    m.state.searching=true;selectAll_=true;caret_=int(searchInput_.size());
+}
+void PhotoView::editQuery() {
+    selectAll_=false;m.filterText(searchInput_);
+    gridScroll_=0;stripStart_=0;
+}
+void PhotoView::input(std::wstring_view input) {
+    if(organizing()){panelInput(input);return;}
+    if(ratioOpen()){ratioInput(input);return;}
+    if(!m.state.searching || m.state.help)return;
+    bool changed=false;
+    for(auto c:input)if(c>=32&&c!=127) {
+        if(selectAll_) {caret_=0;searchInput_.clear();selectAll_=false;}
+        if(searchInput_.size()>=240)break;
+        searchInput_.insert(searchInput_.begin()+caret_++,c);changed=true;
+    }
+    if(changed)editQuery();
+}
+void PhotoView::resetPosition() {
+    panel_={};
+    dismissCropMenu();
+    scroll_=gridScroll_=0;stripStart_=0;lastIndex_=-1;previousCount_=0;
+    searchInput_.clear();caret_=0;selectAll_=false;hoverReady_=false;tipTime_=never;
+    cancelDrag();invalidateDevice();
+}
+void PhotoView::action(Action command) {
+    if(command.id>=Command::StackMenu){organizeAction(command);return;}
+    auto& s=m.state;
+    if(drag_==Drag::Roi&&command.id!=Command::CropGuide)cancelDrag();
+    hoverReady_=false;tipTime_=never;
+    if(command.id!=Command::Search && command.id!=Command::ClearSearch && command.id!=Command::Back)
+        s.searching=false;
+    switch(command.id){
+    case Command::GuideMenu:
+        if(cropPopup_.menu==Command::GuideMenu)dismissCropMenu();
+        else if(m.quickCrop()&&m.frame){
+            cropPopup_={};cropPopup_.menu=Command::GuideMenu;
+        }
+        return;
+    case Command::RatioLock:case Command::RatioMenu:case Command::RatioField:
+    case Command::RatioPreset:case Command::RatioFlip:case Command::RatioApply:
+        ratioAction(command);return;
+    default:dismissCropMenu();break;
+    }
+    switch(command.id) {
+    case Command::OpenFolder:case Command::OpenFile:case Command::LoadCube:case Command::Menu:
+    case Command::Minimize:case Command::Maximize:case Command::Close:case Command::Fullscreen:
+    case Command::Reveal:case Command::DataFolder:case Command::Restore:case Command::CopyName:
+        if(external) external(command);return;
+    case Command::Search:startSearch();return;
+    case Command::ClearSearch:
+        searchInput_.clear();caret_=0;editQuery();return;
+    case Command::ResetFilter:searchInput_.clear();caret_=0;selectAll_=false;break;
+    case Command::Recent:case Command::Library:resetPosition();break;
+    case Command::GridLarger:case Command::GridSmaller:
+        gridSize_=std::clamp(gridSize_+(command.id==Command::GridLarger?24.f:-24.f),114.f,372.f);
+        lastIndex_=-1;return;
+    case Command::HistChannel:histMode_=(histMode_+1)%5;return;
+    case Command::Back:
+        if(fullscreen && !s.help&&!s.searching&&!s.roi.valid()&&!s.grid&&!m.split()&&!s.compare&&!s.zoom) {
+            if(external)external({Command::Fullscreen});return;
+        }
+        break;
+    default:break;
+    }
+    m.run(command);
+    if(command.id==Command::Undo || command.id==Command::Redo){
+        if(m.filter.query!=lower(searchInput_))searchInput_=m.filter.query;
+        caret_=int(searchInput_.size());selectAll_=false;
+    }
+    if(m.filter.query.empty()&&!searchInput_.empty()) {searchInput_.clear();caret_=0;selectAll_=false;}
+}
+bool PhotoView::tick() {
+    bool changed=m.tick();
+    if(drag_==Drag::Roi && !sameRegionPhoto()){cancelDrag();changed=true;}
+    if(cropPopup_.open() && (!m.frame||m.state.grid||m.split()||
+            (ratioOpen()?!m.state.selection.locked:!m.quickCrop()))){
+        dismissCropMenu();changed=true;
+    }
+    if(tipTime_!=never && Clock::now()>=tipTime_) {hoverReady_=true;tipTime_=never;changed=true;}
+    return changed||histWaiting_;
+}
+int PhotoView::timer() const {
+    int ms=m.timer();
+    auto shortest=[&](int n){if(!ms||n<ms)ms=n;};
+    if(histWaiting_)shortest(10);
+    if(tipTime_!=never)shortest(std::max(1,int(std::chrono::duration_cast<std::chrono::milliseconds>(tipTime_-Clock::now()).count())));
+    return ms;
+}
+bool PhotoView::handCursor(float x,float y) const {
+    if(cropPopup_.open() && !cropPopup_.bounds.contains(x,y))return false;
+    if(auto h=at(x,y);h&&h->enabled)return true;
+    return (m.split() && layout.canvas.contains(x,y)) ||
+        (m.state.hand && layout.image.contains(x,y) && layout.canvas.contains(x,y));
+}
+bool PhotoView::pointer(float x,float y,bool left,bool shift) {
+    auto old=at(px_,py_);
+    auto before=gripAt(px_,py_);
+    auto& s=m.state;
+    px_=x;py_=y;
+    if(drag_!=Drag::Idle && left) {
+        if(drag_==Drag::Scroll) {
+            float h=layout.sidebar.h;
+            scroll_=std::clamp(startCY_+(y-startY_)*(h+scrollMax_)/std::max(1.f,h-16),0.f,scrollMax_);
+        }else if(drag_==Drag::GridScroll){
+            float travel=std::max(1.f,layout.canvas.h-layout.gridBar.h);
+            gridScroll_=std::clamp(startCY_+(y-startY_)*layout.gridMax/travel,0.f,layout.gridMax);
+        }else if(drag_==Drag::Roi){
+            if(!sameRegionPhoto()){cancelDrag();return true;}
+            symmetric_=shift;
+            if(regionDrag_.grip.turning()){
+                s.roiAngle=regionDrag_.angleAt(x,y,shift);
+                s.roi=s.roiAngle==regionDrag_.angle?regionDrag_.initial:
+                    fitRotation(regionDrag_.initial,regionDrag_.source,s.roiAngle);
+            }else{
+                s.roi=regionDrag_.update(x,y,shift);
+                s.roiAngle=regionDrag_.angle;
+            }
+        }else if(layout.image.valid()){
+            auto r=layout.image;
+            if(drag_==Drag::Pan) {
+                if(s.zoom>0) {
+                    auto& c=layout.viewport;
+                    float dx=std::min(.5f,c.w/r.w/2),dy=std::min(.5f,c.h/r.h/2);
+                    s.cx=std::clamp(startCX_-(x-startX_)/r.w,dx,1-dx);
+                    s.cy=std::clamp(startCY_-(y-startY_)/r.h,dy,1-dy);
+                }
+            }
+        }
+        return true;
+    }
+    auto now=at(x,y);
+    bool changed=bool(old)!=bool(now) || (old&&now&&(old->action!=now->action || old->box!=now->box));
+    if(!changed && !left && now && (now->action.id==Command::Embedded || now->action.id==Command::Develop)){
+        // These tips have fixed anchors. Motion inside the same button should not restart the delay.
+        if(hoverReady_ || tipTime_!=never)return false;
+        showHint();
+        return tipTime_!=never;
+    }
+    if(changed || hoverReady_ || before!=gripAt(x,y)) {showHint();return true;}
+    return false;
+}
+void PhotoView::zoom(float sx,float sy,float z) {
+    bool other=m.split() && layout.otherViewport.contains(sx,sy);
+    auto im=other?layout.otherImage:layout.image,r=other?layout.otherViewport:layout.viewport;
+    if(!im.valid())return;
+    if(z<0) {m.state.fit();return;}
+    auto source=m.canvasSize(other);
+    if(!source.valid())return;
+    float w=float(source.w),h=float(source.h);
+    float fit=std::min({(r.w-16)*scale_/w,(r.h-10)*scale_/h,1.f});
+    if(z<fit*.999f){m.state.fit();return;}
+    z=std::min(z,16.f);
+    float fx=(sx-im.x)/im.w,fy=(sy-im.y)/im.h;
+    float cx=fx-(sx-r.cx())*scale_/(w*z),cy=fy-(sy-r.cy())*scale_/(h*z);
+    m.zoomAt(z,cx,cy);
+}
+bool PhotoView::press(float x,float y,bool twice,bool middle,bool shift,bool ctrl) {
+    if(drag_!=Drag::Idle)cancelDrag();
+    px_=x;py_=y;down_={};hoverReady_=false;tipTime_=never;
+    if(organizing()){
+        auto h=at(x,y);
+        if(!panel_.bounds.contains(x,y))panel_={};
+        else if(h && h->enabled && !middle)down_=h->action;
+        return true;
+    }
+    auto& s=m.state;
+    if(s.help){action({Command::Help});return true;}
+    if(cropPopup_.open()) {
+        auto target=at(x,y);
+        auto id=target?target->action.id:Command::None;
+        if(!cropPopup_.bounds.contains(x,y) && id!=Command::GuideMenu && id!=Command::RatioMenu && id!=Command::RatioFlip && id!=Command::RatioLock){
+            dismissCropMenu();return true;
+        }
+        if(middle)return true;
+    }
+    if(layout.sidebar.valid() && x>=layout.sidebar.x+layout.sidebar.w-9 && layout.sidebar.contains(x,y) && scrollMax_>0) {
+        drag_=Drag::Scroll;startY_=y;startCY_=scroll_;return true;
+    }
+    if(s.grid && layout.gridBar.valid() && layout.canvas.contains(x,y) && x>=layout.gridBar.x){
+        auto b=layout.gridBar;
+        if(!b.contains(x,y)){
+            auto travel=std::max(1.f,layout.canvas.h-b.h);
+            gridScroll_=std::clamp((y-layout.canvas.y-b.h/2)*layout.gridMax/travel,0.f,layout.gridMax);
+        }
+        drag_=Drag::GridScroll;startY_=y;startCY_=gridScroll_;return true;
+    }
+    auto h=at(x,y);
+    if(!h||h->action.id!=Command::Search)s.searching=false;
+    if(h && !middle) {
+        if(!h->enabled) {
+            if(h->action.id==Command::Undo || h->action.id==Command::Redo){
+                action(h->action);return true;
+            }
+            if(s.locked && (h->action.id==Command::Lock||h->action.id==Command::Stars||
+                h->action.id==Command::Color||h->action.id==Command::Flag))m.feedback(L"防误标已开启  ·  L 解锁");
+            return true;
+        }
+        if(h->action.id==Command::Select) {
+            if(ctrl){
+                m.run({shift?Command::StackRange:Command::StackSelect,h->action.value});return true;
+            }
+            if(m.pickedCount())m.run({Command::StackClear});
+            if(shift && m.index()!=h->action.value && !m.split()){
+                action({Command::PairWith,h->action.value});return true;
+            }
+            action({twice?Command::Enter:Command::Select,h->action.value});return true;
+        }
+        if((h->action.id==Command::Grid && s.grid) || (h->action.id==Command::SideBySide && m.split()))return true;
+        down_=h->action;
+        if(down_.id==Command::Compare && !s.compare)action(down_);
+        return true;
+    }
+    if(m.split() && layout.otherViewport.contains(x,y)){
+        action({Command::SwitchSide});
+        std::swap(layout.viewport,layout.otherViewport);
+        std::swap(layout.image,layout.otherImage);
+    }
+    auto im=layout.image;
+    auto grip=gripAt(x,y);
+    if(!layout.viewport.contains(x,y) || !m.frame || !im.valid() || (!im.contains(x,y)&&!grip.editing()))return true;
+    if(twice) {
+        if(grip.turning()){action({Command::RotateCrop});return true;}
+        if(s.zoom==1)s.fit();
+        else m.zoomAt(1,(x-im.x)/im.w,(y-im.y)/im.h);
+        return true;
+    }
+    startX_=x;startY_=y;
+    if(middle||s.hand||m.split()){
+        drag_=Drag::Pan;startCX_=(layout.viewport.cx()-im.x)/im.w;startCY_=(layout.viewport.cy()-im.y)/im.h;
+    }else{
+        if(grip.kind==Grip::None)return true;
+        auto size=m.imageSize();
+        drag_=Drag::Roi;symmetric_=shift;
+        regionPhoto_=m.display()->cache;
+        regionGeometry_=s.geometryRevision;
+        auto plane=layout.photo.box;
+        if(s.roiAngle){
+            // Map the pointer-down reference to source coordinates. Subsequent
+            // deltas are along the horizontal and vertical axes of the crop.
+            if(grip.kind==Grip::Create){
+                auto p=layout.photo.local(x,y);
+                plane.x+=x-p.x;plane.y+=y-p.y;
+            }else{
+                auto b=layout.region(s.roi);
+                plane.x=b.cx()-s.roi.cx()*plane.w;plane.y=b.cy()-s.roi.cy()*plane.h;
+            }
+        }
+        regionDrag_={grip,s.roi,plane,size,s.selection.ratio(size),x,y,s.roiAngle};
+    }
+    return true;
+}
+bool PhotoView::release(float x,float y,bool shift) {
+    if(drag_!=Drag::Idle)pointer(x,y,true,shift);
+    if(drag_==Drag::Roi && sameRegionPhoto())m.finishRegion(regionDrag_);
+    drag_=Drag::Idle;regionPhoto_.clear();symmetric_=false;
+    auto command=std::exchange(down_,{});
+    if(command.id==Command::Compare) {
+        if(m.state.compare)action(command);
+        return true;
+    }
+    auto h=at(x,y);
+    if(h&&h->enabled&&command.id!=Command::None&&command==h->action)action(command);
+    return true;
+}
+void PhotoView::cancelDrag(){
+    if(drag_==Drag::Roi && sameRegionPhoto()){
+        m.state.roi=regionDrag_.initial;m.state.roiAngle=regionDrag_.angle;
+    }
+    drag_=Drag::Idle;regionPhoto_.clear();symmetric_=false;
+    if(down_.id==Command::Compare && m.state.compare)m.run(down_);
+    down_={};
+}
+void PhotoView::right(float x,float y){
+    if(organizing()){panel_={};return;}
+    if(cropPopup_.open()){dismissCropMenu();return;}
+    if(dragging()){cancelDrag();return;}
+    if(!m.state.help){
+        px_=x;py_=y;
+        if(auto h=at(x,y);h && (h->action.id==Command::Select||h->action.id==Command::StackToggle)
+            &&m.has(h->action.value)&&m.item(h->action.value)->photo->meta.raw){
+            action({Command::StackMenu,h->action.value});return;
+        }
+        if(!m.state.grid && !m.state.roi.valid() && layout.canvas.contains(x,y) && m.stack(m.index())){
+            action({Command::StackMenu,m.index()});return;
+        }
+    }
+    if(m.state.help)action({Command::Help});
+    else if(layout.canvas.contains(x,y)&&m.state.roi.valid())action({Command::ClearArea});
+    else if(!m.state.searching)action({Command::Menu});
+}
+void PhotoView::wheel(float x,float y,float delta,bool ctrl,bool shift) {
+    if(organizing())return;
+    auto& l=layout;
+    if(m.state.help || cropPopup_.open() || drag_!=Drag::Idle || delta==0)return;
+    hoverReady_=false;tipTime_=never;
+    if(l.sidebar.contains(x,y)) {scroll_=std::clamp(scroll_-delta*72,0.f,scrollMax_);return;}
+    if(l.film.contains(x,y)) {
+        stripStart_=std::max(0,stripStart_-int(std::copysign(std::ceil(std::abs(delta)*2),delta)));return;
+    }
+    if(m.state.grid) {
+        if(ctrl) {
+            // Keep the photo under the wheel on the same screen row instead
+            // of jumping back to the selection, which may be far offscreen.
+            auto anchor=at(x,y);
+            action({delta>0?Command::GridLarger:Command::GridSmaller});
+            if(anchor && anchor->action.id==Command::Select && m.has(anchor->action.value)){
+                auto next=l;next.arrange(l.all,m,gridSize_);
+                int index=anchor->action.value;
+                float offset=y-l.canvas.y-l.pad;
+                float fraction=(gridScroll_+offset)/l.rowH-float(index/l.columns);
+                gridScroll_=std::clamp((index/next.columns+fraction)*next.rowH-offset,0.f,next.gridMax);
+                lastIndex_=m.index();
+            }
+        }else gridScroll_=std::clamp(gridScroll_-delta*l.rowH*.72f,0.f,l.gridMax);
+        return;
+    }
+    if(gripAt(x,y).kind==Grip::Angle){
+        action({Command::RotateCrop,(delta>0?1:-1)*(shift?10:1)});return;
+    }
+    if(shift){action({delta>0?Command::Prev:Command::Next});return;}
+    bool other=m.split() && l.otherViewport.contains(x,y);
+    auto im=other?l.otherImage:l.image;
+    if(!l.canvas.contains(x,y)||!im.valid())return;
+    if(!im.contains(x,y)){x=(other?l.otherViewport:l.viewport).cx();y=(other?l.otherViewport:l.viewport).cy();}
+    float current=m.state.zoom;
+    if(current<=0){
+        current=im.w*scale_/std::max(1,m.canvasSize(other).w);
+    }
+    zoom(x,y,current*std::pow(1.22f,delta));
+}
+bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat) {
+    if(organizing())return panelKey(k,ctrl);
+    if(!m.state.searching && !m.state.help && !cropPopup_.open() && k==VK_ESCAPE && m.pickedCount()){
+        m.run({Command::StackClear});return true;
+    }
+    auto& s=m.state;
+    if(ratioOpen())return ratioKey(k,ctrl,shift);
+    if(cropPopup_.menu==Command::GuideMenu){
+        auto& row=cropPopup_.guideRow;
+        if(k==VK_ESCAPE)dismissCropMenu();
+        else if(k==VK_DOWN||k==VK_UP){
+            int current=row<0?int(s.guide):row;
+            row=(current+(k==VK_DOWN?1:-1)+int(Guide::Count))%int(Guide::Count);
+        }else if(k==VK_RETURN||k==VK_SPACE)action({Command::CropGuide,row<0?int(s.guide):row});
+        else if(k=='O'&&!ctrl&&!repeat)action({Command::CropGuide,-1});
+        return true;
+    }
+    if(k==VK_SHIFT || k==VK_LSHIFT || k==VK_RSHIFT)return modifier(true);
+    auto go=[&](Command command,int value=0){action({command,value,repeat});return true;};
+    if(k==VK_F1)return go(Command::Help);
+    if(s.help){if(k==VK_ESCAPE||k==VK_RETURN)go(Command::Help);return true;}
+    if(k==VK_ESCAPE&&dragging()){
+        bool region=drag_==Drag::Roi;
+        cancelDrag();
+        if(region && !s.roi.valid())go(Command::ExitArea);
+        return true;
+    }
+    if(dragging() && ctrl && (k=='Z' || k=='Y'))return true;
+    if(k==VK_ESCAPE&&!s.hand&&!s.searching&&!s.grid&&!m.split()&&!s.compare)return go(Command::ExitArea);
+    if(k==VK_ESCAPE)return go(Command::Back);
+    if(ctrl&&k=='F')return go(Command::Search);
+    if(s.searching) {
+        auto& text=searchInput_;
+        if(k==VK_RETURN || k==VK_TAB){s.searching=false;return true;}
+        if(ctrl&&k=='A'){selectAll_=true;return true;}
+        if(ctrl&&k=='V'){
+            if(OpenClipboard(nullptr)){
+                if(auto data=GetClipboardData(CF_UNICODETEXT)) {
+                    auto len=std::min<size_t>(GlobalSize(data)/sizeof(wchar_t),240);
+                    if(auto ptr=static_cast<const wchar_t*>(GlobalLock(data))) {
+                        input(std::wstring_view(ptr,wcsnlen(ptr,len)));
+                        GlobalUnlock(data);
+                    }
+                }
+                CloseClipboard();
+            }
+            return true;
+        }
+        if(k==VK_BACK||k==VK_DELETE) {
+            if(selectAll_||ctrl){text.clear();caret_=0;}
+            else if(k==VK_BACK&&caret_>0) {
+                int i=previousChar(text,caret_);text.erase(i,caret_-i);caret_=i;
+            }else if(k==VK_DELETE&&caret_<int(text.size()))text.erase(caret_,nextChar(text,caret_)-caret_);
+            editQuery();return true;
+        }
+        if(k==VK_HOME||k==VK_END||k==VK_LEFT||k==VK_RIGHT) {
+            if(k==VK_HOME||((ctrl||selectAll_)&&k==VK_LEFT))caret_=0;
+            else if(k==VK_END||((ctrl||selectAll_)&&k==VK_RIGHT))caret_=int(text.size());
+            else caret_=k==VK_LEFT?previousChar(text,caret_):nextChar(text,caret_);
+            selectAll_=false;
+        }
+        return true;
+    }
+    if(ctrl) {
+        switch(k) {
+        case 'O':return go(shift?Command::OpenFile:Command::OpenFolder);
+        case 'L':return go(Command::LoadCube);
+        case 'Z':return go(shift?Command::Redo:Command::Undo);
+        case 'Y':return go(Command::Redo);
+        case 'B':return go(Command::Backup);
+        case 'C':return go(Command::CopyName);
+        case 'R':return go(Command::Refresh);
+        case 'E':return go(Command::Reveal);
+        case 'G':return go(Command::Library);
+        case '0':return go(Command::Fit);
+        case '1':return go(Command::Actual);
+        case 'W':return go(Command::Close);
+        default:return false;
+        }
+    }
+    switch(k) {
+    case VK_OEM_4:case VK_OEM_6:
+        if(!m.quickCrop()||!s.roi.valid()||dragging())return false;
+        return go(Command::RotateCrop,(k==VK_OEM_6?1:-1)*(shift?10:1));
+    case VK_LEFT:return go(Command::Prev);
+    case VK_RIGHT:return go(Command::Next);
+    case VK_HOME:return go(Command::First);
+    case VK_END:return go(Command::Last);
+    case VK_UP:case VK_DOWN:case VK_PRIOR:case VK_NEXT:{
+        if(m.split() && k==VK_UP)return repeat?true:go(Command::Promote);
+        int dir=(k==VK_UP||k==VK_PRIOR)?-1:1;
+        int rows=k==VK_PRIOR||k==VK_NEXT?std::max(1,int(layout.canvas.h/layout.rowH)):1;
+        int step=s.grid?rows*layout.columns:(k==VK_PRIOR||k==VK_NEXT?10:1);
+        return go(Command::Select,m.stepTo(m.index()+dir*step,dir));
+    }
+    case VK_OEM_PLUS:case VK_ADD:case VK_OEM_MINUS:case VK_SUBTRACT:{
+        bool plus=k==VK_OEM_PLUS||k==VK_ADD;
+        if(s.grid)return go(plus?Command::GridLarger:Command::GridSmaller);
+        wheel(layout.viewport.cx(),layout.viewport.cy(),plus?1.f:-1.f,false);return true;
+    }
+    default:break;
+    }
+    if(repeat)return true;
+    if(k>=VK_NUMPAD0&&k<=VK_NUMPAD9)k='0'+k-VK_NUMPAD0;
+    if(k>='0'&&k<='5')return go(shift?Command::Color:Command::Stars,int(k-'0'));
+    if(k>='6'&&k<='9')return go(Command::Color,int(k-'5'));
+    switch(k){
+    case 'V':return go(Command::Color,5);
+    case 'P':return go(Command::Flag,1);
+    case 'U':return go(Command::Flag,0);
+    case 'X':return go(Command::Flag,-1);
+    case 'L':return go(Command::Lock);
+    case 'F':return go(Command::Focus);
+    case 'O':
+        if(m.quickCrop()&&!shift)return go(Command::CropGuide,-1);
+        if(!m.browsingRaw()||dragging())return false;
+        return go(shift?Command::CropFrame:Command::CropPreview);
+    case 'J':return go(Command::Jump);
+    case 'G':return go(Command::Grid);
+    case 'E':return go(Command::Single);
+    case 'C':return go(Command::SideBySide);
+    case 'S':if(m.split())return go(Command::SwapSides);return false;
+    case VK_RETURN:if(s.grid||m.split())return go(Command::Enter,m.index());return go(Command::Fullscreen);
+    case 'B':return go(Command::Strip);
+    case 'I':return go(Command::Sidebar);
+    case 'Z':return go(Command::Actual);
+    case 'K':return go(Command::PinZoom);
+    case 'D':return go(!s.grid&&m.developing()?Command::Embedded:Command::Develop);
+    case 'H':return shift?go(Command::HistScope,!s.selection.localHistogram):go(Command::Hand);
+    case 'R':return shift?go(Command::RatioLock):go(Command::Area);
+    case 'Q':return go(Command::Area,1);
+    case VK_SPACE:return go(m.pairedView()?Command::Raw:Command::Jpeg);
+    case VK_F5:return go(Command::Refresh);
+    case VK_F11:return go(Command::Fullscreen);
+    case VK_OEM_5:if(!s.compare)return go(Command::Compare);return true;
+    case VK_OEM_2:return go(Command::Help);
+    case VK_TAB:if(m.split())return go(Command::SwitchSide);
+        s.panel=!s.panel;s.strip=s.panel;return true;
+    default:return false;
+    }
+}
+
+void PhotoView::drawHelp(){
+    auto r=layout.all;
+    g().fill(r,0x030509,0,.74f);
+    float width=std::min(692.f,r.w-42),h=std::min(480.f,r.h-38);
+    Box card{r.cx()-width/2,r.cy()-h/2,width,h};
+    g().fill(card,panel,10);g().stroke(card,0x3a4454,1,10);
+    icon(Icon::Logo,card.x+33,card.y+32,21,accent);
+    g().text(L"Alpha RAW Viewer     快捷键",{card.x+54,card.y+10,272,43},16,high,Align::Left,true);
+    button({card.x+card.w-50,card.y+18,28,26},{Command::Help},L"",Icon::Close,false,true,L"关闭   Esc");
+    constexpr int columnRows=16;
+    std::array<std::pair<std::wstring_view,std::wstring_view>,columnRows*2> rows{{
+        {L"Ctrl + O",L"打开文件夹"},{L"Ctrl + Shift + O",L"打开照片"},{L"Ctrl + G",L"搜索全盘 RAW"},
+        {L"Ctrl + F",L"在当前结果中查找"},{L"←   /   →",L"上一张 / 下一张"},{L"Shift + 滚轮",L"在照片上滚动切图"},
+        {L"G   /   E   /   C",L"网格 / 单张 / 对比视图"},
+        {L"Shift + 单击",L"指定第二张缩略图进行对比"},
+        {L"Space",L"切换同拍 RAW / JPEG"},{L"D",L"机内预览 / RAW预览"},{L"Z   /   双击",L"适应窗口 / 100%"},
+        {L"F   /   J",L"显示对焦框 / 跳转到焦点"},{L"R   /   Q",L"裁切 / 临时框选"},{L"H   /   中键拖动",L"浏览 / 临时平移"},
+        {L"O   /   Shift + O",L"浏览时预览裁切 / 显隐裁切框"},{L"Shift+R / Shift+H",L"切换比例锁定 / 直方图范围"},
+        {L"框内 / 边 / 角",L"移动 / 单轴 / 双轴缩放"},{L"Shift + 拖边角",L"以中心对称缩放"},
+        {L"P   /   U   /   X",L"留用 / 无旗标 / 排除"},{L"0   –   5",L"清除星级 / 评星"},
+        {L"Shift + 0 – 5",L"清除颜色 / 标色"},{L"L",L"开关防误标"},
+        {L"Ctrl + Z",L"后退一步"},{L"Ctrl + Shift + Z",L"前进一步，亦可 Ctrl + Y"},
+        {L"Esc   /   右键",L"退出裁切 / 清除当前框"},{L"O   ·   裁切时",L"切换构图辅助线"},
+        {L"Ctrl + L",L"加载三维 .cube LUT"},{L"按住    \\",L"对比原始预览"},
+        {L"I   /   B",L"开关信息栏 / 胶片带"},{L"F11   /   Esc",L"切换全屏 / 返回"},
+        {L"Ctrl + E",L"在资源管理器中定位"},{L"Tab   /   S   /   ↑",L"切换当前图 / 交换 / Y 升为 X"}
+    }};
+    float step=(h-112)/columnRows;
+    for(int i=0;i<int(rows.size());i++) {
+        float x=card.x+23+(i/columnRows)*(width-20)/2,y=card.y+62+i%columnRows*step;
+        g().fill({x,y+2,113,step-5},control,4);
+        g().text(rows[i].first,{x,y+2,113,step-5},11.5f,accent,Align::Middle,true);
+        g().text(rows[i].second,{x+127,y,(width-20)/2-148,step},12,high);
+    }
+    g().text(L"R 裁切，拖圆柄旋转，双击归零，[ ] 微调。松手写入 XMP。O 切换辅助线。Esc 返回浏览。Q 临时框选不写盘。",{card.x+24,card.y+h-45,width-48,34},12,mid);
+}
+void PhotoView::previewTip(const Hit& h){
+    // Anchor to the control, so pointer movement can't cover the selected mode.
+    constexpr float w=284;
+    float center=h.box.cx();
+    float right=std::max(8.f,layout.canvas.w-w-8);
+    Box b{std::clamp(std::round(center-w/2),8.f,right),layout.bar.h+4,w,h.enabled?75.f:56.f};
+    if(layout.tools.valid()){
+        auto gap=layout.previewGap;
+        if(gap.w>=w && center>=gap.x+12 && center<=gap.x+gap.w-12)
+            b.x=std::clamp(b.x,gap.x,gap.x+gap.w-w);
+        else b.y=layout.canvas.y+4;
+    }
+    g().fill(b,0x1c2330,6);
+    g().stroke(inset(b,.5f),0x445065,1,6);
+    auto title=h.action.id==Command::Embedded?L"机内预览":L"RAW预览";
+    g().text(title,{b.x+12,b.y+5,130,21},12,high,Align::Left,true);
+    if(h.enabled || m.pairedView()){
+        float keyW=h.enabled?18.f:40.f;
+        float keyRight=b.x+w-12;
+        float labelW=h.enabled?46.f:54.f;
+        keycap({keyRight-labelW-6-keyW,b.y+8,keyW,16},h.enabled?L"D":L"Space");
+        g().text(h.enabled?L"切换预览":L"切回 RAW",{keyRight-labelW,b.y+5,labelW,21},11,accent,Align::Right);
+    }
+    g().text(h.tip,{b.x+12,b.y+27,w-24,21},11.5f,0xc2cad7);
+    if(h.enabled){
+        auto effects=h.action.id==Command::Develop?L"支持通用预设和模拟外观。":
+            m.state.look?L"切回后关闭模拟外观，保留预设和 LUT。":L"支持通用预设，模拟外观需用 RAW预览。";
+        g().text(effects,{b.x+12,b.y+47,w-24,19},11.5f,mid);
+    }
+}
+void PhotoView::drawTip(){
+    if(m.state.help || cropPopup_.open())return;
+    if(!m.toast.empty() && m.historyNotice){
+        auto r=layout.canvas;
+        auto alpha=m.toastOpacity();
+        float textWidth=0;
+        for(auto ch:m.toast)textWidth+=ch>=0x2e80?13.f:ch==L' '?4.f:8.f;
+        float w=std::clamp(textWidth+50,150.f,std::min(368.f,r.w-32));
+        Box b{r.cx()-w/2,r.y+r.h-(layout.all.h<620?46.f:54.f),w,34.f};
+        if(auto frame=focusFrame();frame.valid()){
+            if(frame.x<b.x+b.w && frame.x+std::max(41.f,frame.w)>b.x && frame.y-21<b.y+b.h && frame.y+frame.h>b.y)
+                b.y=std::max(r.y+12,frame.y-65);
+        }
+        g().fill(b,0x121720,8,.93f*alpha);
+        g().stroke(inset(b,.5f),0x4b607e,1,8,.8f*alpha);
+        icon(m.historyNotice>0?Icon::Redo:Icon::Undo,b.x+20,b.cy(),17,accent,alpha);
+        g().text(m.toast,{b.x+37,b.y,w-46,b.h},12.7f,high,Align::Left,true,alpha);
+    }else if(!m.toast.empty()){
+        auto r=layout.canvas;
+        float w=std::min(std::max(160.f,m.toast.size()*13.f+32),r.w-36);
+        Box b{r.cx()-w/2,r.y+r.h-50,w,32};
+        g().fill(b,0x171d26,6,.97f);g().stroke(b,0x3b475c,1,6);
+        g().text(m.toast,inset(b,9,0),12.5f,high,Align::Middle,true);
+    }else if(hoverReady_&&drag_==Drag::Idle) {
+        auto h=at(px_,py_);
+        if(!h||h->tip.empty())return;
+        if(h->action.id==Command::Embedded || h->action.id==Command::Develop){
+            previewTip(*h);
+            return;
+        }
+        float w=std::clamp(h->tip.size()*11.6f+22.f,66.f,layout.all.w-20);
+        float x=std::clamp(px_+8,8.f,layout.all.w-w-8);
+        float y=py_+45>layout.all.h?py_-32:py_+19;
+        Box b{x,y,w,26};
+        g().fill(b,0x242c38,4);g().stroke(b,0x3b475c,1,4);
+        g().text(h->tip,inset(b,6,0),11.6f,high,Align::Middle);
+    }
+}
+} // namespace c2

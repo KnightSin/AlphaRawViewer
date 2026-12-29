@@ -1,0 +1,24 @@
+*.[aA][rR][wW]
+*.[sS][rR][2fF]
+*.[aA][rR][qQ]
+samples/
+.cache/
+build/
+release/
+c2-test-*/
+.vs/
+Thumbs.db
+.env
+.env.*
+*.xmp
+*.acr
+*.sqlite3*
+*.db
+*.pdb
+*.user
+*.log
+__pycache__/
+node_modules/
+# Local QA materials and prototypes can contain machine paths and photo data.
+/docs/prototype/
+/docs/verification*/

@@ -1,0 +1,164 @@
+#include "loader.hpp"
+#include <psapi.h>
+
+namespace c2 {
+std::string Need::key() const { return photo->cache + char('0'+int(quality)); }
+static size_t defaultBudget() {
+    MEMORYSTATUSEX m{}; m.dwLength=sizeof m;
+    if (!GlobalMemoryStatusEx(&m)) return 4*GiB;
+    return std::clamp<size_t>(m.ullTotalPhys/3,512*MiB,16*GiB);
+}
+
+ImagePool::ImagePool(std::function<void()> changed,size_t limit)
+    :changed_(std::move(changed)),limit_(limit ? limit : defaultBudget()) {
+    unsigned cores=std::max(1u,std::thread::hardware_concurrency());
+    try {
+        for (auto [q,count]:std::array{
+            std::pair{Quality::Fast,std::clamp(cores/4,1u,4u)},
+            std::pair{Quality::Full,cores>=8?2u:1u},
+            std::pair{Quality::Thumb,std::clamp(cores/4,1u,6u)},
+            // Each LibRaw decoder uses up to twelve OpenMP threads. Leave CPU
+            // headroom for input, thumbnails and D3D when developing a pair.
+            std::pair{Quality::Develop,cores>=28 && limit_>=4*GiB?2u:1u}}) {
+            for(unsigned i=0;i<count;i++) threads_.emplace_back([this,q]{run(q);});
+        }
+    } catch(...) {
+        stop();
+        for(auto& thread:threads_) thread.join();
+        throw;
+    }
+}
+void ImagePool::stop() {
+    {
+        std::lock_guard l(lock_);
+        closing_=true;
+        for(auto& [_,flag]:active_) *flag=true;
+        for(auto& queue:jobs_) queue.clear();
+    }
+    available_.notify_all();
+}
+ImagePool::~ImagePool() {
+    stop();
+    for(auto& thread:threads_) if(thread.joinable()) thread.join();
+}
+size_t ImagePool::bytes() const { std::lock_guard l(lock_);return bytes_; }
+size_t ImagePool::queued() const {
+    std::lock_guard l(lock_);
+    size_t n=active_.size(); for(auto& queue:jobs_) n+=queue.size();
+    return n;
+}
+Loaded ImagePool::get(const PhotoPtr& p,Quality q) {
+    if(!p) return {};
+    std::lock_guard l(lock_);
+    auto found=cache_.find(Need{p,q}.key());
+    if(found==cache_.end()) return {};
+    lru_.splice(lru_.begin(),lru_,found->second.position);
+    return found->second.data;
+}
+void ImagePool::clearFailures() {
+    std::lock_guard l(lock_);
+    std::erase_if(cache_,[&](auto& it){
+        if(it.second.data.frame) return false;
+        lru_.erase(it.second.position);
+        return true;
+    });
+}
+void ImagePool::prefetch(const PhotoPtr& photo) {
+    if(!photo)return;
+    Need need{photo,Quality::Fast};
+    auto key=need.key();
+    {
+        std::lock_guard l(lock_);
+        if(closing_||cache_.contains(key)||active_.contains(key)||visible_.contains(key))return;
+        jobs_[int(Quality::Fast)].push_front({std::move(key),std::move(need)});
+    }
+    available_.notify_all();
+}
+void ImagePool::demand(const std::vector<Need>& requests) {
+    {
+        std::lock_guard l(lock_);
+        if(closing_) return;
+        for(auto& q:jobs_) q.clear();
+        visible_.clear();
+        for (auto& request:requests) {
+            if(!request.photo) continue;
+            auto key=request.key();
+            if(!visible_.insert(key).second) continue;
+            if(auto it=cache_.find(key);it!=cache_.end()){
+                lru_.splice(lru_.begin(),lru_,it->second.position);
+                continue;
+            }
+            if(auto it=active_.find(key);it!=active_.end() && !it->second->load()) continue;
+            jobs_[int(request.quality)].push_back({key,request});
+        }
+        for(auto& [key,flag]:active_) if(!visible_.contains(key)) *flag=true;
+    }
+    available_.notify_all();
+}
+
+void ImagePool::trim(std::vector<FramePtr>& retired) {
+    size_t budget=limit_;
+    MEMORYSTATUSEX m{};m.dwLength=sizeof m;
+    PROCESS_MEMORY_COUNTERS_EX proc{};
+    proc.cb=sizeof(proc);
+    bool pressure=GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&proc),sizeof(proc))
+        && proc.PrivateUsage>24*GiB;
+    if(pressure || (GlobalMemoryStatusEx(&m) && (m.ullAvailPhys<3*GiB || m.dwMemoryLoad>88 || m.ullAvailPageFile<2*GiB))) {
+        budget=std::min<size_t>(budget,std::max<size_t>(512*MiB,bytes_*3/4));
+    }
+    auto remove=[&](bool protect) {
+        auto at=lru_.end();
+        while((bytes_>budget || lru_.size()>16000) && at!=lru_.begin()) {
+            --at;
+            if(protect && visible_.contains(*at)) continue;
+            auto it=cache_.find(*at);
+            if(auto& frame=it->second.data.frame) {
+                bytes_-=frame->size();
+                retired.emplace_back(std::move(frame));
+            }
+            cache_.erase(it);
+            at=lru_.erase(at);
+        }
+    };
+    remove(true);
+    if(bytes_>std::max(limit_,512*MiB)+512*MiB) remove(false);
+}
+
+void ImagePool::run(Quality lane) {
+    if(lane!=Quality::Fast) SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+    auto& queue=jobs_[int(lane)];
+    for(;;) {
+        Work work;
+        auto abort=std::make_shared<std::atomic_bool>(false);
+        {
+            std::unique_lock l(lock_);
+            available_.wait(l,[&]{return closing_||!queue.empty();});
+            if(closing_) return;
+            work=std::move(queue.front());queue.pop_front();
+            if(cache_.contains(work.key)) continue;
+            active_[work.key]=abort;
+            ++started_[int(lane)];
+        }
+        Loaded value;
+        try {
+            value.frame=decode(*work.request.photo,lane,[&]{return abort->load(std::memory_order_relaxed);});
+        } catch (const std::exception& e) { value.error=wide(e.what()); }
+        std::vector<FramePtr> retired;
+        bool notify=false;
+        {
+            std::lock_guard l(lock_);
+            auto active=active_.find(work.key);
+            if(active!=active_.end() && active->second==abort) active_.erase(active);
+            if(closing_) return;
+            if(!abort->load() && !cache_.contains(work.key)) {
+                lru_.push_front(work.key);
+                if(value.frame) bytes_+=value.frame->size();
+                cache_.emplace(work.key,CacheEntry{std::move(value),lru_.begin()});
+                trim(retired);
+                notify=visible_.contains(work.key);
+            }
+        }
+        if(notify) changed_();
+    }
+}
+} // namespace c2

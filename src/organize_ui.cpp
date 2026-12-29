@@ -1,0 +1,221 @@
+#include "ui.hpp"
+namespace c2 {
+using namespace theme;
+namespace {
+std::wstring sizeText(uint64_t bytes){
+    if(bytes>=GiB)return std::format(L"{:.2f} GiB",double(bytes)/GiB);
+    if(bytes>=MiB)return std::format(L"{:.1f} MiB",double(bytes)/MiB);
+    return std::format(L"{} B",bytes);
+}
+}
+std::wstring PhotoView::targetPath() const {
+    if(!panel_.plan)return m.lastMove.native();
+    auto path=panel_.plan->parent.native();
+    if(!path.ends_with(L'\\'))path+=L'\\';
+    return path+panel_.text;
+}
+void PhotoView::organizeAction(Action a){
+    auto& p=panel_;
+    m.state.searching=false;dismissCropMenu();hoverReady_=false;
+    try{
+        switch(a.id){
+        case Command::PanelClose:p={};return;
+        case Command::StackSettings:case Command::StackMenu:{
+            p={};p.mode=a.id;p.pos=a.value<0?m.index():a.value;
+            if(m.has(p.pos))p.photo=m.item(p.pos)->photo;
+            p.x=px_;p.y=py_;p.text=std::to_wstring(m.stacks.interval);p.caret=int(p.text.size());
+            if(a.id==Command::StackSettings){
+                if(auto hit=find({Command::StackSettings})){
+                    p.x=hit->box.x+hit->box.w-244;p.y=hit->box.y-178;
+                }
+            }
+            return;
+        }
+        case Command::PanelEdit:p.select=true;p.caret=int(p.text.size());return;
+        case Command::StackInterval:{
+            auto ms=_wtoi(p.text.c_str());
+            if(ms<1 || ms>60000){p.error=L"间隔应为 1 至 60000 毫秒";return;}
+            m.run({a.id,ms});p={};m.feedback(std::format(L"自动分组间隔 · {} 毫秒",ms));return;
+        }
+        case Command::StackMove:{
+            if(!m.has(p.pos)||!p.photo || m.item(p.pos)->photo->cache!=p.photo->cache)
+                throw Problem("照片列表已改变，请重新选择");
+            p.plan=m.previewMove(p.pos);p.mode=a.id;
+            p.text=p.plan->folder;p.select=true;p.caret=int(p.text.size());p.error.clear();verifyMoveName();return;
+        }
+        case Command::MoveConfirm:{
+            if(!p.plan||!validFolder(p.text))return;
+            p.plan->folder=p.text;
+            m.commitMove(*p.plan);p={};p.mode=Command::MoveConfirm;return;
+        }
+        case Command::MoveReveal:p={};if(external)external(a);return;
+        case Command::CopyTarget:
+            if(external){external(a);p.copied=true;}return;
+        case Command::XmpRetry:m.retryXmp(true);return;
+        default:
+            if(p.mode==Command::StackMenu && p.photo && (!m.has(p.pos)||m.item(p.pos)->photo->cache!=p.photo->cache))
+                throw Problem("照片列表已改变，请重新选择");
+            m.run(a);p={};
+            if(m.filter.query.empty())searchInput_.clear();
+        }
+    }catch(const std::exception& e){
+        if(organizing())p.error=wide(e.what());else m.feedback(wide(e.what()),5000);
+    }
+}
+void PhotoView::verifyMoveName(){
+    auto& p=panel_;
+    p.copied=false;
+    p.occupied=p.plan && validFolder(p.text) &&
+        GetFileAttributesW(extendedPath(p.plan->parent/p.text).c_str())!=INVALID_FILE_ATTRIBUTES;
+}
+void PhotoView::panelInput(std::wstring_view s){
+    auto& p=panel_;
+    if(p.mode!=Command::StackSettings && p.mode!=Command::StackMove)return;
+    for(auto c:s){
+        if(c<32||c==127||(p.mode==Command::StackSettings&&(c<L'0'||c>L'9')))continue;
+        if(p.select){p.text.clear();p.caret=0;p.select=false;}
+        if(p.text.size()>=(p.mode==Command::StackSettings?5u:200u))break;
+        p.text.insert(size_t(p.caret++),1,c);p.error.clear();
+    }
+    verifyMoveName();
+}
+bool PhotoView::panelKey(unsigned k,bool ctrl){
+    auto& p=panel_;
+    if(k==VK_ESCAPE){p={};return true;}
+    if(ctrl && k=='C' && (p.mode==Command::StackMove||p.mode==Command::MoveConfirm)){
+        organizeAction({Command::CopyTarget});return true;
+    }
+    if(p.mode==Command::MoveConfirm && ctrl && k=='Z'){
+        p={};action({Command::Undo});return true;
+    }
+    if(p.mode!=Command::StackSettings&&p.mode!=Command::StackMove){
+        if(k==VK_RETURN && p.mode==Command::MoveConfirm)p={};
+        return true;
+    }
+    if(k==VK_RETURN){
+        if(p.mode==Command::StackSettings)organizeAction({Command::StackInterval});
+        // A physical move always requires clicking the labelled confirmation.
+        return true;
+    }
+    if(ctrl&&k=='A'){p.select=true;return true;}
+    if(ctrl&&k=='V'){
+        if(OpenClipboard(nullptr)){
+            auto h=GetClipboardData(CF_UNICODETEXT);
+            if(auto s=static_cast<const wchar_t*>(GlobalLock(h))){
+                panelInput({s,wcsnlen(s,GlobalSize(h)/sizeof(wchar_t))});GlobalUnlock(h);
+            }
+            CloseClipboard();
+        }
+        return true;
+    }
+    int len=int(p.text.size());
+    auto prev=[&]{return p.caret>1 && IS_LOW_SURROGATE(p.text[p.caret-1])?p.caret-2:std::max(0,p.caret-1);};
+    auto next=[&]{return p.caret+1<len && IS_HIGH_SURROGATE(p.text[p.caret])?p.caret+2:std::min(len,p.caret+1);};
+    if(k==VK_BACK||k==VK_DELETE){
+        if(p.select){p.text.clear();p.caret=0;}
+        else if(k==VK_BACK){int start=prev();p.text.erase(start,p.caret-start);p.caret=start;}
+        else p.text.erase(p.caret,next()-p.caret);
+    }else if(k==VK_LEFT)p.caret=p.select?0:prev();
+    else if(k==VK_RIGHT)p.caret=p.select?len:next();
+    else if(k==VK_HOME)p.caret=0;
+    else if(k==VK_END)p.caret=len;
+    else return true;
+    p.select=false;p.error.clear();verifyMoveName();return true;
+}
+void PhotoView::drawOrganize(){
+    auto& p=panel_;
+    bool settings=p.mode==Command::StackSettings,menu=p.mode==Command::StackMenu||settings;
+    bool move=p.mode==Command::StackMove;
+    auto all=layout.all;
+    float w=menu?(settings?244.f:208.f):std::min(all.w-36.f,460.f);
+    float h=menu?(settings?170.f:212.f):move?326.f:206.f;
+    float x=menu?std::clamp(p.x,8.f,std::max(8.f,layout.canvas.w-w-8)):all.cx()-w/2;
+    float y=menu?std::clamp(p.y,8.f,std::max(8.f,layout.bottom.y-h-8)):all.cy()-h/2;
+    Box b{x,y,w,h};p.bounds=b;
+    hits_.clear();
+    if(!menu)g().fill(all,black,0,.61f);
+    for(int i=7;i>0;--i)g().fill(inset(b,-float(i)),black,9,.08f);
+    g().fill(b,top,7);g().stroke(inset(b,.5f),0x3c4655,1,7);
+    x+=16;w-=32;
+    auto text=[&](std::wstring_view value,float topOffset,Ink ink=mid,float font=12,bool bold=false){
+        g().text(value,{x,y+topOffset,w,22},font,ink,Align::Left,bold);
+    };
+    auto line=[&](float v){g().line(x,y+v,x+w,y+v,border);};
+    auto field=[&](Box f){
+        hit(f,{Command::PanelEdit});g().fill(f,black,4);g().stroke(inset(f,.5f),blue,1,4);
+        auto s=p.text;
+        if(p.select)g().fill(inset(f,5,4),active,2);
+        else s.insert(p.caret,L"│");
+        auto limit=size_t((f.w-16)/8);
+        if(size_t(p.caret)>limit)s=L"…"+s.substr(p.caret-limit+1);
+        g().text(s,inset(f,8,0),12.5f,high);
+    };
+    auto btn=[&](float dx,float dy,float width,Action action,std::wstring_view label,bool activeNow=false,bool enabled=true,Ink tint=accent){
+        button({x+dx,y+dy,width,28},action,label,Icon::None,activeNow,enabled,{},tint,12);
+    };
+    button({x+w-22,y+10,24,24},{Command::PanelClose},L"",Icon::Close,false,true,{},accent,12,true);
+    if(settings){
+        text(std::format(L"连拍设置   ·   {} 组",m.stacks.count()),11,high,13,true);
+        btn(0,42,92,{Command::StackAuto},m.stacks.automatic?L"自动分组  开":L"自动分组  关",m.stacks.automatic);
+        field({x+98,y+42,60,28});
+        btn(164,42,48,{Command::StackInterval},L"应用");
+        text(p.error.empty()?L"无机内序号时按间隔分组（毫秒）":p.error,73,p.error.empty()?mid:amber,11.5f);
+        btn(0,101,103,{Command::StackExpand},L"全部展开",false,m.stacks.count()>0);
+        btn(109,101,103,{Command::StackCollapse},L"全部折叠",false,m.stacks.count()>0);
+        text(L"Ctrl + 单击多选，右键组合或合并",135,mid,11.5f);
+    }else if(menu){
+        auto group=m.stack(p.pos);
+        auto title=group?std::format(L"{}分组   ·   {} 张",group->manual?L"手动":L"连拍",group->members.size()):L"照片分组";
+        text(title,11,high,13,true);
+        auto row=[&](Command id,int n,float y0,Icon glyph,std::wstring_view label,bool enabled=true,Ink tint=mid){
+            Box r{x-7,y+y0,w+14,26};Action command{id,n};hit(r,command,{},enabled);
+            bool over=hot(command);
+            if(over)g().fill(r,hover,4);
+            auto color=enabled?(over?high:tint):low;
+            icon(glyph,r.x+14,r.cy(),14,color,enabled?1.f:.6f);
+            g().text(label,{r.x+28,r.y,r.w-30,26},12,color,Align::Left,false,enabled?1.f:.64f);
+        };
+        row(Command::StackToggle,p.pos,40,!group || group->collapsed?Icon::Right:Icon::Down,
+            group && !group->collapsed?L"折叠此组":L"展开此组",group);
+        row(Command::StackGroup,0,66,Icon::Plus,m.pickedCount()?std::format(L"组合 / 合并   ·   {} 项",m.pickedCount()):L"组合 / 合并",m.pickedCount()>=2);
+        row(Command::StackDissolve,p.pos,92,Icon::Less,L"解除分组",group);
+        row(Command::StackCover,p.pos,118,m.cover(p.pos)?Icon::Check:Icon::Photo,
+            m.cover(p.pos)?L"当前封面":L"设为组封面",group&&!m.cover(p.pos));
+        row(Command::StackCompare,p.pos,144,Icon::Split,L"组内对比",group);
+        line(174);
+        row(Command::StackMove,p.pos,179,Icon::Folder,L"新建文件夹并移动整组…",group,accent);
+        if(!p.error.empty()){
+            g().fill({x-5,y+40,w+10,52},control,4);text(p.error,51,amber,11);
+        }
+    }else if(move && p.plan){
+        auto& plan=*p.plan;
+        text(L"新建文件夹并移动整组",14,high,15,true);
+        text(L"子文件夹名称",50);
+        field({x,y+77,w,34});
+        text(L"目标路径",121);
+        button({x+w-74,y+119,74,23},{Command::CopyTarget},p.copied?L"已复制":L"复制路径",
+            Icon::None,false,true,{},accent,11,true);
+        g().text(targetPath(),{x,y+146,w,55},12,high,Align::Left,false,1,true);
+        line(204);
+        text(std::format(L"整组 {} 张照片   ·   {} 个文件（含 {} 个关联文件）   ·   {}",
+            plan.photos.size(),plan.files.size(),plan.files.size()-plan.photos.size(),sizeText(plan.bytes)),213,accent,12.5f,true);
+        if(!p.error.empty())text(p.error,242,red);
+        else if(!validFolder(p.text))text(L"名称无效，请检查保留字、结尾空格或特殊字符",242,red);
+        else if(p.occupied)text(L"目标名称已被占用，请修改名称",242,red);
+        else if(m.filter.active()||plan.visible!=int(plan.photos.size())){
+            g().fill({x-4,y+239,w+8,28},0x40321e,4);
+            text(std::format(L"筛选命中 {} 张，仍将移动全部 {} 张及其关联文件",plan.visible,plan.photos.size()),242,amber);
+        }
+        else text(L"包含配对 JPEG 和关联文件。不会覆盖文件，可用 Ctrl+Z 撤销。",242);
+        btn(w-218,280,90,{Command::PanelClose},L"取消");
+        btn(w-118,280,118,{Command::MoveConfirm},L"移动整组",true,validFolder(p.text)&&!p.occupied);
+    }else{
+        text(L"整组移动完成",14,green,15,true);
+        g().text(targetPath(),{x,y+54,w,60},12,high,Align::Left,false,1,true);
+        text(L"Ctrl+Z 撤销移动    ·    Ctrl+Shift+Z 重做",118);
+        btn(0,160,85,{Command::CopyTarget},p.copied?L"已复制":L"复制路径");
+        btn(w-258,160,160,{Command::MoveReveal},L"在资源管理器中打开",true);
+        btn(w-88,160,88,{Command::PanelClose},L"完成");
+    }
+}
+}
