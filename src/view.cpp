@@ -342,9 +342,18 @@ void PhotoView::empty() {
     if(filtered){
         button({x,y,w,36},{Command::ResetFilter},L"清除筛选",Icon::None,true,true);return;
     }
-    float b1=(w-8)*.58f,b2=w-8-b1;
-    button({x,y,b1,39},{Command::OpenFolder},L"打开文件夹     Ctrl+O",Icon::Folder,true,true,{},accent,13);
-    button({x+b1+8,y,b2,39},{Command::OpenFile},L"打开文件",Icon::Photo,false,true,{},accent,13);y+=47;
+    constexpr float gap=8;
+    const float openWidth=(w-gap)/2;
+    auto openButton=[&](float left,Command id,std::wstring_view label,Icon glyph){
+        Box box{left,y,openWidth,39};
+        bool primary=id==Command::OpenFolder;
+        // Center the label on the whole button, independent of the leading icon.
+        button(box,{id},label,Icon::None,primary,true,{},accent,13);
+        icon(glyph,left+13,box.cy(),14,primary?accent:hot({id})?high:mid);
+    };
+    openButton(x,Command::OpenFolder,L"打开文件夹",Icon::Folder);
+    openButton(x+openWidth+gap,Command::OpenFile,L"打开文件",Icon::Photo);
+    y+=47;
     button({x,y,w,36},{m.scanning?Command::Stop:Command::Library},
         m.scanning?L"停止扫描":L"搜索所有本地磁盘的 Sony RAW",m.scanning?Icon::Close:Icon::Disk,false,true,L"查找 ARW、SR2、SRF，跳过独立 JPEG");
     y+=47;

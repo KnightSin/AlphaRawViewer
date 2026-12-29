@@ -35,6 +35,23 @@ void exercise(const fs::path& src,const fs::path& out,bool warp){
             auto hit=ui.at(b.cx(),b.cy());CHECK(hit&&hit->action==h->action);
             ui.press(b.cx(),b.cy(),twice);ui.release(b.cx(),b.cy());draw();
         };
+        for(auto size:{std::array{800,600,96},std::array{1920,1080,144},std::array{1366,768,96}}){
+            gpu.resize(size[0],size[1],float(size[2]));
+            m.recent=size[0]==800?L"":L"示例照片";
+            draw(L"welcome-"+std::to_wstring(size[0]));
+            auto scan=ui.find({Command::Library});CHECK(scan);
+            auto row=scan->box;
+            auto left=ui.at(row.x+2,row.y-27),right=ui.at(row.x+row.w-2,row.y-27);
+            CHECK(left&&right&&left->action.id==Command::OpenFolder&&right->action.id==Command::OpenFile);
+            auto a=left->box,b=right->box;
+            CHECK(a.w==b.w&&a.h==b.h&&a.y==b.y&&b.x-a.x-a.w==8);
+            CHECK(a.cx()+b.cx()==2*row.cx()&&!ui.at(row.cx(),a.cy()));
+            for(auto h:{left,right}){
+                ui.press(h->box.cx(),h->box.cy());ui.release(h->box.cx(),h->box.cy());
+                CHECK(fired.id==h->action.id);
+            }
+        }
+        key('O',true);CHECK(fired.id==Command::OpenFolder);
         m.open(source);wait();CHECK(m.index()==0&&m.count()==5);
         key('R',true);CHECK(fired.id==Command::Reveal);
         key('L');CHECK(s.lights==1&&!s.locked);draw(L"dim");
