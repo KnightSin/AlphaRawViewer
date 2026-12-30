@@ -52,14 +52,15 @@ Loaded ImagePool::get(const PhotoPtr& p,Quality q) {
     std::lock_guard l(lock_);
     auto found=cache_.find(Need{p,q}.key());
     if(found==cache_.end()) return {};
-    lru_.splice(lru_.begin(),lru_,found->second.position);
+    auto& lru=buckets_[int(q)].lru;
+    lru.splice(lru.begin(),lru,found->second.position);
     return found->second.data;
 }
 void ImagePool::clearFailures() {
     std::lock_guard l(lock_);
     std::erase_if(cache_,[&](auto& it){
         if(it.second.data.frame) return false;
-        lru_.erase(it.second.position);
+        buckets_[int(it.second.quality)].lru.erase(it.second.position);
         return true;
     });
 }
@@ -80,16 +81,21 @@ void ImagePool::demand(const std::vector<Need>& requests) {
     {
         std::lock_guard l(lock_);
         if(closing_) return;
+        if(pendingTrim_==Trim::Idle)pendingTrim_=Trim::None;
         for(auto& q:jobs_) q.clear();
         visible_.clear();
         for (auto& request:requests) {
             if(!request.photo) continue;
+            if(request.quality!=Quality::Thumb)pendingTrim_=Trim::None;
             auto key=request.key();
+            if(request.keepOnly && !active_.contains(key) && !cache_.contains(key))continue;
             if(!visible_.insert(key).second) continue;
             if(auto it=cache_.find(key);it!=cache_.end()){
-                lru_.splice(lru_.begin(),lru_,it->second.position);
+                auto& lru=buckets_[int(request.quality)].lru;
+                lru.splice(lru.begin(),lru,it->second.position);
                 continue;
             }
+            if(request.keepOnly)continue;
             if(auto it=active_.find(key);it!=active_.end() && !it->second->load()) continue;
             const auto lane=int(request.lane());
             jobs_[lane].push_back({key,request});
@@ -104,7 +110,18 @@ void ImagePool::demand(const std::vector<Need>& requests) {
     }
 }
 
-void ImagePool::trim(std::vector<FramePtr>& retired) {
+void ImagePool::trimIdle(bool keepThumbs) {
+    // Reuse a thumbnail worker. Releasing gigabytes of pixels on the window
+    // thread would stall the first keypress after a pause.
+    {
+        std::lock_guard l(lock_);
+        if(closing_ || !bytes_ || pendingTrim_==Trim::Idle)return;
+        pendingTrim_=keepThumbs?Trim::Grid:Trim::Idle;
+    }
+    available_[int(Quality::Thumb)].notify_one();
+}
+void ImagePool::trim(std::vector<FramePtr>& retired,Trim mode) {
+    bool idle=mode!=Trim::None;
     size_t budget=limit_;
     MEMORYSTATUSEX m{};m.dwLength=sizeof m;
     PROCESS_MEMORY_COUNTERS_EX proc{};
@@ -114,22 +131,34 @@ void ImagePool::trim(std::vector<FramePtr>& retired) {
     if(pressure || (GlobalMemoryStatusEx(&m) && (m.ullAvailPhys<3*GiB || m.dwMemoryLoad>88 || m.ullAvailPageFile<2*GiB))) {
         budget=std::min<size_t>(budget,std::max<size_t>(512*MiB,bytes_*3/4));
     }
-    auto remove=[&](bool protect) {
-        auto at=lru_.end();
-        while((bytes_>budget || lru_.size()>16000) && at!=lru_.begin()) {
+    // Full-size JPEGs and developed RAWs can each cost hundreds of MiB.
+    // Give them separate limits so one pass cannot evict the previews used
+    // to navigate back, or let one quality monopolize the whole pool.
+    auto remove=[&](Quality q,size_t target,bool protect=true) {
+        auto& bucket=buckets_[int(q)];
+        auto& lru=bucket.lru;
+        auto at=lru.end();
+        while((bucket.bytes>target || bytes_>budget || cache_.size()>16000) && at!=lru.begin()) {
+            // Drop the lock between batches. A new demand cancels the rest.
+            if(idle && retired.size()>=64){pendingTrim_=mode;return;}
             --at;
             if(protect && visible_.contains(*at)) continue;
             auto it=cache_.find(*at);
             if(auto& frame=it->second.data.frame) {
                 bytes_-=frame->size();
+                bucket.bytes-=frame->size();
                 retired.emplace_back(std::move(frame));
             }
             cache_.erase(it);
-            at=lru_.erase(at);
+            at=lru.erase(at);
         }
     };
-    remove(true);
-    if(bytes_>std::max(limit_,512*MiB)+512*MiB) remove(false);
+    remove(Quality::Full,idle?std::min(limit_/8,256*MiB):std::min(limit_/4,GiB));
+    remove(Quality::Develop,idle?std::min(limit_/4,384*MiB):std::min(limit_/2,3*GiB));
+    remove(Quality::Fast,idle?std::min(limit_/4,512*MiB):limit_);
+    if(mode!=Trim::Grid)remove(Quality::Thumb,idle?std::min(limit_/8,128*MiB):std::min(limit_,GiB));
+    if(!idle && bytes_>std::max(limit_,512*MiB)+512*MiB)
+        for(auto q:{Quality::Full,Quality::Develop,Quality::Fast,Quality::Thumb})remove(q,limit_,false);
 }
 
 void ImagePool::run(Quality lane) {
@@ -138,10 +167,15 @@ void ImagePool::run(Quality lane) {
     for(;;) {
         Work work;
         auto abort=std::make_shared<std::atomic_bool>(false);
+        std::vector<FramePtr> retired;
         {
             std::unique_lock l(lock_);
-            available_[int(lane)].wait(l,[&]{return closing_||!queue.empty();});
+            available_[int(lane)].wait(l,[&]{return closing_||!queue.empty()||(lane==Quality::Thumb && pendingTrim_!=Trim::None);});
             if(closing_) return;
+            if(queue.empty()){
+                trim(retired,std::exchange(pendingTrim_,Trim::None));
+                continue; // The lock goes out of scope before retired.
+            }
             work=std::move(queue.front());queue.pop_front();
             if(cache_.contains(work.key)) continue;
             active_[work.key]=abort;
@@ -151,7 +185,6 @@ void ImagePool::run(Quality lane) {
         try {
             value.frame=decode(*work.request.photo,work.request.quality,[&]{return abort->load(std::memory_order_relaxed);});
         } catch (const std::exception& e) { value.error=wide(e.what()); }
-        std::vector<FramePtr> retired;
         bool notify=false;
         {
             std::lock_guard l(lock_);
@@ -159,10 +192,17 @@ void ImagePool::run(Quality lane) {
             if(active!=active_.end() && active->second==abort) active_.erase(active);
             if(closing_) return;
             if(!abort->load() && !cache_.contains(work.key)) {
-                lru_.push_front(work.key);
-                if(value.frame) bytes_+=value.frame->size();
-                cache_.emplace(work.key,CacheEntry{std::move(value),lru_.begin()});
-                trim(retired);
+                // A RAW-only preview can report Develop but is indexed by
+                // the requested quality, even if its decoder lane differs.
+                auto q=work.request.quality;
+                auto& bucket=buckets_[int(q)];
+                bucket.lru.push_front(work.key);
+                if(value.frame){
+                    bytes_+=value.frame->size();
+                    bucket.bytes+=value.frame->size();
+                }
+                cache_.emplace(work.key,CacheEntry{std::move(value),q,bucket.lru.begin()});
+                trim(retired,Trim::None);
                 notify=visible_.contains(work.key);
             }
         }

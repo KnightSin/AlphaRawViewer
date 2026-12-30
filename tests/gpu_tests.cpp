@@ -2,6 +2,12 @@
 #include <iostream>
 #include <random>
 using namespace c2;
+namespace c2 {
+struct GraphicsFixture {
+    static void limit(Graphics& g,size_t bytes){g.limit_=bytes;}
+    static auto view(Graphics& g,const Frame& f){return g.images_.at(f.serial).view;}
+};
+}
 namespace {
 #define VERIFY(test) do { if(!(test)) throw Problem(std::format("line {}: {}",__LINE__,#test)); } while(false)
 void check(bool software) {
@@ -51,6 +57,45 @@ void check(bool software) {
     g.text(L"α7C II · 选片测试",{300,200,180,40},13,0xffffff);
     g.end();
     auto ui=g.readback();VERIFY(ui->pixels.at((15*1280+15)*4+2)==255);
+    // Idle eviction must keep the hot comparison textures, and an evicted
+    // serial must be safe to upload again on both hardware and WARP.
+    std::array<Frame,6> photos;
+    auto before=g.gpuBytes();
+    for(auto& photo:photos){
+        photo.w=f.w;photo.h=f.h;photo.quality=Quality::Full;photo.pixels=f.pixels;
+        g.image(photo,g.bounds(),g.bounds());
+    }
+    g.image(photos.front(),g.bounds(),g.bounds());
+    while(g.trimIdle()){}
+    auto hot=g.gpuBytes();
+    VERIFY(hot==before+3*(f.size()*4/3));
+    g.image(photos.front(),g.bounds(),g.bounds());
+    g.image(photos.back(),g.bounds(),g.bounds());
+    VERIFY(g.gpuBytes()==hot);
+    g.image(photos[1],g.bounds(),g.bounds());
+    VERIFY(g.gpuBytes()==hot+f.size()*4/3);
+    // Force replacement even on a large adapter. GPU completion must see
+    // the new pixels at full size and in the smaller mip levels.
+    Frame a,b;
+    a.w=b.w=f.w;a.h=b.h=f.h;a.pixels=f.pixels;b.pixels=f.pixels;
+    for(size_t i=0;i<b.size();i+=4){
+        b.pixels[i]=25;b.pixels[i+1]=99;b.pixels[i+2]=211;
+    }
+    g.resize(128,100,96);g.clear();
+    GraphicsFixture::limit(g,a.size()*4/3);
+    g.image(a,g.bounds(),g.bounds());
+    auto slot=GraphicsFixture::view(g,a);
+    g.image(b,g.bounds(),g.bounds());
+    VERIFY(g.gpuBytes()==a.size()*4/3 && GraphicsFixture::view(g,b)==slot);
+    auto smaller=g.readback();
+    for(size_t i=0;i<smaller->size();i+=4)VERIFY(!memcmp(smaller->pixels.data()+i,b.pixels.data(),3));
+    VERIFY(g.requestHistogram(b,{}, {},++id,1));
+    auto h=g.collect(id,true);
+    VERIFY(h && h->bins==analyzeCPU(b).bins);
+    Frame portrait;
+    portrait.w=b.h;portrait.h=b.w;portrait.pixels=f.pixels;
+    g.image(portrait,g.bounds(),g.bounds());
+    VERIFY(GraphicsFixture::view(g,portrait)!=slot);
     std::cout<<"PASS 1:1 render, GPU histogram/ROI vs CPU, LUT x 88, DPI, stale results"<<std::endl;
 }
 }

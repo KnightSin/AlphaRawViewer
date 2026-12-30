@@ -11,6 +11,7 @@ namespace c2 {
 struct Need {
     PhotoPtr photo;
     Quality quality;
+    bool keepOnly=false; // Retain a running decode without starting a new one.
     std::string key() const;
     Quality lane() const {return photo->meta.rawPreviewOnly?Quality::Develop:quality;}
 };
@@ -23,8 +24,14 @@ struct Loaded {
 // Demand is replaced as a unit on navigation. A finished background job
 // populates the cache; it never makes a decision about the displayed photo.
 class ImagePool {
+    enum class Trim { None,Grid,Idle };
+    struct Bucket {
+        std::list<std::string> lru;
+        size_t bytes=0;
+    };
     struct CacheEntry {
         Loaded data;
+        Quality quality;
         std::list<std::string>::iterator position;
     };
     struct Work {
@@ -36,20 +43,22 @@ class ImagePool {
     std::array<std::deque<Work>,4> jobs_;
     std::array<uint64_t,4> started_{};
     std::unordered_map<std::string,std::shared_ptr<std::atomic_bool>> active_;
-    std::list<std::string> lru_;
+    std::array<Bucket,4> buckets_;
     std::unordered_map<std::string,CacheEntry> cache_;
     std::unordered_set<std::string> visible_;
     std::function<void()> changed_;
     size_t bytes_=0, limit_;
     bool closing_=false;
+    Trim pendingTrim_=Trim::None;
     std::vector<std::thread> threads_;
     void run(Quality lane);
-    void trim(std::vector<FramePtr>& retired);
+    void trim(std::vector<FramePtr>& retired,Trim mode);
 public:
     explicit ImagePool(std::function<void()> changed, size_t limit=0);
     ~ImagePool();
     void demand(const std::vector<Need>& requests);
     void prefetch(const PhotoPtr&);
+    void trimIdle(bool keepThumbs=false);
     Loaded get(const PhotoPtr&, Quality);
     void clearFailures();
     void stop();

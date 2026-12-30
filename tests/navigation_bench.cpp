@@ -1,9 +1,9 @@
-#include "fixtures.hpp"
+#include "cache_fixture.hpp"
 #include "host.hpp"
+#include <psapi.h>
 
 using namespace test;
 namespace {
-constexpr int count=36,passesPerRun=4;
 double delta(Clock::time_point start) {
     return std::chrono::duration<double,std::milli>(Clock::now()-start).count();
 }
@@ -14,11 +14,12 @@ void report(std::string_view phase,std::vector<double> times) {
     std::cout<<std::format("{},{},{:.3f},{:.3f},{:.3f},{:.3f},{}",phase,times.size(),q(.5),q(.95),q(.99),times.back(),
         std::count_if(times.begin(),times.end(),[](double t){return t>16.667;}))<<std::endl;
 }
-void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool extended) {
+void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool extended,bool resume) {
+    const int count=resume?128:36,passesPerRun=resume?3:4;
     int base=pair?1:0,steps=count-1-base,actions=steps*passesPerRun;
     Temp root;
-    if(fs::space(root.path).available<4*GiB)throw Problem("Insufficient free space for temporary gallery");
-    auto folder=root.path/L"36 张连续选片";
+    if(!resume && fs::space(root.path).available<4*GiB)throw Problem("Insufficient free space for temporary gallery");
+    auto folder=root.path/std::format(L"{} 张连续选片",count);
     fs::create_directory(folder);
     std::vector<PhotoPtr> expected;
     constexpr const wchar_t* cameras[]{L"6868.ARW",L"8846.ARW",L"6735.ARW",L"4144.ARW",
@@ -33,10 +34,14 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
         L"extended/OM-System-OM-1.ORF",L"extended/Samsung-NX300.SRW",L"extended/Pentax-K2000.PEF"};
     std::unordered_set<std::string> identities;
     uint64_t bytes=0;
+    auto sourceAt=[&](int i){
+        return samples/(extended?all[i%std::size(all)]:brands?crossBrand[i%std::size(crossBrand)]:mixed?cameras[i%std::size(cameras)]:(i<count/2?L"6868.ARW":L"6869.ARW"));
+    };
     for(int i=0;i<count;++i) {
-        auto source=samples/(extended?all[i%std::size(all)]:brands?crossBrand[i%std::size(crossBrand)]:mixed?cameras[i%std::size(cameras)]:(i<count/2?L"6868.ARW":L"6869.ARW"));
+        auto source=resume?fs::path(L"fixture.jpg"):sourceAt(i);
         auto p=folder/std::format(L"DSC{:05}{}",i+1,source.extension().native());
-        fs::copy_file(source,p);
+        if(resume)cacheJpeg(p,i);
+        else fs::copy_file(source,p);
         expected.push_back(inspect(p));
         Input input(p);
         CHECK(identities.insert(input.version().id).second);
@@ -44,13 +49,14 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
     }
     std::sort(expected.begin(),expected.end(),earlier);
     std::cout<<std::format("Hidden 1366 x 768 HWND, {} unique file IDs, {} bytes in temporary copies of {}",
-        identities.size(),bytes,extended?"12 mixed brands with embedded JPEG and RGB previews":brands?"12 Sony/Nikon/Canon cameras with JPEG previews":mixed?"12 Sony cameras (ARW/SR2/SRF)":"6868 and 6869")<<std::endl;
+        identities.size(),bytes,resume?"generated 192x128 JPEGs":extended?"12 mixed brands with embedded JPEG and RGB previews":brands?"12 Sony/Nikon/Canon cameras with JPEG previews":mixed?"12 Sony cameras (ARW/SR2/SRF)":"6868 and 6869")<<std::endl;
     Handle submitted(CreateEventW(nullptr,FALSE,FALSE,nullptr));
     CHECK(submitted);
     std::atomic_int waiting=-1;
     std::atomic_bool failed=false;
     Clock::time_point sent,firstInput;
     std::vector<double> elapsed;
+    uint64_t lastFast=0;
     std::jthread keys;
     bool pairRequested=false;
     Launch launch;
@@ -66,7 +72,8 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
         }
         if(pair && (!m.split() || !m.otherFrame))return;
         if(!keys.joinable()) {
-            CHECK(m.index()==base && m.count()==count && m.markable());
+            CHECK(m.index()==base && m.count()==count);
+            CHECK(m.markable()==!resume); // Only RAW photos can be marked.
             std::cout<<(pair?"X/Y comparison":"Single photo")<<std::endl;
             std::cout<<"Adapter "<<utf8(gpu.deviceName())<<" "<<utf8(gpu.diagnostics())<<std::endl;
             keys=std::jthread([&,hwnd](std::stop_token stop){
@@ -76,6 +83,19 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
                     TIMER_MODIFY_STATE|SYNCHRONIZE));
                 auto next=Clock::now();
                 for(int i=0;i<actions && !stop.stop_requested();++i) {
+                    // Allow the real idle timer to fire after one forward
+                    // pass. Keep the run within the 20 s test host timeout.
+                    if(resume && i==steps){
+                        for(int j=0;j<100 && !stop.stop_requested();++j)
+                            std::this_thread::sleep_for(100ms);
+                        if(stop.stop_requested())break;
+                        PROCESS_MEMORY_COUNTERS_EX mem{sizeof(mem)};
+                        if(!GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&mem),sizeof(mem))){
+                            failed=true;break;
+                        }
+                        std::cout<<std::format("# idle,{},{}",mem.WorkingSetSize,mem.PrivateUsage)<<std::endl;
+                        next=Clock::now();
+                    }
                     auto remain=std::chrono::duration_cast<std::chrono::nanoseconds>(next-Clock::now()).count();
                     if(remain>0){
                         LARGE_INTEGER due{};due.QuadPart=-((remain+99)/100);
@@ -101,7 +121,8 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
         int target=waiting.load(std::memory_order_acquire);
         if(target<0 || m.index()!=target)return;
         auto latency=delta(sent);
-        CHECK(m.primary()->path==expected[target]->path && m.markable() && m.issue.empty());
+        CHECK(m.primary()->path==expected[target]->path && m.issue.empty());
+        CHECK(m.primary()->meta.raw==!resume && m.markable()==!resume);
         CHECK(m.primary()->meta.width==expected[target]->meta.width && m.primary()->meta.model==expected[target]->meta.model);
         CHECK(m.frame==m.images.get(m.primary(),m.frame->quality).frame);
         if(pair){
@@ -109,6 +130,12 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
             CHECK(m.otherFrame==m.images.get(m.otherPhoto(),m.otherFrame->quality).frame);
         }
         elapsed.push_back(latency);
+        if(resume && elapsed.size()%steps==0){
+            auto fast=m.images.starts()[int(Quality::Fast)];
+            std::cout<<std::format("# round,{},{},{},{}",elapsed.size()/steps,
+                m.images.bytes(),gpu.gpuBytes(),fast-lastFast)<<std::endl;
+            lastFast=fast;
+        }
         if(elapsed.size()==actions){
             std::cout<<std::format("Delivered {} different adjacent selections over {:.2f} ms, image cache {} MiB, GPU textures {} MiB",
                 elapsed.size(),delta(firstInput),m.images.bytes()/MiB,gpu.gpuBytes()/MiB)<<std::endl;
@@ -122,21 +149,27 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
     std::cout<<"phase,n,p50_ms,p95_ms,p99_ms,max_ms,slower_than_16.667_ms\n";
     report("initial_forward",{elapsed.begin(),elapsed.begin()+steps});
     report("return_and_repeat",{elapsed.begin()+steps,elapsed.end()});
+    if(resume){
+        std::cout<<std::format("# resume_first,{:.3f}",elapsed[steps])<<std::endl;
+        report("after_idle",{elapsed.begin()+steps,elapsed.end()});
+    }
     report("post_key_to_submitted_view",elapsed);
     std::cout<<"PASS "<<passes<<" checks. No missing or out-of-order selected files."<<std::endl;
 }
 }
 int wmain(int argc,wchar_t**argv) try {
-    if(argc<2 || argc>4)throw Problem("Usage: c2_navigation_bench SAMPLES [--mixed|--brands|--extended] [--pair]");
-    bool pair=false,mixed=false,brands=false,extended=false;
+    if(argc<2 || argc>5)throw Problem("Usage: c2_navigation_bench SAMPLES [--mixed|--brands|--extended] [--pair] [--resume]");
+    bool pair=false,mixed=false,brands=false,extended=false,resume=false;
     for(int i=2;i<argc;i++){
         if(std::wstring_view(argv[i])==L"--pair")pair=true;
+        else if(std::wstring_view(argv[i])==L"--resume")resume=true;
         else if(std::wstring_view(argv[i])==L"--mixed")mixed=true;
         else if(std::wstring_view(argv[i])==L"--brands")brands=true;
         else if(std::wstring_view(argv[i])==L"--extended")extended=true;
         else throw Problem("Unknown benchmark option");
     }
+    if(resume && (mixed||brands||extended))throw Problem("--resume uses generated JPEGs only");
     verify(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED),"COM");
-    exercise(argv[1],pair,mixed,brands,extended);CoUninitialize();
+    exercise(argv[1],pair,mixed,brands,extended,resume);CoUninitialize();
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<std::endl;return 1;}

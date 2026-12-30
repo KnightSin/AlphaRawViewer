@@ -6,11 +6,13 @@
 
 实拍验证覆盖 **15 个品牌、17 种 RAW 扩展名**。已用 **59 款机型的 77 份实拍原片**测试缩略图、快速预览和完整显影。另有 85 款索尼机型仅验证了文件头。具体型号、模式和尺寸见[机型验证记录](docs/compatibility.md)。
 
-**Windows 10 / 11 x64** · **v3.1.1** · 便携版 ZIP 约 3 MB · [操作手册](docs/guide.md) · [从源码构建](#从源码构建) · [反馈机型兼容问题](https://github.com/KnightSin/AlphaRawViewer/issues/new?template=camera-compatibility.md) · [MIT](LICENSE)
+**Windows 10 / 11 x64** · **v3.1.2** · 便携版 ZIP 约 3 MB · [操作手册](docs/guide.md) · [从源码构建](#从源码构建) · [反馈机型兼容问题](https://github.com/KnightSin/AlphaRawViewer/issues/new?template=camera-compatibility.md) · [MIT](LICENSE)
 
-[下载便携版 ZIP](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.1.1/AlphaRawViewer-3.1.1-win-x64.zip) · [下载安装程序](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.1.1/AlphaRawViewer-3.1.1-win-x64-Setup.exe) · [发布说明与 SHA-256](https://github.com/KnightSin/AlphaRawViewer/releases/tag/v3.1.1) · [维护日志](CHANGELOG.md)
+[下载便携版 ZIP](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.1.2/AlphaRawViewer-3.1.2-win-x64.zip) · [下载安装程序](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.1.2/AlphaRawViewer-3.1.2-win-x64-Setup.exe) · [发布说明与 SHA-256](https://github.com/KnightSin/AlphaRawViewer/releases/tag/v3.1.2) · [维护日志](CHANGELOG.md)
 
-两个版本均未签名。首次升级到多品牌版本时，请留意下方的索引升级说明。
+两个版本均未签名。升级前请先退出旧版。从 3.1.1 升级可直接沿用索引、标记和偏好。
+
+**3.1.2 的变化**　连续选片时优先保留当前照片、对比参考图和邻近预览。停留约 8 秒后，程序会分批释放较早浏览的大图和显存。无需手动清理，跳回较远的照片时可能需要重新解码。[查看内存和切图速度对照](docs/benchmarks/cache-reclamation.md)
 
 ![Alpha RAW Viewer 双图对比。左侧固定组封面，右侧蓝框标出当前候选照片。](docs/images/compare.png)
 
@@ -99,9 +101,11 @@
 
 应用采用 C++20、Win32 和 Direct3D 11，另提供软件渲染。浏览大图时会使用内存和显存缓存解码结果。
 
-本地打包的 ZIP 为 3,000,328 字节，较 3.1.0 增加 0.15%。24 项自动测试通过。与 3.1.0 对照，原有 74 份原片的 222 份解码结果和 80 张外观查找表逐字节一致。影石三份实拍 DNG 的快速预览解码耗时中位数降低 44% 到 49%。
+同机对照中，连续浏览 240 次时，进程工作集峰值从 11.10 GiB 降至 1.99 GiB。千张图库停留 15 秒后，工作集从 8.11 GiB 降至 1.45 GiB。首次可见画面的 P95 从 11.49 ms 降至 4.32 ms，4K 双图往返的 P95 从 3.17 ms 升至 3.42 ms。测试使用有重复内容的样片副本，实际表现取决于照片、硬件与后台负载。
 
-最新结果见 [3.1.1 回归报告](docs/benchmarks/3.1.1.md)，包含实拍 DNG 的逐轮计时、原有品牌的逐像素对照和三组图库的切图测试。也可查看 [3.1.0 多品牌回归报告](docs/benchmarks/3.1.0.md)及 [3.0.0 三品牌回归报告](docs/benchmarks/3.0.0.md)。
+[3.1.2 缓存测试](docs/benchmarks/cache-reclamation.md)包含 CPU、内存和显存占用、停留后的按键延迟、慢帧及内存检查结果。缓存改动通过 24 项常规测试和 24 项地址检查。77 份实拍 RAW 的 231 个解码结果和 80 张外观查找表均与基准一致。
+
+历史报告包括 [3.1.1 影石 DNG 与切图测试](docs/benchmarks/3.1.1.md)、[3.1.0 多品牌测试](docs/benchmarks/3.1.0.md)和 [3.0.0 三品牌测试](docs/benchmarks/3.0.0.md)。
 
 [影石样片清单](tools/insta360-samples.csv)列出文件名、校验值和原作者的分享页。这三份文件仅在本机查看和验证，程序和脚本均不分发。
 
@@ -126,6 +130,12 @@ Set-Location AlphaRawViewer
 
 ```powershell
 .\tools\build.ps1 -Test
+```
+
+完成构建后，用 Windows x64 版 Python 运行[限额复测工具](tools/check-cache.py)，可用自动生成的小图检查 8 轮缓存回收。工具会显示结果目录，并记录进程和整机 CPU、工作集、私有提交及系统剩余提交额度。内存限制只对测试进程生效。
+
+```powershell
+python .\tools\check-cache.py .\build\win64
 ```
 
 用 `-Extended` 获取 74 份公开样片并校验 SHA-256。影石实拍测试使用另行准备的三份 DNG，按来源页的使用范围获取后放入 `build\insta360`，保留文件名。脚本只核验这些本地文件，三份齐全时构建会启用 `insta360_cameras`。在同一目录放入同拍的 `IMG_20240902_172656_049.jpg`，还能复测 Ace Pro 2 的 RAW / JPEG 切换。只取原三品牌的 48 份样片可用 `-AllBrands`，只取索尼的 30 份可用 `-AllSony`。文件写入测试在临时目录中进行。可通过 `-BuildRoot` 指定构建缓存目录。
