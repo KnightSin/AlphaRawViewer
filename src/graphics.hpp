@@ -30,13 +30,10 @@ struct DeviceInit {
 DeviceInit prepareGraphics(bool forceSoftware=false);
 
 class Graphics {
-    friend struct GraphicsFixture;
     struct Surface {
         ComPtr<ID3D11ShaderResourceView> view;
-        int w=0,h=0;
         size_t bytes=0;
         uint64_t stamp=0;
-        std::list<uint64_t>::iterator position;
     };
     struct Small {
         ComPtr<ID2D1Bitmap> bitmap;
@@ -81,14 +78,9 @@ class Graphics {
     ComPtr<IDWriteFactory> write_;
     std::map<int,ComPtr<IDWriteTextFormat>> formats_;
     std::unordered_map<uint64_t,Surface> images_;
-    struct TextureCache {
-        std::list<uint64_t> lru;
-        size_t bytes=0;
-    };
-    TextureCache previews_,details_;
     std::unordered_map<uint64_t,Small> thumbs_;
     std::list<uint64_t> recency_;
-    uint64_t stamp_=0,frames_=0;
+    uint64_t stamp_=0;
     size_t used_=0, limit_=512*MiB;
     Lookup grade_,display_;
     bool warp_=false;
@@ -96,7 +88,6 @@ class Graphics {
     int width_=0,height_=0;
     float dpi_=96;
     void pipeline();
-    void evict(TextureCache&,Surface* replacement=nullptr);
     ID3D11ShaderResourceView* upload(const Frame& f);
     void lookup(Lookup& dest,const CubePtr& lut);
     ID2D1SolidColorBrush* ink(Ink c,float alpha=1);
@@ -114,8 +105,7 @@ public:
     Box bounds() const { return {0,0,width_/scale(),height_/scale()}; }
     void resize(int width,int height,float dpi);
     void clear();
-    void warm(const FramePtr&,bool uploadMissing=true);
-    bool trimIdle(bool keepThumbs=false);
+    void warm(const FramePtr&);
     void image(const Frame& f,Box dest,Box clip,const CubePtr& grade={},const CubePtr& monitor={},Projection map={});
     bool requestHistogram(const Frame& f,Box roi,const CubePtr& grade,uint64_t revision,int stride,Projection map={});
     bool pendingHistogram() const;

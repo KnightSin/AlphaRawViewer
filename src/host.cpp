@@ -299,7 +299,7 @@ LRESULT Native::message(UINT msg,WPARAM w,LPARAM l) {
         if(w==deviceTimer){startGraphics();return 0;}
         if(w==frameTimer){drawSoon();return 0;}
         if(w==monitorTimer)updateDisplay();
-        else if(w==workTimer) {if(view.tick(gpu_.get()))drawSoon();timer();}
+        else if(w==workTimer) {if(view.tick())drawSoon();timer();}
         return 0;
     case wakeMessage:
         if(view.tick())drawSoon();
