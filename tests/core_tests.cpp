@@ -1,4 +1,5 @@
 #include "core.hpp"
+#include "loader.hpp"
 #include <iostream>
 #include <fstream>
 #include <random>
@@ -86,6 +87,164 @@ void basicFiles(const fs::path& tmp) {
     save(bad,Bytes{'I','I',42,0,8,0,0,0,255,255});
     reject([&]{inspect(bad);});
 }
+void imageCache(const fs::path& tmp) {
+    // Four 4 MiB images exercise size limits without camera fixtures.
+    std::array<PhotoPtr,4> photos;
+    for(int i=0;i<4;i++){
+        auto path=tmp/std::format("cache-{}.jpg",i);
+        save(path,jpeg(1024,1024,i));
+        photos[i]=inspect(path);
+    }
+    ImagePool pool([]{},32*MiB);
+    auto wait=[&](auto ready){
+        auto end=Clock::now()+5s;
+        while(!ready() && Clock::now()<end)std::this_thread::sleep_for(1ms);
+        CHECK(ready());
+    };
+    auto load=[&](int i,Quality q){
+        pool.demand({{photos[i],q}});
+        wait([&]{return !pool.queued();});
+        CHECK(pool.get(photos[i],q).frame);
+    };
+    pool.demand({{photos[0],Quality::Full,true}});
+    CHECK(!pool.queued() && !pool.get(photos[0],Quality::Full).ready());
+    for(int i=0;i<4;i++)load(i,Quality::Fast);
+    load(0,Quality::Full);load(1,Quality::Full);
+    CHECK(pool.get(photos[0],Quality::Full).frame);
+    load(2,Quality::Full);
+    CHECK(!pool.get(photos[1],Quality::Full).ready());
+    CHECK(pool.get(photos[0],Quality::Full).frame);
+    CHECK(pool.bytes()==24*MiB);
+    for(auto& photo:photos)CHECK(pool.get(photo,Quality::Fast).frame);
+
+    // The current comparison and its lookahead can exceed the idle target.
+    std::vector<Need> visible{{photos[0],Quality::Full},{photos[2],Quality::Full},
+                             {photos[0],Quality::Fast},{photos[1],Quality::Fast},{photos[2],Quality::Fast}};
+    pool.demand(visible);
+    auto starts=pool.starts();
+    // A renderer may still be reading pixels while the worker evicts a
+    // cache entry. Only the last owner may free them.
+    auto displayed=pool.get(photos[3],Quality::Fast).frame;
+    CHECK(displayed && !displayed->pixels.empty());
+    std::weak_ptr<const Frame> retired=displayed;
+    auto pixel=displayed->pixels.back();
+    pool.trimIdle();
+    wait([&]{return pool.bytes()<=20*MiB;});
+    CHECK(pool.bytes()==20*MiB && !pool.get(photos[3],Quality::Fast).ready());
+    CHECK(displayed->pixels.back()==pixel);
+    displayed.reset();
+    wait([&]{return retired.expired();});
+    for(auto& need:visible)CHECK(pool.get(need.photo,need.quality).frame);
+    pool.demand(visible);
+    CHECK(pool.starts()==starts && !pool.queued());
+    load(3,Quality::Fast);
+    CHECK(pool.bytes()==24*MiB);
+
+    // RAW-only previews share the develop lane, but failed lookups must
+    // leave the LRU for the requested quality when retrying a file.
+    auto missing=std::make_shared<Photo>(*photos[0]);
+    missing->path=tmp/L"missing.ARW";missing->cache+="missing";missing->meta.rawPreviewOnly=true;
+    pool.demand({{missing,Quality::Thumb},{missing,Quality::Fast},{missing,Quality::Full}});
+    wait([&]{return !pool.queued();});
+    for(auto q:{Quality::Thumb,Quality::Fast,Quality::Full})CHECK(!pool.get(missing,q).error.empty());
+    pool.clearFailures();
+    for(auto q:{Quality::Thumb,Quality::Fast,Quality::Full})CHECK(!pool.get(missing,q).ready());
+    CHECK(pool.bytes()==24*MiB);
+
+    // A busy grid trims off-screen photos but keeps its whole thumbnail
+    // cache. A later idle trim spans multiple batches and protects demand.
+    std::vector<Need> thumbs;
+    auto grid=[&](int count){
+        while(int(thumbs.size())<count){
+            auto path=tmp/std::format("grid-{}.jpg",thumbs.size());
+            save(path,jpeg(256,256,int(thumbs.size())));
+            thumbs.push_back({inspect(path),Quality::Thumb});
+        }
+        pool.demand(thumbs);
+        wait([&]{return !pool.queued();});
+        pool.demand({thumbs.front()});
+    };
+    grid(20);
+    pool.trimIdle(true);
+    wait([&]{return pool.bytes()<=17*MiB;});
+    CHECK(pool.bytes()==17*MiB);
+    for(auto& need:thumbs)CHECK(pool.get(need.photo,need.quality).frame);
+    grid(100);
+    CHECK(pool.bytes()>=25*MiB);
+    starts=pool.starts();
+    pool.trimIdle();
+    wait([&]{return pool.bytes()<=12*MiB;});
+    CHECK(pool.get(thumbs.front().photo,Quality::Thumb).frame && pool.starts()==starts);
+
+    // Shutdown may race with queued decodes and a second reclamation batch.
+    // Neither queued work nor the worker threads may outlive the pool.
+    std::weak_ptr<const Frame> last;
+    {
+        ImagePool closing([]{},32*MiB);
+        closing.demand({thumbs.front()});
+        wait([&]{return !closing.queued();});
+        last=closing.get(thumbs.front().photo,Quality::Thumb).frame;
+        CHECK(!last.expired());
+        closing.demand(thumbs);
+        closing.trimIdle();
+        closing.stop();
+    }
+    CHECK(last.expired());
+
+    // demand() must preserve request priority in each bucket's LRU so the
+    // current photo survives ahead of lower-priority neighbours. keepOnly must
+    // protect cached entries without blocking later non-keepOnly requests,
+    // duplicate prefetch() calls must not start duplicate decodes, and
+    // thumb-only demands must not cancel Trim::Grid.
+    {
+        ImagePool ordered([]{},32*MiB);
+        ordered.demand({{photos[0],Quality::Full},{photos[1],Quality::Full}});
+        wait([&]{return !ordered.queued();});
+        CHECK(ordered.get(photos[1],Quality::Full).frame);
+        ordered.demand({{photos[0],Quality::Full},{photos[1],Quality::Full}});
+        ordered.demand({{photos[2],Quality::Full}});
+        wait([&]{return !ordered.queued();});
+        CHECK(ordered.get(photos[0],Quality::Full).frame);
+        CHECK(!ordered.get(photos[1],Quality::Full).ready());
+        CHECK(ordered.get(photos[2],Quality::Full).frame);
+
+        auto before=ordered.starts();
+        ordered.demand({{photos[0],Quality::Full,true}});
+        ordered.trimIdle();
+        wait([&]{return ordered.bytes()<=4*MiB;});
+        CHECK(ordered.bytes()==4*MiB && ordered.get(photos[0],Quality::Full).frame);
+        CHECK(!ordered.get(photos[2],Quality::Full).ready() && ordered.starts()==before);
+
+        ordered.demand({{photos[1],Quality::Full,true},{photos[1],Quality::Full,false}});
+        wait([&]{return !ordered.queued();});
+        CHECK(ordered.get(photos[1],Quality::Full).frame);
+
+        auto fastBefore=ordered.starts()[int(Quality::Fast)];
+        ordered.prefetch(photos[3]);
+        ordered.prefetch(photos[3]);
+        wait([&]{return !ordered.queued() && ordered.get(photos[3],Quality::Fast).frame;});
+        CHECK(ordered.starts()[int(Quality::Fast)]==fastBefore+1);
+
+        ordered.demand({{photos[0],Quality::Fast},{photos[1],Quality::Fast},{photos[2],Quality::Fast}});
+        wait([&]{return !ordered.queued();});
+        std::vector<Need> page(thumbs.begin(),thumbs.begin()+20);
+        ordered.demand(page);
+        wait([&]{return !ordered.queued();});
+        ordered.trimIdle(true);
+        ordered.demand(page);
+        wait([&]{return ordered.bytes()<=17*MiB;});
+        CHECK(ordered.bytes()==17*MiB);
+        for(auto& need:page)CHECK(ordered.get(need.photo,need.quality).frame);
+
+        ordered.demand(thumbs);
+        wait([&]{return !ordered.queued();});
+        ordered.demand({thumbs.front()});
+        ordered.trimIdle();
+        ordered.demand(thumbs);
+        wait([&]{return !ordered.queued();});
+        for(auto& need:thumbs)CHECK(ordered.get(need.photo,need.quality).frame);
+    }
+}
 void samples(const fs::path& folder) {
     for(int i=6865; i<=6869;++i) {
         auto path=folder/std::format("{}.ARW",i);
@@ -126,6 +285,7 @@ int wmain(int argc,wchar_t** argv) {
     try {
         Temporary tmp;
         geometry(); basicFiles(tmp.dir);
+        if(argc==1) imageCache(tmp.dir);
         if(argc>1) samples(argv[1]);
         std::cout<<"PASS "<<total<<" assertions"<<std::endl;
         return 0;

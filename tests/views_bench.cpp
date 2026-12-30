@@ -63,7 +63,7 @@ struct Meter {
         CHECK(GlobalMemoryStatusEx(&ram));
         std::cout<<std::format("# {}, {} threads, {} MiB RAM, {} MiB image budget, {} MiB GPU texture budget\n",
             utf8(gpu.deviceName()),logical,ram.ullTotalPhys/MiB,m.images.limit()/MiB,gpu.budget()/MiB);
-        std::cout<<"phase,n,wall_ms,p50_ms,p95_ms,p99_ms,max_ms,over_16_67ms,cpu_pct,cores,gpu_3d_pct,private_peak_MiB,working_peak_MiB,local_vram_peak_MiB,private_end_MiB,working_end_MiB,local_vram_end_MiB,cache_end_MiB,io_read_MiB,io_write_MiB,thumb_jobs,fast_jobs,full_jobs,raw_jobs"<<std::endl;
+        std::cout<<"phase,n,wall_ms,p50_ms,p95_ms,p99_ms,max_ms,over_16_67ms,cpu_pct,cores,gpu_3d_pct,private_peak_MiB,working_peak_MiB,local_vram_peak_MiB,private_end_MiB,working_end_MiB,local_vram_end_MiB,cache_end_MiB,io_read_MiB,io_write_MiB,thumb_jobs,fast_jobs,full_jobs,raw_jobs,first_ms"<<std::endl;
     }
     template<class F> void run(std::string_view name,int count,F perform){
         std::vector<double> times;times.reserve(count);
@@ -99,6 +99,7 @@ struct Meter {
         peak.working=std::max(peak.working,now.working);
         peak.privateBytes=std::max(peak.privateBytes,now.privateBytes);
         peak.video=std::max(peak.video,now.video);
+        auto first=times.front();
         std::sort(times.begin(),times.end());
         auto q=[&](double frac){return times[size_t(std::ceil(frac*count))-1];};
         auto mib=[](uint64_t n){return double(n)/MiB;};
@@ -108,10 +109,97 @@ struct Meter {
             100*cores/logical,cores,usage,mib(peak.privateBytes),mib(peak.working),mib(peak.video),
             mib(now.privateBytes),mib(now.working),mib(now.video),mib(m.images.bytes()),mib(now.read-before.read),mib(now.write-before.write));
         for(size_t n=0;n<jobs.size();++n)std::cout<<","<<after[n]-jobs[n];
-        std::cout<<std::endl;
+        std::cout<<std::format(",{:.3f}",first)<<std::endl;
     }
 };
-void exercise(const fs::path& samples,int count,bool xmp){
+// Keep dispatching the view timer during a pause, just as the native host does.
+void idle(Meter& meter,PhotoView& ui){
+    auto& m=meter.m;
+    auto current=m.frame,fixed=m.otherFrame;
+    CHECK(current && !m.images.queued());
+    auto jobs=m.images.starts();
+    meter.run("idle_15s",1,[&](int){
+        auto end=Clock::now()+15s;
+        do{
+            auto delay=ui.timer();
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay?std::min(delay,100):100));
+            if(ui.tick(&meter.gpu))ui.render(meter.gpu,true);
+        }while(Clock::now()<end);
+    });
+    CHECK(m.frame==current && m.otherFrame==fixed && m.images.starts()==jobs);
+}
+void soak(const fs::path& samples,bool raw){
+    Temp scratch;
+    auto folder=scratch.path/L"gallery";
+    fs::create_directory(folder);
+    CHECK(fs::space(folder).available>10*GiB);
+    constexpr int count=80;
+    std::unordered_set<std::string> ids;
+    for(int i=0;i<count;++i){
+        auto dest=folder/std::format(L"DSC{:05}.ARW",i);
+        fs::copy_file(samples/(i%2?L"6868.ARW":L"6867.ARW"),dest);
+        CHECK(ids.insert(Input(dest).version().id).second);
+    }
+    Handle event(CreateEventW(nullptr,FALSE,FALSE,nullptr));CHECK(event);
+    Graphics gpu(nullptr,3840,2160,144);
+    Workspace m(scratch.path/L"db",[&]{SetEvent(event.get());});
+    PhotoView ui(m);
+    auto wait=[&](auto ready){
+        auto end=Clock::now()+35s;
+        for(;;){
+            ui.tick();
+            if(!m.issue.empty() || !m.warning.empty())throw Problem(utf8(m.issue)+utf8(m.warning));
+            if(ready())return;
+            if(Clock::now()>end)throw Problem("Timeout at "+std::to_string(m.index()));
+            WaitForSingleObject(event.get(),4);
+        }
+    };
+    m.open({folder/L"DSC00000.ARW",Source::Folder,{},false,false});
+    wait([&]{return !m.scanning && m.count()==count && m.frame;});
+    ui.render(gpu);gpu.finish();
+    Meter meter{m,gpu};meter.header();
+    auto quality=raw?Quality::Develop:Quality::Full;
+    for(int pass=1;pass<=3;++pass){
+        std::vector<double> visible;
+        meter.run(std::format("{}_pass_{}",raw?"develop":"embedded",pass),count,[&](int i){
+            if(raw && pass==1 && !i)ui.action({Command::Develop});
+            auto start=Clock::now();
+            m.select(i);
+            CHECK(m.developing()==raw && m.index()==i);
+            if(!raw){
+                // Measure the first visible preview separately from the
+                // intentional settle delay and the full-size histogram.
+                wait([&]{return bool(m.frame);});
+                ui.render(gpu);gpu.finish();
+                visible.push_back(ms(start));
+                CHECK(m.markable() && m.frame==m.images.get(m.item(i)->photo,m.frame->quality).frame);
+            }
+            wait([&]{return m.settled() && m.frame && m.frame->quality==quality;});
+            CHECK(m.frame==m.images.get(m.item(i)->photo,quality).frame);
+            CHECK(!m.frame->reducedRaw && m.frame->w==7008 && m.frame->h==4672);
+            ui.render(gpu,true);
+            CHECK(ui.histogram() && !ui.histogram()->sampled && ui.histogram()->count==7008*4672);
+        });
+        if(!visible.empty()){
+            std::sort(visible.begin(),visible.end());
+            std::cout<<std::format("# first_view_{},n={},p50_ms={:.3f},p95_ms={:.3f},max_ms={:.3f}",
+                pass,count,visible[count/2-1],visible[count*95/100-1],visible.back())<<std::endl;
+        }
+        wait([&]{return !m.images.queued();});
+    }
+    idle(meter,ui);
+    // An adjacent RAW should be ready on a machine with RAW prefetch.
+    meter.run("resume_4k",12,[&](int i){
+        int pos=count-2+i%2;
+        m.select(pos);
+        CHECK(m.index()==pos && m.frame);
+        if(raw && m.images.limit()>=4*GiB)CHECK(m.frame->quality==Quality::Develop);
+        ui.render(gpu,true);
+        CHECK(m.markable() && m.frame==m.images.get(m.item(pos)->photo,m.frame->quality).frame);
+    });
+    std::cout<<"# PASS 240 full-size "<<(raw?"RAW developments":"embedded previews")<<" and idle resume."<<std::endl;
+}
+void exercise(const fs::path& samples,int count,bool xmp,bool pause,int mixed){
     Temp scratch;
     auto folder=scratch.path/L"gallery";
     fs::create_directory(folder);
@@ -120,13 +208,13 @@ void exercise(const fs::path& samples,int count,bool xmp){
     for(int i=0;i<count;++i){
         // The extended run crosses the 768-entry GPU thumbnail cache. Use
         // smaller, complete 6869 files for the additional rows to bound disk use.
-        auto path=samples/std::format(L"{}.ARW",i<200?6865+i%5:6869);
+        auto path=samples/std::format(L"{}.ARW",i<mixed?6865+i%5:6869);
         bytes+=fs::file_size(path);
         files.push_back(path);
     }
     CHECK(fs::space(folder).available>bytes+8*GiB);
     std::unordered_set<std::string> ids;
-    std::cout<<std::format("# Preparing {} copies, {} bytes of public ILCE-7CM2 samples 6865..6869 (6869 beyond 200), no OS cache eviction",count,bytes)<<std::endl;
+    std::cout<<std::format("# Preparing {} copies, {} bytes of public ILCE-7CM2 samples 6865..6869 (6869 beyond {}), no OS cache eviction",count,bytes,mixed)<<std::endl;
     for(int i=0;i<count;++i){
         auto p=folder/std::format(L"DSC{:05}.ARW",i);
         fs::copy_file(files[i],p);
@@ -243,13 +331,16 @@ void exercise(const fs::path& samples,int count,bool xmp){
     });
     key(VK_HOME);key('C');settle();
     meter.run("raw_pair_4k_150pct",1,[&](int){
-        key('D');wait([&]{return m.frame && m.otherFrame && m.frame->quality==Quality::Develop &&
+        // Classic D switches to the single-photo view. Use the panel action
+        // so this measures two simultaneous developments with either keymap.
+        ui.action({Command::Develop});CHECK(m.split());
+        wait([&]{return m.frame && m.otherFrame && m.frame->quality==Quality::Develop &&
             m.otherFrame->quality==Quality::Develop;});ui.render(gpu);
     });
     key('G');settle();decoded=m.images.starts();
     warmGrid("grid_after_raw_4k_150pct",16);
-    key('E');key('D');settle();
-    if(m.state.develop){key('D');settle();}
+    key('E');ui.action({Command::Embedded});settle();
+    CHECK(!m.state.develop);
     auto started=m.images.starts();
     key('R');CHECK(m.quickCrop());ui.render(gpu);
     auto box=l.image;
@@ -306,14 +397,31 @@ void exercise(const fs::path& samples,int count,bool xmp){
         });
         CHECK(m.xmp.writes==2&&!m.problemCount());
     }
+    if(pause){
+        key(VK_HOME);key('C');settle();
+        CHECK(m.index()==1 && m.otherIndex()==0);
+        fixed=m.otherFrame;
+        idle(meter,ui);
+        meter.run("pair_resume_4k",120,[&](int i){move((i/6)%2==0);});
+    }
     auto start=Clock::now();m.shutdown();
     std::cout<<std::format("# PASS {} unique file identities. Worker stop request {:.3f} ms. Samples and DB are temporary.",ids.size(),ms(start))<<std::endl;
 }
 }
 int wmain(int argc,wchar_t**argv)try{
-    if(argc<2)throw Problem("Usage: c2_views_bench SAMPLES [count=200]");
+    if(argc<2)throw Problem("Usage: c2_views_bench SAMPLES [--soak | --browse | count=200 [--xmp] [--idle] [--compact]]");
+    if(argc==3 && std::wstring_view(argv[2])==L"--soak"){soak(argv[1],true);return 0;}
+    if(argc==3 && std::wstring_view(argv[2])==L"--browse"){soak(argv[1],false);return 0;}
     int count=argc>2?std::stoi(argv[2]):200;
     CHECK(count>=100 && count<=1000);
-    exercise(argv[1],count,argc>3&&std::wstring_view(argv[3])==L"--xmp");
+    bool xmp=false,pause=false;
+    int mixed=200;
+    for(int i=3;i<argc;i++){
+        if(std::wstring_view(argv[i])==L"--xmp")xmp=true;
+        else if(std::wstring_view(argv[i])==L"--idle")pause=true;
+        else if(std::wstring_view(argv[i])==L"--compact")mixed=80;
+        else throw Problem("Unknown benchmark option");
+    }
+    exercise(argv[1],count,xmp,pause,mixed);
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<std::endl;return 1;}

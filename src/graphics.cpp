@@ -150,40 +150,94 @@ uint64_t Graphics::localVideoBytes() const {
 void Graphics::clear() {
     static const float bg[]{9/255.f,11/255.f,14/255.f,1};
     ctx_->ClearRenderTargetView(view_.Get(),bg);
-    if(!warp_ && adapter_ && (stamp_%90==0)) {
+    if(!warp_ && adapter_ && frames_++%90==0) {
         DXGI_QUERY_VIDEO_MEMORY_INFO info{};
         if(SUCCEEDED(adapter_->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)) && info.Budget>0) {
             auto remaining=info.Budget>info.CurrentUsage?info.Budget-info.CurrentUsage:0;
-            limit_=std::clamp<size_t>((remaining+used_)/4,256*MiB,8*GiB);
+            auto available=std::min<uint64_t>(info.Budget,remaining+used_);
+            limit_=std::clamp<size_t>(size_t(available/4),256*MiB,8*GiB);
         }
     }
-    ++stamp_;
+}
+void Graphics::evict(TextureCache& cache,Surface* replacement) {
+    auto it=images_.find(cache.lru.back());
+    // Same-sized photographs can reuse the retiring texture and its mip chain.
+    // UpdateSubresource and GenerateMips below replace every level in order.
+    auto& old=it->second;
+    if(replacement && !replacement->view && old.w==replacement->w && old.h==replacement->h)
+        replacement->view=std::move(old.view);
+    used_-=it->second.bytes;
+    cache.bytes-=it->second.bytes;
+    cache.lru.pop_back();
+    images_.erase(it);
+}
+bool Graphics::trimIdle(bool keepThumbs) {
+    // D3D resources belong to the render thread. Bound each batch and leave
+    // room for the last comparison, a survey page and the warm neighbours.
+    auto until=Clock::now()+(keepThumbs?250us:2ms);
+    do {
+        if(details_.lru.size()>3)evict(details_);
+        else if(previews_.lru.size()>16 && previews_.bytes>256*MiB)evict(previews_);
+        else if(!keepThumbs && thumbs_.size()>256){
+            thumbs_.erase(recency_.back());
+            recency_.pop_back();
+        }else{
+            // There may be no subsequent Present for minutes. Submit the
+            // deferred releases before the first keypress after the pause.
+            ctx_->Flush();
+            return false;
+        }
+    }while(Clock::now()<until);
+    return true;
 }
 ID3D11ShaderResourceView* Graphics::upload(const Frame& f) {
-    if(auto it=images_.find(f.serial);it!=images_.end()) {it->second.stamp=++stamp_;return it->second.view.Get();}
+    if(auto it=images_.find(f.serial);it!=images_.end()) {
+        auto& hit=it->second.detail?details_:previews_;
+        it->second.stamp=++stamp_;
+        hit.lru.splice(hit.lru.begin(),hit.lru,it->second.position);
+        return it->second.view.Get();
+    }
+    bool detail=f.quality==Quality::Full || (f.quality==Quality::Develop && !f.reducedRaw);
+    auto& cache=detail?details_:previews_;
     Surface s;
+    s.w=f.w;s.h=f.h;
+    s.detail=detail;
     s.stamp=++stamp_;
     s.bytes=f.size()*4/3;
+    // Leave fast browsing free to use the adapter's dynamic budget. A
+    // smaller fixed ceiling here causes repeated uploads on long sweeps.
+    if(detail)while(!cache.lru.empty() && cache.bytes+s.bytes>2*GiB)evict(cache,&s);
     while(!images_.empty() && used_+s.bytes>limit_) {
-        auto oldest=std::min_element(images_.begin(),images_.end(),[](auto& a,auto& b){return a.second.stamp<b.second.stamp;});
-        used_-=oldest->second.bytes;
-        images_.erase(oldest);
+        auto earlier=[&](const TextureCache& c){return images_.at(c.lru.back()).stamp;};
+        bool full=previews_.lru.empty() || (!details_.lru.empty() && earlier(details_)<earlier(previews_));
+        evict(full?details_:previews_,&s);
     }
-    D3D11_TEXTURE2D_DESC d{};
-    d.Width=f.w; d.Height=f.h;d.MipLevels=0;d.ArraySize=1;d.Format=format;
-    d.SampleDesc.Count=1; d.Usage=D3D11_USAGE_DEFAULT;
-    d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
-    d.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
-    ComPtr<ID3D11Texture2D> texture;
-    verify(gpu_->CreateTexture2D(&d,nullptr,&texture),"照片纹理");
+    ComPtr<ID3D11Resource> texture;
+    if(s.view)s.view->GetResource(&texture);
+    else{
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=f.w; d.Height=f.h;d.MipLevels=0;d.ArraySize=1;d.Format=format;
+        d.SampleDesc.Count=1; d.Usage=D3D11_USAGE_DEFAULT;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        d.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        ComPtr<ID3D11Texture2D> fresh;
+        verify(gpu_->CreateTexture2D(&d,nullptr,&fresh),"照片纹理");
+        texture=std::move(fresh);
+        verify(gpu_->CreateShaderResourceView(texture.Get(),nullptr,&s.view),"照片取样");
+    }
     ctx_->UpdateSubresource(texture.Get(),0,nullptr,f.pixels.data(),UINT(f.w*4),0);
-    verify(gpu_->CreateShaderResourceView(texture.Get(),nullptr,&s.view),"照片取样");
     ctx_->GenerateMips(s.view.Get());
-    used_+=s.bytes;
-    return images_.emplace(f.serial,std::move(s)).first->second.view.Get();
+    auto& surface=images_.emplace(f.serial,std::move(s)).first->second;
+    cache.lru.push_front(f.serial);
+    surface.position=cache.lru.begin();
+    cache.bytes+=surface.bytes;
+    used_+=surface.bytes;
+    return surface.view.Get();
 }
-void Graphics::warm(const FramePtr& frame) {
-    if(frame && !images_.contains(frame->serial) && frame->size()<limit_/4) upload(*frame);
+void Graphics::warm(const FramePtr& frame,bool uploadMissing) {
+    // Only new uploads need the size guard. A hit just refreshes recency,
+    // even when the adapter budget shrank after the texture was created.
+    if(frame && ((uploadMissing && frame->size()<limit_/4) || images_.contains(frame->serial)))upload(*frame);
 }
 void Graphics::lookup(Lookup& dest,const CubePtr& lut) {
     if(!lut || dest.serial==lut->serial) return;

@@ -402,23 +402,28 @@ void Workspace::demand() {
         if(auto other=otherPhoto()){
             tasks.push_back({other,Quality::Fast});
             if(wantsRaw(other))tasks.push_back({other,Quality::Develop});
-            // Keep a settled reference resident during a burst, but don't start a
-            // new full JPEG decode for every transient switch through comparison.
+            // Keep a settled or in-flight reference full preview during a burst,
+            // without starting a new full JPEG decode for transient switches.
             if((!other->meta.raw || other->meta.fullPreview) &&
-               (detailed_ || state.zoom>0 || images.get(other,Quality::Full).frame) &&
                (!wantsRaw(other) || !images.get(other,Quality::Develop).frame))
-                tasks.push_back({other,Quality::Full});
+                tasks.push_back({other,Quality::Full,!(detailed_ || state.zoom>0)});
         }
         if(detailed_ || state.zoom>0 || developing()) {
             if(developing()) tasks.push_back({p,Quality::Develop});
             if((!p->meta.raw || p->meta.fullPreview) && (!developing() || !images.get(p,Quality::Develop).frame))
                 tasks.push_back({p,Quality::Full});
+        }else{
+            // Don't cancel the previous neighbour's full-size preview when
+            // it becomes current, only to restart it after the settle delay.
+            tasks.push_back({p,Quality::Full,true});
+            if(auto next=item(index_+direction_))tasks.push_back({next->photo,Quality::Full,true});
         }
         auto add=[&](int delta,Quality q){
             if(auto v=item(index_+direction_*delta)){
                 const auto& meta=v->photo->meta;
                 if(meta.rawPreviewOnly && q==Quality::Fast && std::abs(delta)>1)return;
-                if(q==Quality::Full && meta.raw && !meta.fullPreview)return;
+                if(q==Quality::Full && meta.raw && (!meta.fullPreview ||
+                   (wantsRaw(v->photo) && images.get(v->photo,Quality::Develop).frame)))return;
                 if(q!=Quality::Fast && uint64_t(meta.width)*meta.height*4>images.limit()/8)return;
                 tasks.push_back({v->photo,q});
             }

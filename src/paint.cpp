@@ -96,19 +96,18 @@ void Graphics::text(std::wstring_view label,Box r,float size,Ink c,Align align,b
 void Graphics::thumb(const Frame& f,Box dest,float alpha,Projection map) {
     if(!dest.valid()) return;
     size_t capacity=warp_?384:std::clamp<size_t>(limit_/(2*MiB),384,2048);
-    if(!thumbs_.contains(f.serial)){
+    auto it=thumbs_.find(f.serial);
+    if(it==thumbs_.end()){
         while(recency_.size()>=capacity){
             thumbs_.erase(recency_.back());recency_.pop_back();
         }
-        recency_.push_front(f.serial);
-        thumbs_[f.serial].position=recency_.begin();
-    }
-    auto& cached=thumbs_.at(f.serial);
-    if(!cached.bitmap) {
+        ComPtr<ID2D1Bitmap> bitmap;
         auto props=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),96,96);
-        verify(paint_->CreateBitmap({UINT32(f.w),UINT32(f.h)},f.pixels.data(),UINT32(f.w)*4,&props,&cached.bitmap),"缩略图");
-    }
-    recency_.splice(recency_.begin(),recency_,cached.position);
+        verify(paint_->CreateBitmap({UINT32(f.w),UINT32(f.h)},f.pixels.data(),UINT32(f.w)*4,&props,&bitmap),"缩略图");
+        recency_.push_front(f.serial);
+        it=thumbs_.emplace(f.serial,Small{std::move(bitmap),recency_.begin()}).first;
+    }else recency_.splice(recency_.begin(),recency_,it->second.position);
+    auto& cached=it->second;
     auto w=float(f.w),h=float(f.h);
     if(map!=Projection{}){
         auto o=map.project(0,0),x=map.project(1,0),y=map.project(0,1);

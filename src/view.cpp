@@ -130,6 +130,27 @@ void PhotoView::updateImage() {
 }
 void PhotoView::invalidateDevice(){
     hist_.reset();histFrame_=0;histWaiting_=false;
+    idleTrim_={};
+    gridTrim_=m.state.grid?Reclaim{Clock::now()+8s}:Reclaim{};
+}
+void PhotoView::reclaim(Graphics& device,bool keepThumbs){
+    auto& work=keepThumbs?gridTrim_:idleTrim_;
+    if(!work.started){
+        // A jump or direction change can leave nearby photos behind distant
+        // ones in the LRU. Touch cached neighbours, never decode or upload.
+        if(!m.state.survey && m.selected()){
+            for(int i=24;i>0;--i){
+                device.warm(m.neighbor(i),false);
+                device.warm(m.neighbor(-i),false);
+            }
+            device.warm(m.neighbor(0),false);
+            device.warm(m.otherFrame,false);
+            device.warm(m.frame,false);
+        }
+        m.images.trimIdle(keepThumbs);
+    }
+    work.started=device.trimIdle(keepThumbs);
+    work.at=work.started?Clock::now()+20ms:Clock::time_point{};
 }
 void PhotoView::updateHistogram(bool wait) {
     auto grade=m.applied();
@@ -213,6 +234,12 @@ void PhotoView::render(Graphics& graphics,bool sync) {
         g().warm(m.neighbor(1));
         g().warm(m.neighbor(-1));
     }
+    auto now=Clock::now();
+    idleTrim_={now+8s};
+    // Scrolling keeps the contact sheet busy, but no full-size photo has
+    // been used for eight seconds. Retire only those caches after Present.
+    if(!m.state.grid)gridTrim_=idleTrim_;
+    else if(gridTrim_.at!=Clock::time_point{} && now>=gridTrim_.at)reclaim(graphics,true);
 }
 
 namespace {

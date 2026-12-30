@@ -121,6 +121,11 @@ class PhotoView {
     std::optional<Histogram> hist_;
     bool histWaiting_=false,hoverReady_=false;
     Clock::time_point tipTime_{};
+    struct Reclaim {
+        Clock::time_point at{};
+        bool started=false;
+    } idleTrim_,gridTrim_;
+    void reclaim(Graphics&,bool keepThumbs);
     std::wstring searchInput_;
     bool selectAll_=false;
     int caret_=0;
@@ -196,7 +201,7 @@ public:
     bool key(unsigned key,bool ctrl,bool shift,bool repeated=false,bool alt=false,bool caps=false);
     void capsState(bool enabled){autoAdvance_=m.state.classic&&enabled;}
     void input(std::wstring_view);
-    bool tick();
+    bool tick(Graphics* timerDevice=nullptr);
     int timer() const;
     bool dragging() const {return drag_!=Drag::Idle;}
     bool resizingBar() const {return drag_==Drag::Scroll;}

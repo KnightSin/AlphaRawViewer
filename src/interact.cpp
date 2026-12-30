@@ -157,7 +157,7 @@ void PhotoView::action(Action command) {
     }
     if(m.filter.query.empty()&&!searchInput_.empty()) {searchInput_.clear();caret_=0;selectAll_=false;}
 }
-bool PhotoView::tick() {
+bool PhotoView::tick(Graphics* timerDevice) {
     bool changed=m.tick();
     if(drag_==Drag::Roi && !sameRegionPhoto()){cancelDrag();changed=true;}
     if(cropPopup_.open() && (!m.frame||m.state.grid||m.split()||
@@ -165,13 +165,24 @@ bool PhotoView::tick() {
         dismissCropMenu();changed=true;
     }
     if(tipTime_!=never && Clock::now()>=tipTime_) {hoverReady_=true;tipTime_=never;changed=true;}
+    // Only service idle work from the window timer, never along the input
+    // or paint path. A new render cancels any remaining batches.
+    if(timerDevice && idleTrim_.at!=never && Clock::now()>=idleTrim_.at){
+        if(changed || histWaiting_ || dragging() || m.scanning || m.images.queued()){
+            idleTrim_={Clock::now()+1s};
+        }else{
+            gridTrim_={};
+            reclaim(*timerDevice,false);
+        }
+    }
     return changed||histWaiting_;
 }
 int PhotoView::timer() const {
     int ms=m.timer();
     auto shortest=[&](int n){if(!ms||n<ms)ms=n;};
     if(histWaiting_)shortest(10);
-    if(tipTime_!=never)shortest(std::max(1,int(std::chrono::duration_cast<std::chrono::milliseconds>(tipTime_-Clock::now()).count())));
+    for(auto t:{tipTime_,idleTrim_.at})if(t!=never)
+        shortest(std::max(1,int(std::chrono::duration_cast<std::chrono::milliseconds>(t-Clock::now()).count())));
     return ms;
 }
 bool PhotoView::handCursor(float x,float y) const {
