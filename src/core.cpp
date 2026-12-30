@@ -110,16 +110,21 @@ Input::Input(const fs::path& path) {
     BY_HANDLE_FILE_INFORMATION info{};
     if(GetFileType(h.get())!=FILE_TYPE_DISK || !GetFileInformationByHandle(h.get(),&info) ||
        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) throw Problem("无法读取文件属性");
-    version_.size = (uint64_t(info.nFileSizeHigh)<<32) | info.nFileSizeLow;
-    version_.write = ticks(info.ftLastWriteTime);
-    version_.created = ticks(info.ftCreationTime);
+    version_=fileVersion(info,path);
+}
+FileVersion fileVersion(const BY_HANDLE_FILE_INFORMATION& info,const fs::path& path){
+    FileVersion version;
+    version.size = (uint64_t(info.nFileSizeHigh)<<32) | info.nFileSizeLow;
+    version.write = ticks(info.ftLastWriteTime);
+    version.created = ticks(info.ftCreationTime);
     const uint64_t id = (uint64_t(info.nFileIndexHigh)<<32) | info.nFileIndexLow;
     // A creation time protects against a recycled file reference after deletion.
     if (info.dwVolumeSerialNumber && id) {
-        version_.id = std::format("{:08x}.{:016x}.{:016x}",info.dwVolumeSerialNumber,id,version_.created);
+        version.id = std::format("{:08x}.{:016x}.{:016x}",info.dwVolumeSerialNumber,id,version.created);
     } else {
-        version_.id=std::format("p:{}:{:x}:{:x}",utf8(lower(path.native())),version_.created, version_.size);
+        version.id=std::format("p:{}:{:x}:{:x}",utf8(lower(path.native())),version.created, version.size);
     }
+    return version;
 }
 Bytes Input::read(uint64_t off,size_t count) const {
     if(off>version_.size || count>version_.size-off || count>512*MiB) throw Problem("文件长度或偏移无效");
@@ -339,8 +344,10 @@ bool earlier(const PhotoPtr& a,const PhotoPtr& b) {
     const auto& l=a->meta; const auto& r=b->meta;
     if (l.when.empty()!=r.when.empty()) return !l.when.empty();
     if(l.when!=r.when) return l.when<r.when;
-    if(l.subSecond!=r.subSecond) return l.subSecond<r.subSecond;
-    if(l.when.empty() && a->file.write!=b->file.write) return a->file.write < b->file.write;
+    if(l.fraction()!=r.fraction()) return l.fraction()<r.fraction();
+    if(l.burstId!=r.burstId)return l.burstId<r.burstId;
+    if(l.when.empty()&&l.burstId<0&&a->file.write!=b->file.write)return a->file.write<b->file.write;
+    if(l.sequence!=r.sequence)return l.sequence<r.sequence;
     return a->path.native()<b->path.native();
 }
 int64_t Meta::captureTimeMs() const {

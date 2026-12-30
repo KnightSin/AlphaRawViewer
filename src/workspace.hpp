@@ -8,19 +8,19 @@
 
 namespace c2 {
 enum class Command {
-    None,Menu,FolderMenu,OpenFolder,OpenFile,Recent,Library,Refresh,Stop,Retry,Help,Minimize,Maximize,Close,Fullscreen,
+    None,Menu,MenuTab,FolderMenu,Subfolders,OpenFolder,OpenFile,Recent,Library,Refresh,Stop,Retry,Help,Minimize,Maximize,Close,Fullscreen,
     Grid,Single,SideBySide,PairWith,SwitchSide,SwapSides,Promote,GridLarger,GridSmaller,Sidebar,Strip,Raw,Jpeg,Embedded,Develop,Fit,Actual,PinZoom,Area,Hand,Focus,Jump,Lock,
     Prev,Next,First,Last,Select,Enter,ClearArea,Search,ClearSearch,ResetFilter,FlagFilter,StarsFilter,ColorFilter,PairFilter,
     Flag,Stars,Color,StepStars,StepFlag,Undo,Redo,Look,Preset,LoadCube,ClearCube,ResetGrade,Compare,Backup,Restore,DataFolder,Reveal,
     Back,More,TogglePanel,Sort,HistChannel,CopyName,
     RatioLock,RatioMenu,RatioPreset,RatioFlip,RatioField,RatioApply,HistScope,ExitArea,CropPreview,CropFrame,
     GuideMenu,CropGuide,RotateCrop,StraightenPreview,
-    KeyLayout,HelpPage,Survey,QuickAdd,QuickShow,QuickClear,ToggleFilters,FilterBar,
-    AllPanels,Toolbar,Lights,InfoOverlay,GridStyle,ScreenPreview,ScreenClean,ScreenNormal,
-    StackMenu,StackSettings,StackToggle,StackAuto,StackInterval,StackExpand,StackCollapse,StackGroup,StackDissolve,
+    KeyLayout,HelpPage,Survey,ToggleFilters,FilterBar,
+    AllPanels,Toolbar,Lights,InfoOverlay,GridStyle,GridDetails,ScreenPreview,ScreenClean,ScreenNormal,
+    StackMenu,StackSettings,StackToggle,StackAuto,StackMode,StackInterval,StackReset,StackExpand,StackCollapse,StackGroup,StackDissolve,
     StackCover,StackCompare,StackSelect,StackRange,StackAddRange,ExtendRange,StackClear,
     SelectAll,SelectNone,DropActive,SelectFlagged,KeepFlagged,
-    MarkScope,SelectionMove,StackMove,MoveConfirm,MoveReveal,MoveRecover,
+    MarkScope,SelectionMove,MoveExisting,MoveScope,MoveSuggested,MoveConfirm,MoveReveal,MoveRecover,
     XmpRetry,PanelEdit,PanelClose,CopyTarget
 };
 struct Action {
@@ -34,7 +34,7 @@ enum class Guide { Thirds, Golden, Grid, Off, Count };
 enum class CropSync { Idle, Writing, Saved };
 struct ViewState {
     bool classic=true,toolbar=true,filterBar=true,panelsHidden=false,immersive=false,survey=false,gridStrip=false;
-    int lights=0,info=0,gridStyle=1;
+    int lights=0,info=0,gridStyle=1,simpleGridStyle=1;
     const wchar_t* unlockHint() const {return classic?L"防误标已开启，按 Ctrl+Alt+L 解锁":L"防误标已开启，按 L 解锁";}
     bool grid=false,panel=true,strip=true,focus=true,locked=false,hand=true;
     bool develop=false,compare=false,help=false,searching=false,reverse=false;
@@ -45,16 +45,25 @@ struct ViewState {
     Guide guide=Guide::Thirds;
     Box roi{};
     float roiAngle=0;
-    void resetRegion(){roi={};roiAngle=0;}
+    void resetRegion(){roi={};roiAngle=0;selection.localHistogram=false;}
     SelectionOptions selection;
-    // Initialize scope on tool transitions only. A manual override remains
-    // in effect during the gesture, ratio changes and history in this tool.
+    // Follow the first valid rectangle, unless the user explicitly chose full.
+    bool followRegion=false;
+    void syncRegionScope(){selection.localHistogram=!hand&&followRegion&&roi.valid();}
     void useHand(bool value){
         hand=value;
-        selection.localHistogram=!value;
+        followRegion=!value;
+        syncRegionScope();
     }
-    Box histogramRegion() const {return selection.localHistogram && !grid ? roi:Box{};}
     float zoom=0,cx=.5f,cy=.5f;
+    struct FocusReturn {float zoom,cx,cy;bool overlay,grid,survey;};
+    std::optional<FocusReturn> focusReturn;
+    void leaveFocus(bool restore=false){
+        if(!focusReturn)return;
+        focus=focusReturn->overlay;
+        if(restore){zoom=focusReturn->zoom;cx=focusReturn->cx;cy=focusReturn->cy;}
+        focusReturn.reset();
+    }
     int look=0,preset=0;
     CubePtr grade,custom,jpegGrade;
     // Lazily build only the additional looks actually used. A camera change
@@ -70,7 +79,7 @@ struct ViewState {
     void clearCameraGrades(){cameraGrades.fill({});}
     std::wstring customName;
     bool hasGrade() const {return look || preset || custom;}
-    void fit(){zoom=0;cx=cy=.5f;}
+    void fit(){leaveFocus();zoom=0;cx=cy=.5f;}
     void updateGrade(){
         clearCameraGrades();
         grade=makeGrade(look,preset,custom);
@@ -87,7 +96,7 @@ struct RecentFolder {
 };
 class Workspace {
     friend struct WorkspaceFixture;
-    enum class Change { Photo,Companion,Stars,Color,Flag,Create,Replace,Move,Resize,Rotate,Clear,Ratio,Preview,Files,Quick };
+    enum class Change { Photo,Companion,Stars,Color,Flag,Create,Replace,Move,Resize,Rotate,Clear,Ratio,Preview,Files };
     struct Position {
         PhotoPtr photo,peer;
         int hint=-1;
@@ -111,16 +120,18 @@ class Workspace {
     };
     struct Edit { Metadata before,after;unsigned fields; };
     struct BatchItem { PhotoPtr photo; Edit edit; };
+    struct MoveHistory {
+        MovePlan plan;
+        std::vector<fs::path> priorLinks;
+    };
     struct UndoEntry {
         Change kind;
         Position before,after;
         Mark oldMark,newMark;
         std::optional<std::pair<PreviewState,PreviewState>> preview;
-        std::shared_ptr<MovePlan> files;
+        std::shared_ptr<MoveHistory> files;
         std::shared_ptr<Edit> edit;
         std::vector<BatchItem> batch;
-        std::vector<std::string> quickIds;
-        bool added=false;
         bool changesMark() const {return bool(edit)||!batch.empty();}
         bool changesRegion() const {return kind>=Change::Create && kind<=Change::Ratio;}
     };
@@ -144,6 +155,7 @@ class Workspace {
     void acceptLut(LutJob&&);
     uint64_t sequence_=0;
     bool closing_=false,refreshing_=false,direct_=false;
+    bool listedSubfolders_=false; // Scope of the displayed list while a replacement scan is pending.
     std::vector<RecentFolder> recentFolders_;
     void rememberFolder();
     bool dirty_=false;
@@ -163,7 +175,6 @@ class Workspace {
     std::optional<Filter> pausedFilter_;
     std::vector<int> surveyIndices_;
     void updateSurvey();
-    void editQuick(bool clear,bool advance);
     std::unordered_map<std::string,Metadata> metadata_;
     void storeMetadata(const Photo&,const Metadata&);
     void inspectXmp(PhotoPtr,SyncOp);
@@ -178,8 +189,9 @@ class Workspace {
     void watchRatings();
     void receiveRatings();
     void stackAction(Action);
-    void relocateGroup(MovePlan&,bool reverse,bool replay);
-    void remapFiles(const MovePlan&,bool reverse);
+    void loadStackMode(StackMode mode);
+    void relocateGroup(MoveHistory&,bool reverse,bool replay);
+    void remapFiles(MoveHistory&,const MovePlan& before,bool reverse);
     void revealMember(const PhotoPtr&);
     void project();
     int index_=-1;
@@ -232,7 +244,12 @@ public:
     bool browsingRaw() const {
         return state.hand&&!state.grid&&!state.survey&&!split()&&raw()&&!jpeg_;
     }
-    bool hasViewableCrop() const;
+    Crop viewableCrop() const;
+    bool hasViewableCrop() const {return viewableCrop().valid();}
+    bool canUseLocalHistogram() const {
+        return frame && !state.grid && !state.survey && !split() &&
+            (state.hand?hasViewableCrop():state.roi.valid());
+    }
     std::optional<std::array<Box,4>> cropOutline() const;
     std::wstring_view cropProtection() const;
     float canvasAngle() const;
@@ -248,6 +265,7 @@ public:
     bool scanning=false,interrupted=false;
     int historyNotice=0; // -1 undo, +1 redo, 0 ordinary status
     fs::path currentFolder() const;
+    bool canToggleSubfolders() const {return browse.source!=Source::Library&&!browse.location.empty();}
     const auto& recentFolders() const {return recentFolders_;}
     bool openRecent(const RecentFolder& folder);
     FramePtr frame,otherFrame;

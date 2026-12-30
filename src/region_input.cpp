@@ -4,7 +4,8 @@
 namespace c2 {
 Grip PhotoView::gripAt(float x,float y) const {
     auto& s=m.state;
-    if(s.hand || s.grid || m.split() || s.help || cropPopup_.open() || !m.frame || !layout.canvas.contains(x,y))return {};
+    if(s.hand || s.grid || m.split() || s.help || menuOpen() || organizing() || folderPopup_ || cropPopup_.open() ||
+        !m.frame || !layout.canvas.contains(x,y))return {};
     auto box=layout.region(s.roi);
     auto grip=regionHit(box,x,y);
     if(box.valid()&&m.quickCrop()&&!s.locked){

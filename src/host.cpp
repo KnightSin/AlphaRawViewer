@@ -35,6 +35,7 @@ void Native::initialize() {
     trace("model");
     ui_=std::make_unique<PhotoView>(*model_);
     ui_->external=[this](Action action){command(action);};
+    ui_->pickMoveFolder=[this](const fs::path& start){return choose(Command::MoveExisting,start);};
     // Avoid serializing JPEG workers behind the driver's DLL loader lock.
     if(options_.request.location.empty())startGraphics();
     else SetTimer(window_,deviceTimer,80,nullptr);
@@ -197,7 +198,7 @@ LRESULT Native::hitTest(POINT p) {
         if(d&&l)return HTBOTTOMLEFT;if(d&&r)return HTBOTTOMRIGHT;
         if(l)return HTLEFT;if(r)return HTRIGHT;if(t)return HTTOP;if(d)return HTBOTTOM;
     }
-    if(!ui_||ui_->fullscreen||ui_->dragging()||model_->state.help)return HTCLIENT;
+    if(!ui_||ui_->fullscreen||ui_->dragging()||ui_->menuOpen()||model_->state.help)return HTCLIENT;
     float x=p.x*96/dpi_,y=p.y*96/dpi_;
     if(y<ui_->layout.bar.h){
         auto h=ui_->at(x,y);
@@ -366,14 +367,18 @@ LRESULT Native::message(UINT msg,WPARAM w,LPARAM l) {
             SetCursor(LoadCursorW(nullptr,cursor));return TRUE;
         }
         break;
-    case WM_CAPTURECHANGED:case WM_CANCELMODE:
+    case WM_CANCELMODE:view.dismissMainMenu();[[fallthrough]];
+    case WM_CAPTURECHANGED:
         view.cancelDrag();drawSoon();return 0;
     case WM_SETFOCUS:
         view.capsState(!options_.test&&(GetKeyState(VK_CAPITAL)&1)!=0);drawSoon();return 0;
     case WM_KILLFOCUS:
-        view.cancelDrag();view.dismissCropMenu();view.dismissFolderMenu();
+        view.cancelDrag();view.dismissCropMenu();view.dismissFolderMenu();view.dismissMainMenu();
         if(model_->state.compare)view.action({Command::Compare});
         drawSoon();return 0;
+    case WM_SYSKEYDOWN:
+        if(w!=VK_F10||pressed(VK_MENU))break;
+        [[fallthrough]];
     case WM_KEYDOWN:
         if(view.key(unsigned(w),pressed(VK_CONTROL),pressed(VK_SHIFT),(l&(1u<<30))!=0,pressed(VK_MENU),
                     !options_.test&&(GetKeyState(VK_CAPITAL)&1)!=0)) {

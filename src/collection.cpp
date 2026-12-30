@@ -8,11 +8,15 @@ void PhotoView::tile(int pos,Box r,bool grid) {
     auto p=item->photo;
     auto mark=m.marks.get(*p);
     auto thumbnail=m.thumb(pos);
-    float captionH=grid?(m.state.gridStyle==2?40.f:m.state.gridStyle?23.f:0.f):0.f;
+    float captionH=grid?layout.captionH:0.f;
     auto box=intersection({r.x,r.y,r.w,r.h+captionH},grid?layout.canvas:layout.film);
     if(!box.valid())return;
     Action a{Command::Select,pos};
     auto tip=p->path.filename().native();
+    const bool details=grid&&m.state.gridStyle==2;
+    auto& ex=p->meta;
+    bool timed=details&&ex.captureTimeMs()>=0;
+    if(details)tip+=timed?L"   ·   "+ex.when.substr(0,19):L"   ·   无拍摄时间";
     tip+=L"   ·   Shift 连选   ·   Ctrl 增减   ·   右键整理";
     hit(box,a,tip);
     bool over=hot(a),selected=m.index()==pos&&!m.deselected();
@@ -54,10 +58,6 @@ void PhotoView::tile(int pos,Box r,bool grid) {
         icon(mark.flag>0?Icon::Check:Icon::Close,right+9,r.y+14,13,mark.flag>0?green:red);
         right-=3;
     }
-    if(extras&&m.marks.inQuick(*p)){
-        g().circle(right-8,r.y+14,8,black);
-        g().circle(right-8,r.y+14,5,high);right-=19;
-    }
     if(extras&&!item->companion.empty() && right-29>r.x+nw+6) {
         g().fill({right-29,r.y+6,29,16},black,3,.8f);
         g().text(L"JPG",{right-29,r.y+6,29,16},9.5f,high,Align::Middle,true);
@@ -68,25 +68,40 @@ void PhotoView::tile(int pos,Box r,bool grid) {
     float stars=mark.stars*(grid?12.f:10.f);
     float y=grid?r.y+r.h+12:r.y+r.h-10;
     if(extras)g().text(name,{r.x+5,y-9,r.w-stars-12,18},grid?11.7f:10.2f,selected?high:0xc8cfdb,Align::Left,selected);
-    if(grid&&m.state.gridStyle==2){
-        auto& ex=p->meta;
-        g().text(ex.shutterText()+L"   "+ex.apertureText()+L"   ISO "+ex.isoText(),
-            {r.x+5,y+10,r.w-10,17},10.5f,mid);
+    if(details){
+        Box row{r.x+5,y+10,r.w-10,16};
+        auto exposure=ex.shutterText()+L"   "+ex.apertureText();
+        auto iso=L"ISO "+ex.isoText();
+        if(layout.narrowDetails){
+            if(timed)g().text(ex.when.substr(0,10),row,11,mid);
+            row.y+=16;
+            g().text(timed?ex.when.substr(11,8):L"无拍摄时间",row,11.5f,timed?high:mid);
+            row.y+=16;g().text(exposure,row,10.5f,mid);
+            row.y+=16;g().text(iso,row,10.5f,mid);
+        }else{
+            g().text(timed?ex.when.substr(0,19):L"无拍摄时间",row,11.5f,timed?high:mid);
+            row.y+=16;g().text(exposure+L"   "+iso,row,10.5f,mid);
+        }
     }
     if(extras)for(int i=0;i<mark.stars;i++)
         icon(Icon::Star,r.x+r.w-10-i*(grid?12.f:10.f),y,grid?12.f:10.f,amber,1,true);
     g().stroke(r,selected?0xe7f1ff:paired?high:over?mid:border,selected?1.6f:1.f,3);
     if(selected)g().stroke(inset(r,-2),blue,1.3f,4);
     if(stack){
+        struct Badge {Ink fill,edge;};
+        // Alternate lightness within the theme. Hue remains a photo label.
+        static constexpr Badge palette[]={{0x122036,0x7093c2},{0x354e72,accent}};
+        auto tint=palette[stack->badgeOrder%std::size(palette)];
         auto label=std::to_wstring(stack->members.size());
         float w=29+6.5f*label.size();
         Box badge{r.x+5,r.y+r.h-(grid?27.f:43.f),w,21};
         Action toggle{Command::StackToggle,pos};
         hit(intersection(badge,box),toggle,std::format(L"{}整组 · {} 张{}",
             stack->collapsed?L"展开":L"折叠",stack->members.size(),m.cover(pos)?L" · 封面":L""));
-        g().fill(badge,hot(toggle)?active:black,4,.94f);
-        g().stroke(inset(badge,.5f),m.cover(pos)?accent:mid,1,4);
-        icon(stack->collapsed?Icon::Right:Icon::Down,badge.x+10,badge.cy(),13,accent);
+        g().fill(badge,tint.fill,4,.97f);
+        if(hot(toggle))g().fill(badge,tint.edge,4,.2f);
+        g().stroke(inset(badge,.75f),tint.edge,m.cover(pos)?1.5f:1.f,4,m.cover(pos)?1.f:.65f);
+        icon(stack->collapsed?Icon::Right:Icon::Down,badge.x+10,badge.cy(),13,tint.edge);
         g().text(label,{badge.x+17,badge.y,w-20,badge.h},11,high,Align::Middle,true);
     }
     if(picked&&!paired){
@@ -130,9 +145,12 @@ void PhotoView::filterBar() {
     g().fill(r,top);
     g().line(0,r.y+.5f,r.w,r.y+.5f,border);
     g().line(0,r.y+r.h-.5f,r.w,r.y+r.h-.5f,border);
+    bool wrapped=r.h>40;
+    if(wrapped)r.h/=2;
     bool compactSize=r.w<970, tiny=r.w<770, tight=r.w<570;
     float x=layout.pad,y=r.cy()-11.5f;
     float tw=tight?74.f:tiny?(r.w<640?87.f:112.f):compactSize?142.f:std::clamp(r.w*.184f,170.f,292.f);
+    if(wrapped)tw=r.w-2*layout.pad-167;
     bool editing=m.state.searching;
     Box search{x,y,tw,23};
     hit(search,{Command::Search},L"文件名、镜头、目录或拍摄信息   Ctrl+F");
@@ -140,14 +158,10 @@ void PhotoView::filterBar() {
     g().stroke(inset(search,.5f),editing?blue:border,1,4);
     icon(Icon::Search,x+12,r.cy(),13,editing?accent:mid);
     auto input=Box{x+23,y,tw-(f.query.empty()?28:46),23};
-    if(f.query.empty()) {
-        g().text(editing?L"":tiny?L"搜索":L"文件名 / 镜头…",input,11.5f,low);
-        if(editing)g().line(input.x,y+5,input.x,y+18,accent,1.3f);
-    }else{
-        if(selectAll_&&editing)g().fill(inset(input,0,3),active,2);
-        std::wstring visible=searchInput_.empty()?f.query:searchInput_;
-        if(editing&&!selectAll_)visible.insert(std::min<size_t>(caret_,visible.size()),L"│");
-        g().text(visible,input,11.5f,high);
+    if(editing)g().editText(searchInput_,input,11.5f,high,accent,0x294d7c,caret_,selectAll_);
+    else if(f.query.empty())g().text(tiny?L"搜索":L"文件名 / 镜头…",input,11.5f,low);
+    else g().text(searchInput_.empty()?f.query:searchInput_,input,11.5f,high);
+    if(!f.query.empty()){
         button({x+tw-22,y+1,21,21},{Command::ClearSearch},L"",Icon::Close,false,true,L"清除搜索",accent,11,true);
     }
     x+=tw+9;
@@ -163,8 +177,8 @@ void PhotoView::filterBar() {
             cell(w,{Command::FlagFilter,opt.value},opt.label,true,f.flagSelected(opt.value),
                 opt.value==0?accent:opt.tint,opt.filterTip);
         }
-        x+=4;
-        g().line(x,y+4,x,y+19,border);x+=7;
+        if(wrapped){r.y+=r.h;y+=r.h;x=layout.pad;}
+        else{x+=4;g().line(x,y+4,x,y+19,border);x+=7;}
         if(!compactSize){g().text(L"星级",{x,y,31,23},11,mid);x+=31;}
         for(int i=1;i<=5;i++){
             float w=tight?14.f:tiny?15.f:19.f;
@@ -193,18 +207,13 @@ void PhotoView::filterBar() {
         auto label=w<80?L"分组":std::format(L"分组  {}",m.stacks.count());
         bool open=panel_.mode==Command::StackSettings;
         button({end,y,w-3,23},{Command::StackSettings},L"",Icon::None,open,true,
-            L"连拍设置、展开与折叠 · Ctrl 增减，Shift 连选",accent,11);
+            L"分组设置、展开与折叠 · Ctrl 增减，Shift 连选",accent,11);
         g().text(label,{end,y,w-(w<50?3:16),23},11,open?accent:mid,Align::Middle,open);
         if(w>=50)icon(open?Icon::Down:Icon::Up,end+w-14,r.cy(),12,open?accent:mid);
     }
     if(m.state.grid && end-x>80) {
         end-=28;button({end,y,26,23},{Command::GridLarger},L"",Icon::Plus,false,true,L"放大缩略图");
         end-=28;button({end,y,26,23},{Command::GridSmaller},L"",Icon::Less,false,true,L"缩小缩略图");
-    }
-    if(m.state.classic && end-x>(f.quick?82:165)){
-        auto title=f.quick?std::format(L"收藏 {}",m.count()):std::wstring(L"快速收藏");
-        button({x+5,y,72,23},{Command::QuickShow},title,Icon::None,f.quick,true,L"当前来源的快速收藏   Ctrl+B",accent,11,true);
-        x+=80;
     }
     if(end-x>65)g().text(std::format(L"{} / {} 张",m.count(),m.total()),{x,y,end-x-6,23},11,mid,Align::Right);
 }
@@ -236,11 +245,9 @@ void PhotoView::footer() {
         color=amber;left=m.issue.empty()?m.warning:m.issue;
     }else if(m.interrupted) {color=amber;left=L"已停止扫描";}
     else if(m.total()) {
-        auto folder=m.browse.location.filename().native();
-        if(folder.empty())folder=m.browse.location.root_name().native();
-        left=std::format(L"{} 张 {}   ·   {}",m.total(),m.source==Source::Jpeg?L"JPEG":L"RAW",
-            m.source==Source::Library?L"本地磁盘":folder);
-        if(m.source!=Source::Library)hit({edge+1,r.y,r.w*leftWidth-edge-1,r.h},{Command::Reveal},m.browse.location.native());
+        left=std::format(L"{} 张 {}",m.total(),m.source==Source::Jpeg?L"JPEG":L"RAW");
+        if(m.source!=Source::Library&&m.selected())
+            hit({edge+1,r.y,104,r.h},{Command::Reveal},L"在资源管理器中定位当前照片");
         if(m.info.unreadable||m.info.rejected){
             left=std::format(L"{} 张   ·   {} 个目录不可读   ·   {} 个文件跳过",m.total(),m.info.unreadable,m.info.rejected);
             color=amber;
@@ -284,16 +291,15 @@ void PhotoView::footer() {
             else if(drag_!=Drag::Roi&&m.state.cropSync==CropSync::Writing)hint=L"正在写入 XMP   ·   可继续调整";
             else if(drag_!=Drag::Roi&&m.state.cropSync==CropSync::Saved){
                 if(!m.state.roi.valid())hint=L"已清除裁切   ·   Ctrl+Z 撤销";
-                else hint=r.w<1040?L"拖圆柄旋转   ·   Esc 退出":L"拖圆柄旋转   ·   双击归零   ·   Esc 退出";
+                else hint=r.w<1040?L"Enter 保存裁切":L"拖圆柄旋转   ·   双击归零   ·   Enter 保存裁切";
             }
-            else if(m.state.roi.valid())hint=r.w<1040?L"拖圆柄旋转   ·   Esc 退出":L"拖圆柄旋转   ·   O 辅助线   ·   Esc 退出";
+            else if(m.state.roi.valid())hint=r.w<1040?L"Enter 保存裁切":L"拖圆柄旋转   ·   O 辅助线   ·   Enter 保存裁切";
             else hint=r.w<1040?L"O 辅助线   ·   Esc 退出":L"松手写入 XMP   ·   O 辅助线   ·   Esc 退出";
         }
         if(m.state.grid)hint=r.w<1040?L"Shift 连选   ·   Ctrl 增减":L"Shift 连选   ·   Ctrl 增减   ·   C 对比   ·   右键整理";
         if(m.split())hint=m.state.classic?L"↑ 提升候选图   ·   ↓ 交换左右":L"联动缩放   ·   Tab 切换当前图";
         if(autoAdvance_&&m.state.classic&&m.raw())hint=L"Caps Lock   ·   打标后自动前进";
         if(m.filtersPaused())hint=L"筛选已暂停   ·   Ctrl+L 恢复";
-        if(m.filter.quick)hint=L"快速收藏   ·   Ctrl+B 返回";
         g().text(hint,{r.w*leftWidth,r.y,r.w*(.66f-leftWidth),r.h},11,mid,Align::Middle);
     }
     auto scale=m.state.zoom>0?std::format(L"{:.0f}%",m.state.zoom*100):L"适应";

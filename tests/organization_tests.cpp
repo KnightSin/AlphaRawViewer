@@ -57,13 +57,29 @@ void metadata(const fs::path& gallery){
     a.meta.sequence=1;b.meta.sequence=2;
     CHECK(sameBurst(a,b,1));b.meta.sequence=1;CHECK(!sameBurst(a,b,2000));
     b.meta.sequence=2;b.meta.cameraSerial=L"other";CHECK(!sameBurst(a,b,500));
-    b.meta.cameraSerial.clear();b.path=gallery/L"DSC02419.ARW";CHECK(!sameBurst(a,b,500));
+    b.meta.cameraSerial.clear();b.path=gallery/L"DSC02419.ARW";CHECK(sameBurst(a,b,500));
     b.path=gallery/L"DSC02416.ARW";
     std::vector<Item> burst{{std::make_shared<Photo>(a)},{std::make_shared<Photo>(b)}};
     Stacks stacks(gallery.parent_path());
     stacks.rebuild(burst,false);CHECK(stacks.count()==1 && stacks.get(0)->collapsed);
     stacks.automatic=false;stacks.rebuild(burst,false);CHECK(stacks.count()==0);
     CHECK(planMove(burst).folder==L"20261227_153025_DSC02415-02416");
+    a.path=gallery/L"中杓鹬_B_DSC02440_深沪湾_20260929.ARW";
+    b.path=gallery/L"中杓鹬_B_DSC02441_深沪湾_20260929.ARW";
+    auto number=fileNumber(a.path);
+    CHECK(number.prefix==L"中杓鹬_B_DSC"&&number.number==2440&&number.digits==L"02440");
+    CHECK(sameBurst(a,b,500));
+    a.meta.sequence=b.meta.sequence=-1;
+    CHECK(sameBurst(a,b,55)&&!sameBurst(a,b,54));
+    b.path=gallery/L"中杓鹬_B_DSC02442_深沪湾_20260929.ARW";CHECK(sameBurst(a,b,500));
+    b.path=gallery/L"中杓鹬_A_DSC02441_深沪湾_20260929.ARW";CHECK(sameBurst(a,b,500));
+    b.meta.when=a.meta.when;a.meta.subSecond.clear();b.meta.subSecond.clear();
+    CHECK(!sameBurst(a,b,500)); // coarse time needs supporting evidence
+    b.path=gallery/L"中杓鹬_B_DSC02441_深沪湾_20260929.ARW";CHECK(sameBurst(a,b,500));
+    CHECK(fileNumber(L"深沪湾_20260929.ARW").number<0);
+    CHECK(fileNumber(L"20260929_dsc_02440_1.ARW").number==2440);
+    CHECK(fileNumber(L"相册_IMG_6491_20260929.CR3").number==6491);
+    CHECK(fileNumber(L"自定义01234.ARW").number==1234);
     for(auto name:{L"CON",L"aux.txt",L"..",L"here.",L"bad\\hi",L"x:y",L"C:\\abc",L"nul ",L"../escape",L""})CHECK(!validFolder(name));
 }
 void safety(const fs::path& gallery){
@@ -94,6 +110,84 @@ void safety(const fs::path& gallery){
     fs::remove(first);CHECK(journal.recover().find(L"已自动恢复")!=std::wstring::npos);
     CHECK(!fs::exists(dir)&&Input(first).version()==group.front().photo->file);
     CHECK(journal.recover().empty());
+
+    // An existing sibling is never owned by this move. Neither undo nor
+    // journal recovery may delete it or adopt any of its other sidecars.
+    auto target=root/L"既有相册"/L"精选",saved=root/L"另存";
+    fs::create_directories(target);
+    auto conflict=target/sidecar(second).filename();
+    rejected([&]{plan.useExisting(gallery);});
+    rejected([&]{plan.useExisting(saved);});
+    write(conflict,"other photo");
+    rejected([&]{plan.useExisting(target);});CHECK(read(conflict)=="other photo");
+    fs::remove(conflict);plan.useExisting(target);
+    CHECK(plan.target()==target);
+    fs::rename(target,saved);fs::create_directory(target);
+    rejected([&]{journal.execute(plan);});CHECK(fs::exists(first)&&fs::is_empty(target));
+    fs::remove(target);fs::rename(saved,target);
+    write(conflict,"appeared after preview");
+    rejected([&]{journal.execute(plan);});CHECK(read(conflict)=="appeared after preview");
+    fs::remove(conflict);
+    rejected([&]{journal.execute(plan,false,false,[&](size_t i){
+        if(i==1){write(first,"collision");throw Problem("simulated interruption");}
+    });});
+    CHECK(read(first)=="collision"&&fs::exists(target/first.filename())&&fs::exists(second));
+    CHECK(journal.recover().find(L"冲突")!=std::wstring::npos);
+    fs::remove(first);CHECK(journal.recover().find(L"已自动恢复")!=std::wstring::npos);
+    CHECK(fs::is_directory(target)&&fs::is_empty(target)&&Input(first).version()==group.front().photo->file);
+    journal.execute(plan);CHECK(!fs::exists(first)&&fs::exists(target/second.filename()));
+    journal.execute(plan,true,true);CHECK(fs::is_directory(target)&&fs::is_empty(target));
+    journal.execute(plan,false,true);journal.execute(plan,true,true);
+    CHECK(fs::exists(first)&&fs::exists(second)&&fs::is_empty(target)&&journal.recover().empty());
+}
+void moveVersions(const fs::path& gallery){
+    auto dir=gallery.parent_path()/L"移动复核";fs::create_directory(dir);
+    auto a=dir/L"中杓鹬_B_DSC02440_深沪湾_20260929.ARW",b=dir/L"中杓鹬_B_DSC02441_深沪湾_20260929.ARW";
+    fs::copy_file(gallery/L"DSC02415.ARW",a);fs::copy_file(gallery/L"DSC02416.ARW",b);
+    write(sidecar(a),original);
+    std::vector<Item> shots{{inspect(a)},{inspect(b)}};
+    auto touch=[](const fs::path& file){fs::last_write_time(file,fs::last_write_time(file)+2s);};
+    touch(a); // disk metadata changed after the directory scan
+    auto plan=planMove(shots);auto to=plan.target();
+    CHECK(plan.folder.ends_with(L"中杓鹬_B_DSC02440-02441")&&plan.files.size()==3);
+    touch(b); // another touch while the confirmation dialog is open
+    Moves moves(dir);
+    moves.execute(plan);
+    for(auto& item:plan.photos){
+        auto& p=*item.photo;
+        CHECK(p.path.parent_path()==to&&p.file==Input(p.path).version()&&p.cache==p.file.cacheKey());
+    }
+    // Model a volume that assigns new IDs on a directory change. The group
+    // and its selected cover must still be present on the next launch.
+    auto reassigned=plan.photos;
+    {
+        Stacks stacks(dir);stacks.assign(plan.photos,{0,1},false);stacks.rebuild(plan.photos,false);
+        stacks.cover(plan.photos,1);stacks.fold(plan.photos,1,false);
+        std::unordered_map<std::string,std::string> ids;
+        for(auto& item:reassigned){
+            auto copy=std::make_shared<Photo>(*item.photo);
+            copy->file.id+="-moved";copy->prepare();
+            ids.emplace(item.photo->file.id,copy->file.id);item.photo=copy;
+        }
+        stacks.remapIds(ids);
+    }
+    {
+        Stacks stacks(dir);stacks.rebuild(reassigned,false);
+        CHECK(stacks.count()==1&&stacks.get(0)->manual&&stacks.get(0)->cover==1&&!stacks.get(0)->collapsed);
+    }
+    CHECK(read(sidecar(to/a.filename()))==original);
+    moves.execute(plan,true,true);
+    CHECK(plan.photos[0].photo->file==Input(a).version()&&plan.photos[1].photo->file==Input(b).version());
+    touch(sidecar(a));rejected([&]{moves.execute(plan);});CHECK(!fs::exists(to));
+    plan=planMove(shots);
+    auto changed=std::make_shared<Photo>(*shots[0].photo);
+    changed->meta.model+=L"-different";
+    rejected([&]{planMove({{changed}});});
+    // Replacing the source with a byte-for-byte copy is still a conflict.
+    auto prior=dir/L"prior.ARW";fs::rename(a,prior);fs::copy_file(prior,a);
+    fs::last_write_time(a,fs::last_write_time(prior));
+    CHECK(Input(a).version().id!=Input(prior).version().id);
+    rejected([&]{moves.execute(plan);});CHECK(!fs::exists(to)&&fs::exists(b)&&moves.recover().empty());
 }
 void fourFields(const fs::path& gallery){
     auto raw=gallery/L"DSC02415.ARW";
@@ -349,12 +443,16 @@ void integration(const fs::path& gallery,const fs::path& out){
             auto b=button(id,n);ui.press(b.cx(),b.cy(),false,false,shift,ctrl);ui.release(b.cx(),b.cy());draw();
         };
         auto checkTools=[&]{
-            // The mode selector belongs in the header only. No save or
-            // conversion target may trail the clear button on either tool.
+            // The save action belongs to a permanent crop, never a temporary box.
             for(auto& h:ui.hits())if(h.action.id==Command::Area)
                 CHECK(h.action.value==0&&h.box.y<ui.layout.tools.y);
-            if(auto clear=ui.find({Command::ClearArea}))
-                CHECK(std::abs(clear->box.x+clear->box.w-(ui.layout.tools.x+ui.layout.tools.w-10))<.01f);
+            auto save=ui.find({Command::ExitArea});
+            CHECK(bool(save)==m.quickCrop());
+            if(auto clear=ui.find({Command::ClearArea})){
+                if(save)CHECK(clear->box.x+clear->box.w<save->box.x);
+                auto last=save?save->box:clear->box;
+                CHECK(std::abs(last.x+last.w-(ui.layout.tools.x+ui.layout.tools.w-10))<.01f);
+            }
         };
         auto right=[&](int n){
             auto b=button(Command::Select,n);ui.right(b.cx(),b.cy());draw();
@@ -379,9 +477,23 @@ void integration(const fs::path& gallery,const fs::path& out){
         click(Command::Select,3);wait();CHECK(m.mark().stars==3);
         m.run({Command::Flag,1});m.run({Command::Color,4});m.run({Command::FlagFilter,1});draw();
         CHECK(m.count()==1&&m.stack(0)->members.size()==3);
-        right(0);click(Command::StackMove,0);draw(L"06-confirm");
+        right(0);
+        CHECK(std::ranges::count_if(ui.hits(),[](auto& hit){return hit.action.id==Command::SelectionMove;})==1);
+        button(Command::MoveExisting);click(Command::SelectionMove);draw(L"06-current");
+        CHECK(!ui.find({Command::MoveConfirm})->enabled&&!ui.find({Command::CopyTarget})->enabled);
+        CHECK(ui.key(VK_TAB,false,false));draw(L"06-recommended");
+        auto suggested=ui.targetPath();
+        CHECK(suggested==m.previewMove(0,true).target().native()&&ui.find({Command::MoveConfirm})->enabled);
+        ui.key(VK_ESCAPE,false,false);draw();
+        right(0);click(Command::MoveScope,1);draw(L"06-scope");
+        click(Command::SelectionMove);draw(L"06-name");
+        click(Command::MoveSuggested);
+        CHECK(ui.targetPath()!=suggested&&ui.targetPath()==m.previewMove(0,false).target().native());
+        ui.key('A',true,false);
         ui.input(L"仙人掌连拍");draw();
         auto to=gallery/L"仙人掌连拍";
+        ui.key(VK_TAB,false,false);CHECK(ui.targetPath()==to.native());draw(L"06-confirm");
+        ui.key(VK_RETURN,false,false);
         CHECK(!fs::exists(to));
         fs::create_directory(to);ui.key('A',true,false);ui.input(L"仙人掌连拍");draw(L"12-path-conflict");
         CHECK(!ui.find({Command::MoveConfirm})->enabled&&fs::exists(raw));fs::remove(to);
@@ -406,8 +518,25 @@ void integration(const fs::path& gallery,const fs::path& out){
         ui.action({Command::StackCollapse});draw();CHECK(m.cover(1));
         gpu.resize(800,600,96);wait();m.toast.clear();draw(L"08-small");button(Command::StackSettings);
         right(1);draw(L"09-small-menu");ui.key(VK_ESCAPE,false,false);draw();
-        click(Command::StackSettings);ui.input(L"250");draw(L"13-small-settings");click(Command::StackInterval);
-        CHECK(m.stacks.interval==250);
+        click(Command::StackSettings);
+        CHECK(ui.find({Command::StackAuto})->tip.find(L"全部 RAW")!=std::wstring::npos);
+        CHECK(ui.find({Command::StackReset})->enabled);
+        auto burstButton=button(Command::StackMode,0),timeButton=button(Command::StackMode,1);
+        if(!out.empty()){
+            for(auto hit:{button(Command::StackAuto),burstButton,timeButton}){
+                ui.pointer(hit.cx(),hit.cy(),false);std::this_thread::sleep_for(570ms);
+                draw(hit==burstButton?L"hint-burst":hit==timeButton?L"hint-time":L"hint-auto");
+            }
+        }
+        CHECK(burstButton.w==timeButton.w&&burstButton.y==timeButton.y&&burstButton.x+burstButton.w<=timeButton.x);
+        click(Command::StackMode,1);CHECK(ui.organizing()&&m.stacks.mode==StackMode::Time);
+        ui.input(L"0");ui.key(VK_RETURN,false,false);draw();CHECK(ui.organizing()&&m.stacks.interval==500);
+        ui.key('A',true,false);ui.input(L"1200");ui.key(VK_RETURN,false,false);draw();
+        CHECK(!ui.organizing()&&m.stacks.interval==1200);
+        click(Command::StackSettings);click(Command::StackMode,0);
+        CHECK(ui.organizing()&&m.stacks.mode==StackMode::Burst&&m.stacks.interval==500);
+        ui.input(L"250");draw(L"13-small-settings");click(Command::StackInterval);
+        CHECK(m.stacks.interval==250&&!m.stacks.count()&&m.count()==5&&m.primary()->path==raw);
         gpu.resize(1366,768,96);draw();
         m.run({Command::Stars,1});write(file,ratedXml(original,2));m.xmp.flush(true);draw();
         CHECK(!m.problemCount()&&m.mark().stars==1&&readRating(read(file)).value==1&&!ui.organizing());
@@ -426,7 +555,8 @@ void integration(const fs::path& gallery,const fs::path& out){
             CHECK(!ui.key('T',false,false)&&!ui.key('T',false,true));
             auto image=ui.layout.image;
             auto base=gpu.readback();
-            CHECK(m.state.selection.localHistogram&&ui.histogram()->count==uint64_t(m.frame->w)*m.frame->h);
+            CHECK(!m.state.selection.localHistogram&&ui.histogram()->count==uint64_t(m.frame->w)*m.frame->h);
+            CHECK(!ui.find({Command::HistScope,1})->enabled&&!ui.find({Command::ExitArea})->enabled);
             auto light=[&](const FramePtr& frame,float x,float y){
                 int n=0;
                 for(int dx=-4;dx<=4;++dx)for(int dy=-4;dy<=4;++dy){
@@ -509,7 +639,10 @@ void integration(const fs::path& gallery,const fs::path& out){
             CHECK(resized.w<movedBox.w&&(afterResize.diff(afterMove)&Framing));
             click(Command::RatioFlip);flush();CHECK(readMetadata(read(file)).diff(afterResize)&Framing);
             ui.key('Z',true,false);flush();CHECK(m.state.roi==resized&&!readMetadata(read(file)).diff(afterResize));
-            ui.key(VK_ESCAPE,false,false);flush();m.toast.clear();draw(L"quick-exit");
+            auto writesBeforeExit=m.xmp.writes.load();
+            auto undoBeforeExit=m.historyHint(false);
+            click(Command::ExitArea);flush();m.toast.clear();draw(L"quick-exit");
+            CHECK(m.xmp.writes==writesBeforeExit&&m.historyHint(false)==undoBeforeExit);
             CHECK(m.state.hand&&!m.state.selection.localHistogram&&!m.state.roi.valid()&&m.imageSize().w<7008&&!readMetadata(read(file)).diff(afterResize));
             {
                 auto bytes=read(file);auto undo=m.historyHint(false),redo=m.historyHint(true);
@@ -523,6 +656,9 @@ void integration(const fs::path& gallery,const fs::path& out){
                 CHECK(!m.state.cropPreview&&outline&&!m.state.roi.valid()&&!ui.find({Command::ClearArea}));
                 CHECK(m.projection(m.display(),true)==Projection{}&&m.projection(m.display())==stored);
                 CHECK(m.imageSize()==Aspect{7008,4672}&&ui.histogram()->count==uint64_t(m.frame->w)*m.frame->h);
+                click(Command::HistScope,1);
+                CHECK(ui.histogram()->bins==analyzeCPU(*m.frame,m.viewableCrop().rect).bins);
+                click(Command::HistScope,0);ui.pointer(-1,-1,false);draw();
                 CHECK(std::abs((*outline)[0].x-resized.x)<.00001f&&std::abs((*outline)[2].y-resized.y-resized.h)<.00001f);
                 auto edge=projectRegion(resized,ui.layout.image);
                 CHECK(ui.handCursor(edge.x,edge.cy())&&ui.regionCursor(edge.x,edge.cy())==IDC_ARROW);
@@ -652,6 +788,8 @@ void integration(const fs::path& gallery,const fs::path& out){
                 auto outline=m.cropOutline();
                 CHECK(outline&&m.projection(m.display(),true)==rawMap);
                 auto fullBins=ui.histogram()->bins;
+                click(Command::HistScope,1);CHECK(m.state.selection.localHistogram&&ui.histogram()->bins==bins&&bins!=fullBins);
+                click(Command::HistScope,0);CHECK(ui.histogram()->bins==fullBins);
                 int i=0;
                 for(auto [x,y]:std::array{std::pair{-1,-1},std::pair{1,-1},std::pair{1,1},std::pair{-1,1}}){
                     auto vertex=f.point(x*box.w/2,y*box.h/2);
@@ -804,7 +942,7 @@ void integration(const fs::path& gallery,const fs::path& out){
         ui.key('Z',true,true);flush();CHECK(m.state.temporary&&!m.state.roi.valid());
         ui.key('Z',true,false);flush();
         ui.key('R',false,false);flush();checkTools();
-        CHECK(m.quickCrop()&&!m.state.roi.valid()&&m.state.selection.localHistogram);
+        CHECK(m.quickCrop()&&!m.state.roi.valid()&&!m.state.selection.localHistogram);
         CHECK(m.xmp.writes==qWrites&&read(file)==unchanged);
         im=ui.layout.image;
         ui.press(im.x+roi.x*im.w,im.y+roi.y*im.h);
@@ -902,12 +1040,34 @@ void integration(const fs::path& gallery,const fs::path& out){
         Workspace m(root);m.open({gallery,Source::Folder,{},false,false});
         CHECK(!m.state.cropPreview&&m.state.showCropFrame&&m.state.straightenPreview);
         CHECK(until([&]{m.tick();return !m.scanning;}));
+        CHECK(m.count()==5&&!m.stacks.count()&&m.stacks.automatic);
+        m.run({Command::StackAuto});CHECK(!m.stacks.automatic);
         CHECK(m.count()==3&&m.stack(1)&&m.cover(1)&&m.item(1)->photo->path==raw);
         CHECK(m.stacks.interval==250);
         m.run({Command::Select,0});m.run({Command::StackSelect,1});m.run({Command::StackGroup});
         CHECK(m.count()==2&&m.stack(0)->members.size()==4);
         m.run({Command::StackDissolve,0});CHECK(m.count()==5&&!m.stacks.count());
-        m.run({Command::StackAuto});CHECK(!m.stacks.automatic);
+        m.run({Command::StackAuto});CHECK(m.stacks.automatic);
+        PhotoView ui(m);
+        auto click=[&](Command id){
+            ui.tick();ui.render(gpu,true);
+            auto hit=ui.find({id});CHECK(hit&&hit->enabled);
+            auto b=hit->box;ui.press(b.cx(),b.cy());ui.release(b.cx(),b.cy());
+        };
+        auto group=[&]{
+            m.run({Command::Select,0});m.run({Command::StackSelect,1});m.run({Command::StackGroup});
+            CHECK(m.count()==4&&m.stacks.count()==1);
+            m.filterText(L"02418");CHECK(m.count()==1);
+        };
+        group();click(Command::StackSettings);ui.input(L"180");click(Command::StackInterval);
+        CHECK(m.filter.active()&&!m.stacks.count()&&m.count()==1&&m.stacks.interval==180);
+        click(Command::StackSettings);click(Command::StackAuto);CHECK(!m.stacks.automatic&&m.stacks.count()==1);
+        click(Command::StackReset);CHECK(!m.stacks.count()&&!ui.organizing());
+        m.filterText({});CHECK(m.count()==5);
+        m.run({Command::StackAuto});group();
+        click(Command::StackSettings);ui.input(L"320");click(Command::StackReset);
+        CHECK(m.stacks.automatic&&!m.stacks.count()&&m.stacks.interval==320&&m.filter.active());
+        m.filterText({});m.run({Command::StackAuto});CHECK(m.count()==5&&!m.stacks.count());
     }
 }
 // Optional real-world packet. Its parent directory is never opened as a
@@ -962,7 +1122,7 @@ int wmain(int argc,wchar_t** argv)try{
     CHECK(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)));
     Temp scratch;auto gallery=scratch.path/L"样片";makeGallery(argv[1],gallery);
     xml();std::cout<<"XML preservation OK\n";
-    metadata(gallery);safety(gallery);std::cout<<"Burst, rollback & recovery OK\n";
+    metadata(gallery);safety(gallery);moveVersions(gallery);std::cout<<"Burst, rollback & recovery OK\n";
     fourFields(gallery);std::cout<<"Rebuild, orientation, queue recovery and migration OK\n";
     syncing(gallery);std::cout<<"Ratings & notifications OK\n";
     integration(gallery,argc>2?argv[2]:fs::path{});

@@ -136,6 +136,10 @@ class Tiff {
         auto d=dir(off);
         auto seq=d.get(0xb04a);
         if(seq.type==3 && seq.count==1 && value(seq)!=65535)m.sequence=int(value(seq));
+        // ReleaseMode can survive an export that omits SequenceNumber. An
+        // explicit single frame (zero) always wins over the drive setting.
+        auto mode=d.get(0xb049);
+        if(m.sequence==-1&&mode.type==3&&mode.count==1&&value(mode)==2)m.sequence=Meta::continuous;
         m.rawType=int(value(d.get(0x2029),UINT_MAX));
         m.style=stringTag(d.get(0xb020));
         m.focus.mode=int(value(d.get(0x201b),UINT_MAX));

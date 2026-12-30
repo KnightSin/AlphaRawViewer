@@ -109,6 +109,7 @@ struct FileVersion {
     bool operator==(const FileVersion&) const = default;
     std::string cacheKey() const { return std::format("{}-{:x}-{:x}", id, size, write); }
 };
+FileVersion fileVersion(const BY_HANDLE_FILE_INFORMATION& info,const fs::path& path);
 
 class Input {
     Handle h;
@@ -136,6 +137,7 @@ struct Focus {
     static constexpr int unspecifiedAf=-3,oneShot=-4,servo=-5,aiFocus=-6,snap=-7;
     int width=0, height=0, x=0, y=0, frameW=0, frameH=0, mode=-1;
     bool validFrame=false;
+    bool operator==(const Focus&) const=default;
     // A zero-sized valid result represents a point without a trustworthy extent.
     std::optional<Box> normalized(int orientation, int imageW, int imageH) const;
     std::wstring modeName() const;
@@ -144,11 +146,13 @@ struct Preview {
     uint64_t offset=0, size=0;
     int width=0, height=0;
     bool rgb8=false;
+    bool operator==(const Preview&) const=default;
     int longEdge() const { return std::max(width,height); }
 };
 struct Meta {
     std::wstring cameraSerial;
-    int sequence=-1; // -1 unavailable, 0 single, 1.. burst
+    static constexpr int continuous=-3; // continuous drive, no frame ordinal
+    int sequence=-1; // -2 stale index, -1 unknown, 0 single, 1.. burst
     int burstId=-1;
     RawFormat format=RawFormat::Unknown;
     Brand brand() const {return format==RawFormat::Dng?brandFromMake(make):cameraBrand(format);}
@@ -158,7 +162,11 @@ struct Meta {
     bool hasEV=false, raw=false, fullPreview=false, rawPreviewOnly=false;
     Focus focus;
     std::vector<Preview> previews;
+    bool operator==(const Meta&) const=default;
     int64_t captureTimeMs() const;
+    std::wstring_view fraction() const {
+        return std::wstring_view(subSecond).substr(0,subSecond.find_last_not_of(L'0')+1);
+    }
     std::wstring apertureText() const;
     std::wstring shutterText() const;
     std::wstring isoText() const;

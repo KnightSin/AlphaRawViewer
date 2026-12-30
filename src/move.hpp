@@ -14,7 +14,10 @@ struct MovePlan {
     uint64_t bytes=0;
     int visible=0;
     bool selection=false;
-    fs::path target() const {return parent/folder;}
+    fs::path existing;
+    std::string parentId,existingId;
+    fs::path target() const {return existing.empty()?parent/folder:existing;}
+    void useExisting(const fs::path& destination);
 };
 MovePlan planMove(std::vector<Item> items);
 bool validFolder(std::wstring_view name);

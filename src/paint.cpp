@@ -71,8 +71,7 @@ void Graphics::path(std::span<const Vec> pts,Ink c,float width,float alpha,bool 
     if(width>0) paint_->DrawGeometry(shape.Get(),ink(c,alpha),width);
     else paint_->FillGeometry(shape.Get(),ink(c,alpha));
 }
-void Graphics::text(std::wstring_view label,Box r,float size,Ink c,Align align,bool bold,float alpha,bool wrap,bool pathEllipsis) {
-    if(label.empty()||!r.valid()) return;
+IDWriteTextFormat* Graphics::textFormat(float size,Align align,bool bold,bool wrap,bool pathEllipsis){
     int key=int(std::round(size*4.f))*32+int(align)*2+bold+(wrap?8:0)+(pathEllipsis?16:0);
     auto& format=formats_[key];
     if(!format) {
@@ -90,7 +89,36 @@ void Graphics::text(std::wstring_view label,Box r,float size,Ink c,Align align,b
             format->SetTrimming(&trim,dots.Get());
         }
     }
-    paint_->DrawText(label.data(),UINT32(label.size()),format.Get(),rect(r),ink(c,alpha),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    return format.Get();
+}
+void Graphics::text(std::wstring_view label,Box r,float size,Ink c,Align align,bool bold,float alpha,bool wrap,bool pathEllipsis) {
+    if(label.empty()||!r.valid()) return;
+    auto format=textFormat(size,align,bold,wrap,pathEllipsis);
+    paint_->DrawText(label.data(),UINT32(label.size()),format,rect(r),ink(c,alpha),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+void Graphics::editText(std::wstring_view value,Box r,float size,Ink color,Ink caretColor,Ink selectionColor,
+    int caret,bool selectAll,bool centered){
+    if(!r.valid())return;
+    // A drawn insertion point does not change the measured string or get
+    // ellipsized. Use the same glyph positions for the selection and caret.
+    ComPtr<IDWriteTextLayout> layout;
+    auto format=textFormat(size,Align::Left,centered,false,false);
+    verify(write_->CreateTextLayout(value.empty()?L"":value.data(),UINT32(value.size()),
+        format,16384,r.h,&layout),"编辑框排版");
+    DWRITE_TEXT_METRICS metrics{};
+    layout->GetMetrics(&metrics);
+    float width=metrics.widthIncludingTrailingWhitespace;
+    float pos=width,y=0;
+    if(!selectAll&&caret>=0&&size_t(caret)<value.size()){
+        DWRITE_HIT_TEST_METRICS hit{};
+        layout->HitTestTextPosition(UINT32(caret),FALSE,&pos,&y,&hit);
+    }
+    float x=r.x+(centered?std::max(0.f,(r.w-width)/2):0)-std::max(0.f,pos+2-r.w);
+    clip(r);
+    if(selectAll&&width>0)fill({x,r.cy()-8,width,16},selectionColor,2);
+    paint_->DrawTextLayout({x,r.y},layout.Get(),ink(color));
+    fill({std::floor(x+pos),r.cy()-7.5f,1.5f,15},caretColor);
+    unclip();
 }
 
 void Graphics::thumb(const Frame& f,Box dest,float alpha,Projection map) {

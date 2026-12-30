@@ -58,6 +58,16 @@ void exercise(const fs::path& src,const fs::path& out,bool warp){
                 ui.press(h->box.cx(),h->box.cy());ui.release(h->box.cx(),h->box.cy());
                 CHECK(fired.id==h->action.id);
             }
+            key(VK_F10);
+            for(int page=0;page<3;++page){
+                click(Command::MenuTab,page);CHECK(ui.menuOpen());
+                for(auto& h:ui.hits()){
+                    auto rect=h.box;
+                    CHECK(rect.x>=0&&rect.y>=0&&rect.x+rect.w<=ui.layout.all.w&&rect.y+rect.h<=ui.layout.all.h);
+                    CHECK(ui.at(rect.cx(),rect.cy())->action==h.action);
+                }
+            }
+            key(VK_ESCAPE);CHECK(!ui.menuOpen());
         }
         key('O',true);CHECK(fired.id==Command::OpenFolder);
         m.open(source);wait();CHECK(m.index()==0&&m.count()==5);
@@ -76,13 +86,23 @@ void exercise(const fs::path& src,const fs::path& out,bool warp){
         key(VK_TAB);CHECK(s.panel);key(VK_F6);CHECK(!ui.layout.film.valid());key(VK_F6);
         key('T');CHECK(!ui.layout.tools.valid());key('T');CHECK(ui.layout.tools.valid());
         key('G');wait();key('J');CHECK(s.gridStyle==2);draw(L"extended");
+        auto stamp=m.item(0)->photo->meta.when;
+        CHECK(stamp.size()>=19&&ui.find({Command::Select,0})->tip.find(stamp.substr(0,19))!=stamp.npos);
+        auto detailed=ui.layout.rowH;
+        click(Command::GridDetails);CHECK(s.gridStyle==1&&ui.layout.rowH<detailed);
+        CHECK(ui.find({Command::Select,0})->tip.find(stamp.substr(0,19))==stamp.npos);
+        key(VK_F10);click(Command::MenuTab,1);click(Command::GridDetails);
+        CHECK(!ui.menuOpen()&&s.gridStyle==2&&ui.layout.rowH==detailed);
         key(VK_F6);wait();CHECK(s.grid&&ui.layout.film.valid());
         auto film=ui.layout.film;
         ui.press(ui.layout.pad+ui.layout.tileW*1.5f+8,film.cy(),false,false,false,true);
         ui.release(ui.layout.pad+ui.layout.tileW*1.5f+8,film.cy());draw();
         CHECK(m.pickedCount()==2&&m.picked(0)&&m.picked(1));
         key('D',true,true);key(VK_F6);CHECK(s.grid&&!ui.layout.film.valid());
-        key('J');CHECK(s.gridStyle==0);key('J');CHECK(s.gridStyle==1);
+        key('J');CHECK(s.gridStyle==0);
+        click(Command::GridDetails);CHECK(s.gridStyle==2);
+        click(Command::GridDetails);CHECK(s.gridStyle==0);
+        key('J');CHECK(s.gridStyle==1);
         key(VK_SPACE);wait();CHECK(!s.grid&&!s.zoom);
         key(VK_SPACE);wait();CHECK(s.zoom==1);
         key(VK_NEXT);CHECK(s.cy>.5f);key(VK_PRIOR);CHECK(std::abs(s.cy-.5f)<.01f);
@@ -99,17 +119,15 @@ void exercise(const fs::path& src,const fs::path& out,bool warp){
         key(VK_OEM_3);wait();CHECK(!m.mark().flag);
         key(VK_OEM_5);CHECK(!ui.layout.filters.valid());
         key('F',true);CHECK(s.searching&&ui.layout.filters.valid());
-        ui.input(L"DSC02416");key('L');key('B');key('F');CHECK(!s.lights&&!m.filter.quick&&!ui.fullscreen);
+        ui.input(L"DSC02416");key('L');key('B');key('F');CHECK(!s.lights&&!ui.fullscreen);
         key(VK_RETURN);wait();CHECK(m.count()==1);
         key('L',true);wait();CHECK(m.filtersPaused()&&m.count()==5);
         key('L',true);wait();CHECK(!m.filtersPaused()&&m.count()==1&&ui.query()==L"dsc02416");
         ui.action({Command::ResetFilter});wait();
         key('G');key(VK_HOME);wait();key(VK_RIGHT,false,true);key(VK_RIGHT,false,true);
         CHECK(m.index()==0&&m.pickedCount()==3);
-        key('B');CHECK(m.marks.inQuick(*m.primary())&&m.marks.inQuick(*m.item(2)->photo));
-        key('B',true);wait();CHECK(m.filter.quick&&m.count()==3);draw(L"quick");
-        key('B',true,true);wait();CHECK(m.count()==0);
-        key('Z',true);wait();CHECK(m.count()==3);key('B',true);wait();CHECK(m.count()==5&&!m.filter.quick);
+        CHECK(!ui.key('B',false,false)&&!ui.key('B',false,true)&&!ui.key('B',true,false)&&!ui.key('B',true,true));
+        CHECK(m.pickedCount()==3&&m.count()==5&&s.strip);
         key('F');wait();CHECK(s.immersive&&ui.fullscreen&&!s.grid&&!ui.layout.sidebar.valid()&&!ui.layout.bar.valid());
         key(VK_ESCAPE);wait();CHECK(!s.immersive&&!ui.fullscreen&&s.grid&&s.panel);
         key('F',true,true);CHECK(s.immersive&&s.grid);key('F',true,false,true);CHECK(!s.immersive&&!ui.fullscreen&&s.grid);
@@ -127,6 +145,14 @@ void exercise(const fs::path& src,const fs::path& out,bool warp){
         key('F');wait();CHECK(!m.split()&&ui.fullscreen);key(VK_ESCAPE);wait();CHECK(m.split()&&!ui.fullscreen);
         key(VK_ESCAPE);wait();CHECK(s.grid&&!m.split());
         key('N');wait();click(Command::Select,3,true);wait();CHECK(!s.survey&&m.index()==3);
+        key('J');CHECK(s.focusReturn&&s.zoom==1);
+        CHECK(ui.key('J',false,false,true)&&s.focusReturn);
+        key('J');CHECK(!s.focusReturn&&s.zoom==0);
+        key('G');wait();click(Command::Jump);wait();CHECK(s.focusReturn&&!s.grid);
+        key('J');wait();CHECK(s.grid&&!s.focusReturn);
+        key('E');wait();
+        key('Q');key('Q');CHECK(s.hand);
+        key('R');key('R');CHECK(s.hand);
         key(VK_SPACE,false,true);wait();CHECK(m.pairedView());
         key(VK_SPACE,false,true);wait();CHECK(!m.pairedView());
         key('D',true,true);key('R');wait();CHECK(m.quickCrop());
@@ -143,6 +169,7 @@ void exercise(const fs::path& src,const fs::path& out,bool warp){
         key('X');wait();CHECK(!s.selection.locked&&s.roi.w<freeBox.w&&s.roi.h>freeBox.h);
         key('Z',true);wait();CHECK(s.roi==freeBox&&!s.selection.locked&&m.mark().flag==flag);
         key('R',true,false,true);wait();CHECK(!s.roi.valid()&&m.quickCrop());
+        CHECK(!ui.find({Command::HistScope,1})->enabled&&!s.selection.localHistogram);
         key('O');CHECK(s.guide==Guide::Golden);key(VK_RETURN);wait();CHECK(s.hand&&!ui.fullscreen);
         key('Q');key('X');CHECK(!s.hand&&s.temporary&&m.mark().flag==flag);
         key('G');key(VK_SPACE);wait();CHECK(s.hand&&!s.grid&&!s.roi.valid());
@@ -152,11 +179,15 @@ void exercise(const fs::path& src,const fs::path& out,bool warp){
         for(auto v:{std::array{800,600,96},std::array{1920,1080,144},std::array{3840,2160,192}}){
             gpu.resize(v[0],v[1],float(v[2]));key('A',true);key('N');wait();
             draw(L"survey-"+std::to_wstring(v[0]));key('E');wait();
+            key('G');click(Command::GridDetails);CHECK(s.gridStyle==2);
+            draw(L"grid-details-"+std::to_wstring(v[0]));
+            click(Command::GridDetails);CHECK(s.gridStyle==1);key('E');
             key(VK_OEM_2,true);CHECK(s.help);draw(L"keys-"+std::to_wstring(v[0]));
             click(Command::HelpPage,1);CHECK(s.help);
             draw(L"display-"+std::to_wstring(v[0]));key(VK_LEFT);key(VK_ESCAPE);
             CHECK(!s.help&&!s.grid);
         }
+        key('G');click(Command::GridDetails);CHECK(s.gridStyle==2);key('E');
         key(VK_F1);click(Command::KeyLayout);CHECK(!s.classic);key(VK_ESCAPE);
         key('L');CHECK(s.locked&&!s.lights);key('L');
         key('B');CHECK(!s.strip);key('I');CHECK(!s.panel);
@@ -166,8 +197,7 @@ void exercise(const fs::path& src,const fs::path& out,bool warp){
         CHECK(!reopened.state.classic);
         reopened.open(source);
         CHECK(until([&]{reopened.tick();return !reopened.scanning&&reopened.count()==5;}));
-        CHECK(reopened.marks.inQuick(*reopened.item(0)->photo));
-        CHECK(!reopened.marks.inQuick(*reopened.item(4)->photo));
+        CHECK(reopened.state.gridStyle==2);
         reopened.run({Command::KeyLayout});CHECK(reopened.state.classic);
         for(int i=0;i<9;++i)
             fs::copy_file(gallery/L"DSC02415.ARW",gallery/std::format(L"more-{}.ARW",i));

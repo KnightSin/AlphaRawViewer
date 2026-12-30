@@ -54,26 +54,27 @@ void PhotoView::sidebar() {
     g().unclip();
 }
 void PhotoView::plot(int mode,Box r) {
-    const bool enabled=m.frame && !m.state.grid && !m.split();
-    const bool local=enabled && m.state.selection.localHistogram;
-    const bool roi=local && m.state.roi.valid();
+    const bool enabled=m.frame && !m.state.grid && !m.state.survey && !m.split();
+    const bool available=m.canUseLocalHistogram();
+    const bool local=available && m.state.selection.localHistogram;
     float titleW=m.split()?103.f:84.f;
     auto title=std::wstring(modes[mode]);
     if(m.split())title+=m.activeLeft()?L" · X":L" · Y";
     hit({r.x,r.y,titleW,29},{Command::HistChannel},L"切换 RGB、单通道和亮度");
     g().text(title,{r.x,r.y,titleW,30},12.5f,mode?channels[mode-1]:high,Align::Left,true);
-    auto hint=!m.frame?L"等待载入":m.state.grid?L"缩略图":local&&!roi?L"全图 · 未画框":!hist_?L"统计中":
-        hist_->sampled?(roi?L"选区采样":L"采样中"):(roi?L"选区像素":L"全像素");
-    g().text(hint,{r.x+titleW-2,r.y,r.w-titleW-82,30},10.6f,roi?accent:mid,Align::Middle);
+    auto hint=!m.frame?L"等待载入":m.state.grid?L"缩略图":!hist_?L"统计中":
+        hist_->sampled?(local?L"选区采样":L"采样中"):(local?L"选区像素":L"全像素");
+    g().text(hint,{r.x+titleW-2,r.y,r.w-titleW-82,30},10.6f,local?accent:mid,Align::Middle);
     float modeX=r.x+r.w-82;
     g().fill({modeX,r.y+3,82,24},black,5);
     button({modeX+2,r.y+5,38,20},{Command::HistScope,0},L"全图",Icon::None,!local,enabled,
         L"统计当前画面，保留选框。返回浏览时自动切回全图",accent,11.4f,true);
-    button({modeX+42,r.y+5,38,20},{Command::HistScope,1},L"局部",Icon::None,local,enabled,
-        L"裁切或临时框选时自动启用，未画框时显示全图   Shift+H",accent,11.4f,true);
+    button({modeX+42,r.y+5,38,20},{Command::HistScope,1},L"局部",Icon::None,local,available,
+        !enabled?L"局部直方图仅在单张视图可用":!available?L"先画出裁切框或临时选框":
+        L"仅统计裁切框或临时选框内的像素   Shift+H",accent,11.4f,true);
     Box plotArea{r.x,r.y+30,r.w,r.h-57};
     g().fill(plotArea,0x0d1015,4);
-    g().stroke(inset(plotArea,.5f),roi?blue:border,1,4,roi?.8f:1);
+    g().stroke(inset(plotArea,.5f),local?blue:border,1,4,local?.8f:1);
     Box chart=inset(plotArea,3,3);
     for(int i=1;i<5;i++) {
         float x=chart.x+i*chart.w/5;
@@ -240,8 +241,11 @@ void PhotoView::metaPanel(Box r) {
         fallback?L"拍摄信息 · RAW 补充":L"拍摄与对焦信息";
     g().text(title,{r.x,y,r.w-92,25},12.5f,high,Align::Left,true);
     auto af=m.focus();
-    button({r.x+r.w-88,y+2,88,21},{Command::Jump},L"查看焦点  J",Icon::Focus,false,af.has_value(),
-        af?L"以相机记录位置为中心放大到 100%":L"相机未记录可验证的对焦点",accent,10.5f);
+    const bool inspecting=m.state.focusReturn.has_value();
+    button({r.x+r.w-88,y+2,88,21},{Command::Jump},inspecting?L"退出查看  J":
+        m.state.classic&&m.state.grid?L"查看焦点":L"查看焦点  J",Icon::Focus,inspecting,inspecting||af.has_value(),
+        inspecting?L"返回查看前的缩放和位置   J":af?L"放大到对焦点 100%，再次点击返回":
+        L"相机未记录可验证的对焦点",accent,10.5f);
     y+=26;
     float step=(r.h-35)/7;
     const bool moreBelow=scroll_<scrollMax_-.5f;

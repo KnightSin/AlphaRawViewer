@@ -45,7 +45,6 @@ bool PhotoView::classicKey(unsigned k,bool ctrl,bool shift,bool repeat,bool alt)
             return true;
         }
         case 'F':return once(shift?Command::ScreenClean:Command::Search);
-        case 'B':return once(shift?Command::QuickClear:Command::QuickShow);
         case 'I':return once(Command::InfoOverlay,1);
         case 'L':return once(shift?Command::Lights:Command::ToggleFilters,shift?2:0);
         case 'R':return once(shift?Command::Refresh:Command::Reveal);
@@ -61,6 +60,7 @@ bool PhotoView::classicKey(unsigned k,bool ctrl,bool shift,bool repeat,bool alt)
         return true;
     }
     if((k==VK_PRIOR||k==VK_NEXT)&&s.zoom>0&&!s.grid&&layout.image.valid()){
+        s.leaveFocus();
         auto im=layout.image,view=layout.viewport;
         float edge=std::min(.5f,view.h/(2*im.h));
         s.cy=std::clamp((view.cy()-im.y)/im.h+(k==VK_NEXT?1:-1)*1.8f*edge,edge,1-edge);
@@ -100,9 +100,6 @@ bool PhotoView::classicKey(unsigned k,bool ctrl,bool shift,bool repeat,bool alt)
         if(leaveDevelop&&m.raw()&&!m.pairedView())go(Command::Embedded);
         return true;
     }
-    case 'B':
-        if(!repeat)action({Command::QuickAdd,0,false,autoAdvance_!=shift});
-        return true;
     case 'F':return once(shift?Command::Fullscreen:Command::ScreenPreview);
     case 'I':return once(Command::InfoOverlay);
     case 'L':return once(Command::Lights,shift?-1:1);
@@ -114,7 +111,6 @@ bool PhotoView::classicKey(unsigned k,bool ctrl,bool shift,bool repeat,bool alt)
     case VK_TAB:return once(shift?Command::AllPanels:Command::Sidebar);
     case VK_F6:return once(Command::Strip);
     case VK_F8:return once(Command::Sidebar);
-    case 'R':if(!shift&&m.quickCrop())return once(Command::ExitArea);break;
     }
     return false;
 }
@@ -191,7 +187,7 @@ void PhotoView::classicHelp(Box card){
         {L"Ctrl+Alt+Shift+D",L"只保留选区内的留用照片"},
         {L"Ctrl + G",L"组合，Ctrl+Shift+G 解除分组"},
         {L"S  /  Shift + S",L"折叠或展开 / 设为封面"},
-        {L"Ctrl + Shift + N",L"移动所选照片至新文件夹"},
+        {L"Ctrl + Shift + N",L"移到新文件夹，Tab 填入推荐名"},
         {L"Ctrl + R",L"在资源管理器定位原片"},
         {L"Ctrl + O",L"打开文件夹，加 Shift 打开照片"},
         {L"Ctrl+Alt+Shift+F",L"搜索本机所有磁盘的 RAW"},
@@ -204,9 +200,9 @@ void PhotoView::classicHelp(Box card){
         {L"Caps Lock",L"单张打标后自动前进"},
         {L"Shift + 标记键",L"临时反转自动前进"},
         {L"Ctrl + Alt + L",L"开启或关闭防误标"},
-        {L"B  /  Shift + B",L"切换快速收藏 / 切换后前进"},
-        {L"Ctrl + B",L"查看当前来源快速收藏 / 返回"},
-        {L"Ctrl + Shift + B",L"清空当前来源的快速收藏"},
+        {L"Ctrl + C",L"复制当前照片路径"},
+        {L"Ctrl + Shift + H",L"网格中显隐缩略图信息"},
+        {L"F10",L"打开主菜单"},
         {L"Ctrl + F",L"搜索当前来源"},
         {L"\\   /   Ctrl + L",L"显示筛选栏 / 暂停或恢复筛选"},
         {L"Ctrl + Z",L"撤销一步，批量操作整批恢复"},
@@ -223,11 +219,11 @@ void PhotoView::classicHelp(Box card){
         {L"F6  /  F8",L"胶片带 / 右侧栏"},
         {L"T",L"显示或隐藏工具栏"},
         {L"I  /  Ctrl + I",L"轮换 / 显隐照片信息"},
-        {L"J   网格时",L"切换网格信息样式"},
+        {L"J   网格时",L"轮换详细参数、纯缩略图和文件名"},
         {L"Z  /  Ctrl+Alt+0",L"切换缩放 / 直接查看 100%"},
         {L"Ctrl + = / −",L"放大或缩小，网格中也可用 = / −"},
         {L"PgUp / PgDn",L"翻页，放大后上下平移"},
-        {L"Shift + J  /  J",L"显示对焦框 / 单张放大到焦点"},
+        {L"Shift + J  /  J",L"显示对焦框 / 查看焦点或返回"},
         {L"K",L"切图时保持缩放和位置"},
         {L"Shift + 空格",L"切换同拍 RAW / JPEG"},
         {L"F5",L"刷新当前来源"},
@@ -235,14 +231,14 @@ void PhotoView::classicHelp(Box card){
         {L"E  /  Enter",L"返回单张浏览"},
         {L"\\   显影时",L"切换原始预览与当前效果"},
         {L"Ctrl + Alt + U",L"加载 .cube LUT"},
-        {L"R  /  Q",L"正式裁切 / 临时框选"},
+        {L"R  /  Q",L"裁切 / 临时框选，再按退出"},
         {L"A   裁切时",L"切换比例锁定"},
         {L"X   裁切时",L"切换横竖构图"},
         {L"O   裁切时",L"切换构图辅助线"},
         {L"Ctrl + Alt + R",L"清除当前裁切"},
         {L"[   /   ]   裁切时",L"微调旋转角度，按 Shift 加快"},
         {L"Alt + 拖动边角",L"以选框中心对称缩放"},
-        {L"H  /  Esc",L"退出裁切，保留已保存的构图"},
+        {L"Enter / H / Esc",L"保存裁切并退出，临时框不写盘"},
         {L"O  /  Shift + O",L"浏览时预览裁切 / 显隐裁切框"},
         {L"Shift + H",L"切换全图和局部直方图"},
         {L"Ctrl + Alt + Shift + B",L"备份标记缓存"},

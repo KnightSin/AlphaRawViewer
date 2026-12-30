@@ -50,10 +50,9 @@ class Native {
     void timer();
     void updateDisplay();
     void fullScreen();
-    void menu();
     void command(Action);
     void open(const fs::path&);
-    void choose(Command kind);
+    fs::path choose(Command kind,const fs::path& start={});
     void close();
     void ime();
     LRESULT hitTest(POINT);

@@ -139,14 +139,20 @@ void exercise(const fs::path& src,const fs::path& out){
     auto dest=gallery/L"精选";
     key(VK_RETURN);CHECK(!fs::exists(dest));key(VK_ESCAPE);CHECK(!ui.organizing());
     fs::create_directory(dest);
-    right(3);click(Command::SelectionMove);ui.input(L"精选");draw();
+    right(3);box(Command::MoveExisting);
+    CHECK(!ui.find({Command::MoveScope,0})&&!ui.find({Command::MoveScope,1}));
+    click(Command::SelectionMove);ui.input(L"精选");draw();
     CHECK(ui.find({Command::MoveConfirm})&&!ui.find({Command::MoveConfirm})->enabled);
     fs::remove(dest);key('A',true);ui.input(L"精选");draw(L"multi-move");
+    auto oldSecond=inspect(second);
+    fs::last_write_time(second,fs::last_write_time(second)+2s);
     click(Command::MoveConfirm);click(Command::PanelClose);wait();
     for(auto& path:{raw,jpg,acr,sidecar(raw),second,sidecar(second)})
         CHECK(!fs::exists(path)&&fs::exists(dest/path.filename()));
     CHECK(fs::exists(first)&&fs::exists(sidecar(first))&&m.count()==5);
     CHECK(bytes(dest/acr.filename())=="mask-data");
+    auto fresh=inspect(dest/second.filename());
+    CHECK(m.pickedCount()==2&&fresh->cache!=oldSecond->cache);
     key('D',true,true);
     int moved=-1,original=-1;
     for(int i=0;i<m.count();++i){
@@ -157,6 +163,7 @@ void exercise(const fs::path& src,const fs::path& out){
     rejected([&]{m.previewMove(m.index(),true);});
     key('Z',true);wait();
     CHECK(!fs::exists(dest)&&Input(raw).version()==version&&Input(jpg).version()==peer);
+    CHECK(inspect(second)->cache==fresh->cache);
     key('Y',true);wait();CHECK(fs::exists(dest/raw.filename())&&!fs::exists(raw));
     key('Z',true);wait();CHECK(!fs::exists(dest));
 
@@ -168,7 +175,32 @@ void exercise(const fs::path& src,const fs::path& out){
     key('6');wait();CHECK(m.marks.get(*inspect(second)).color==3);
     key('Z',true);wait();key('D',true,true);pick(0);
     auto cover=m.previewMove(0,true);CHECK(cover.photos.size()==1&&cover.photos.front().photo->path==first);
-    cover.folder=L"仅封面";m.commitMove(cover);wait();
+    auto existing=temp.path/L"归档"/L"精选";
+    fs::create_directories(existing);std::ofstream(existing/L"原有.txt")<<"keep";
+    fs::path choice;
+    ui.pickMoveFolder=[&](const fs::path& start){CHECK(start==gallery||start==existing);return choice;};
+    right(0);box(Command::MoveScope,0);box(Command::MoveScope,1);draw(L"collapsed-default");
+    click(Command::MoveExisting);
+    CHECK(ui.find({Command::MoveScope,1})&&fs::exists(first));
+    choice=gallery;click(Command::MoveExisting);CHECK(!ui.find({Command::MoveConfirm})->enabled);
+    choice=existing;click(Command::MoveExisting);draw(L"existing-group");
+    CHECK(ui.targetPath()==existing.native()&&!ui.find({Command::PanelEdit}));
+    ui.input(L"不会更名");key(VK_RETURN);CHECK(fs::exists(first)&&ui.targetPath()==existing.native());
+    click(Command::MoveConfirm);click(Command::PanelClose);wait();
+    CHECK(!fs::exists(first)&&!fs::exists(second)&&fs::exists(existing/first.filename()));
+    CHECK(fs::exists(existing/sidecar(second).filename())&&bytes(existing/L"原有.txt")=="keep");
+    key('Z',true);wait();CHECK(fs::exists(first)&&fs::exists(second)&&bytes(existing/L"原有.txt")=="keep");
+    key('Y',true);wait();CHECK(fs::exists(existing/second.filename()));
+    key('Z',true);wait();CHECK(fs::exists(first)&&fs::exists(second)&&m.stack(0));
+    right(0);click(Command::MoveScope,0);click(Command::MoveExisting);
+    click(Command::MoveConfirm);click(Command::PanelClose);wait();
+    CHECK(!fs::exists(first)&&fs::exists(second)&&fs::exists(existing/first.filename())&&fs::exists(sidecar(second)));
+    key('Z',true);wait();CHECK(fs::exists(first)&&m.stack(0));
+    right(0);key('N',true,true);key(VK_TAB);
+    CHECK(ui.targetPath()==m.previewMove(0,false).target().native());key(VK_ESCAPE);
+    right(0);click(Command::MoveScope,0);key('N',true,true);
+    ui.input(L"仅封面");draw(L"one-merged");
+    click(Command::MoveConfirm);click(Command::PanelClose);wait();
     CHECK(!fs::exists(first)&&fs::exists(second)&&fs::exists(sidecar(second))&&!m.stacks.count());
     key('Z',true);wait();CHECK(fs::exists(first)&&m.stack(0)&&m.stack(0)->members.size()==2);
     key('G',true,true);wait();CHECK(!m.stacks.count()&&m.count()==5);
@@ -182,16 +214,29 @@ void exercise(const fs::path& src,const fs::path& out){
     auto half=m.previewMove(2,true);half.folder=L"两张";m.commitMove(half);wait();
     CHECK(m.stacks.count()==2&&m.count()==5&&m.stack(0)->key!=m.stack(2)->key);
     key('S');wait();CHECK(m.count()==4);
+    CHECK(m.stack(0)&&m.stack(2)&&m.stack(0)->badgeOrder!=m.stack(2)->badgeOrder);
+    clean();draw(L"adjacent-groups");
+    m.run({Command::StackCollapse});wait();clean();CHECK(m.count()==3);
+    CHECK(m.stack(0)&&m.stack(1)&&m.stack(0)->badgeOrder!=m.stack(1)->badgeOrder);
+    click(Command::GridDetails);draw(L"adjacent-folded");
+    key(VK_F6);wait();clean();CHECK(ui.layout.film.valid());
+    draw(L"adjacent-grid-and-film");key(VK_F6);
+    auto firstBadge=m.stack(0)->badgeOrder,secondBadge=m.stack(1)->badgeOrder;
+    click(Command::Sort);CHECK(m.stack(2)->badgeOrder==firstBadge&&m.stack(1)->badgeOrder==secondBadge);
+    click(Command::Sort);click(Command::GridDetails);click(Command::StackToggle,0);
     key(VK_F5);wait();CHECK(m.stacks.count()==2&&m.count()==4);
     key('Z',true);wait();CHECK(m.stacks.count()==1&&m.count()==5&&!fs::exists(half.target()));
     key('G',true,true);wait();CHECK(!m.stacks.count());
 
     pick(0);pick(1,true);
+    right(1);click(Command::MoveExisting);click(Command::MoveConfirm);click(Command::PanelClose);wait();
+    CHECK(!fs::exists(first)&&!fs::exists(second)&&fs::exists(existing/first.filename())&&fs::exists(existing/second.filename()));
+    key('Z',true);wait();CHECK(fs::exists(first)&&fs::exists(second)&&m.pickedCount()==2);
     for(auto size:{std::array{800,600,96},std::array{1920,1080,144},std::array{3840,2160,192}}){
         gpu.resize(size[0],size[1],float(size[2]));clean();
         auto name=std::to_wstring(size[0]);
         draw(L"grid-"+name);right(1);box(Command::SelectionMove);draw(L"menu-"+name);
-        click(Command::SelectionMove);box(Command::MoveConfirm);key(VK_ESCAPE);
+        click(Command::SelectionMove);box(Command::MoveSuggested);key(VK_TAB);box(Command::MoveConfirm);key(VK_ESCAPE);
         key(VK_F1);draw(L"help-"+name);key(VK_ESCAPE);
     }
     // An externally updated field invalidates the whole undo. Unrelated
@@ -225,6 +270,47 @@ void exercise(const fs::path& src,const fs::path& out){
     solo.folder=L"单独 JPEG";m.commitMove(solo);wait();
     CHECK(fs::exists(solo.target()/L"旁观.jpeg")&&fs::exists(raw)&&fs::exists(jpg));
     key('Z',true);wait();CHECK(fs::exists(gallery/L"旁观.jpeg")&&!fs::exists(solo.target()));
+
+    // Only the grandchild contains photos. The option must also work from the empty view.
+    auto parent=temp.path/L"旅行",leaf=parent/L"第一天"/L"清晨";
+    fs::create_directories(leaf);fs::copy_file(first,leaf/first.filename());
+    m.open({parent,Source::Folder,{},false,false});wait();
+    CHECK(m.count()==0&&!m.browse.includeSubfolders);
+    click(Command::FolderMenu);draw(L"subfolders-empty");click(Command::Subfolders);wait();
+    CHECK(m.browse.includeSubfolders&&m.count()==1&&m.primary()->path==leaf/first.filename());
+    key('G');wait();clean();click(Command::FolderMenu);draw(L"subfolders-on");
+    key(VK_HOME);key(VK_SPACE);wait();CHECK(!m.browse.includeSubfolders&&!m.total());
+    fs::copy_file(second,parent/second.filename());
+    key(VK_F5);wait();CHECK(m.total()==1&&m.primary()->path==parent/second.filename());
+    // A cancelled refresh keeps the previous list. Its switch must still
+    // describe that list even if the worker has already queued results.
+    m.run({Command::Subfolders});m.run({Command::Stop});wait();
+    CHECK(m.interrupted&&!m.browse.includeSubfolders&&m.total()==1);
+    click(Command::FolderMenu);click(Command::Subfolders);wait();
+    CHECK(m.total()==2&&m.primary()->path==parent/second.filename());
+    m.run({Command::Subfolders});m.run({Command::Stop});wait();
+    CHECK(m.interrupted&&m.browse.includeSubfolders&&m.total()==2);
+    m.browse.location=parent/L"已离线";
+    m.run({Command::Subfolders});wait();
+    CHECK(!m.warning.empty()&&m.browse.includeSubfolders&&m.total()==2);
+    m.browse.location=parent;
+    key(VK_F5);wait();CHECK(m.total()==2&&m.browse.includeSubfolders);
+    auto inside=m.previewMove(m.index(),true);inside.folder=L"保留";m.commitMove(inside);wait();
+    key(VK_F5);wait();CHECK(m.total()==2&&m.browse.linked.size()==1);
+    click(Command::FolderMenu);click(Command::Subfolders);wait();
+    CHECK(m.total()==1&&m.primary()->path==inside.target()/second.filename());
+    key('Z',true);wait();CHECK(m.total()==1&&m.browse.linked.empty()&&fs::exists(parent/second.filename()));
+    click(Command::FolderMenu);click(Command::Subfolders);wait();CHECK(m.total()==2);
+    m.select(m.item(0)->photo->path==leaf/first.filename()?0:1);
+    auto nested=m.previewMove(m.index(),true);nested.folder=L"精选";m.commitMove(nested);wait();
+    CHECK(m.browse.linked.size()==1&&m.browse.linked.front()==nested.target()/first.filename());
+    auto again=m.previewMove(m.index(),true);again.folder=L"二选";m.commitMove(again);wait();
+    key('Z',true);wait();CHECK(m.browse.linked.size()==1&&m.browse.linked.front()==nested.target()/first.filename());
+    key('Z',true);wait();CHECK(m.browse.linked.empty()&&fs::exists(leaf/first.filename()));
+    click(Command::FolderMenu);click(Command::Subfolders);wait();
+    CHECK(m.total()==1&&m.primary()->path==parent/second.filename());
+    click(Command::FolderMenu);click(Command::Subfolders);wait();CHECK(m.total()==2);
+    m.open({gallery,Source::Folder,{},false,false});wait();CHECK(!m.browse.includeSubfolders&&m.total()==5);
 }
 }
 int wmain(int argc,wchar_t** argv)try{

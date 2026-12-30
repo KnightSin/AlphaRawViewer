@@ -101,6 +101,7 @@ class Graphics {
     ID3D11ShaderResourceView* upload(const Frame& f);
     void lookup(Lookup& dest,const CubePtr& lut);
     ID2D1SolidColorBrush* ink(Ink c,float alpha=1);
+    IDWriteTextFormat* textFormat(float size,Align align,bool bold,bool wrap,bool pathEllipsis);
 public:
     Graphics(HWND window,int width,int height,float dpi,bool forceSoftware=false);
     Graphics(HWND window,int width,int height,float dpi,DeviceInit init);
@@ -138,6 +139,8 @@ public:
     void path(std::span<const Vec> pts,Ink c,float stroke=0,float alpha=1,bool closed=false);
     void text(std::wstring_view label,Box r,float size,Ink color,Align align=Align::Left,bool bold=false,
         float alpha=1,bool wrap=false,bool pathEllipsis=false);
+    void editText(std::wstring_view value,Box r,float size,Ink color,Ink caretColor,Ink selectionColor,
+        int caret,bool selectAll,bool centered=false);
     void thumb(const Frame&,Box dest,float alpha=1,Projection map={});
 };
 } // namespace c2

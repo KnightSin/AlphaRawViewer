@@ -14,7 +14,8 @@ void Layout::arrange(Box b,const Workspace& m,float size) {
     const float topH=s.immersive?0:titleH+(b.w<1000?32.f:0.f),footH=s.immersive?0:big?29.f:26.f;
     const bool browse=m.total()>0 || m.filter.active();
     const float sideW=panels&&s.panel?(b.w<1130?260.f:big?320.f:284.f):0;
-    const float filterH=browse&&panels&&s.filterBar?(big?38.f:34.f):0.f;
+    const bool wrapFilters=b.w-sideW<540&&m.source!=Source::Jpeg;
+    const float filterH=browse&&panels&&s.filterBar?(wrapFilters?62.f:big?38.f:34.f):0.f;
     const bool strip=s.grid?s.classic&&s.gridStrip:s.strip;
     const float filmH=browse&&panels&&strip&&b.h>=610 ? (big?118.f:b.h<760?82.f:96.f):0;
     bar={0,0,b.w,topH};bottom={0,b.h-footH,b.w,footH};
@@ -37,7 +38,10 @@ void Layout::arrange(Box b,const Workspace& m,float size) {
     }
     tileH=filmH-(big?18.f:16.f);tileW=std::round(1.5f*tileH);
     columns=std::max(1,int((canvas.w-2*pad+10)/(size+10)));
-    colW=(canvas.w-2*pad+10)/columns;rowH=(colW-10)/1.5f+(s.gridStyle==2?57.f:s.gridStyle?40.f:14.f);
+    colW=(canvas.w-2*pad+10)/columns;
+    narrowDetails=colW-10<134;
+    captionH=s.gridStyle==2?(narrowDetails?89.f:57.f):s.gridStyle?23.f:0.f;
+    rowH=(colW-10)/1.5f+captionH+(s.gridStyle?17.f:14.f);
     gridMax=std::max(0.f,((m.count()+columns-1)/columns)*rowH+pad*2-canvas.h);
     image={};first=0;last=filmFirst=filmLast=-1;
 }
@@ -160,12 +164,18 @@ void PhotoView::updateHistogram(bool wait) {
         if(g().pendingHistogram())g().collect(0);
         return;
     }
-    auto roi=m.split()?Box{}:m.state.histogramRegion();
+    bool local=m.state.selection.localHistogram&&m.canUseLocalHistogram();
+    Box roi=local?m.state.roi:Box{};
     // Global statistics cover only real source pixels. Exclude the empty
     // corners of the canvas around a straightened full-image preview.
     auto map=m.projection(m.display(),true,false);
-    bool local=roi.valid();
-    if(local&&m.quickCrop()&&m.state.roiAngle){
+    if(local&&m.browsingRaw()){
+        // A saved crop remains available while browsing the original. The
+        // outline's screen bounds would include pixels outside a rotated crop.
+        auto crop=m.viewableCrop();
+        if(!m.state.cropPreview&&crop.angle==0)roi=crop.rect;
+        else{map=m.projection(m.display());roi={};}
+    }else if(local&&m.quickCrop()&&m.state.roiAngle){
         // Histogram and the straightened preview share the same output
         // rectangle and affine map, even during a drag before XMP is written.
         map=drag_==Drag::Roi?m.regionProjection():m.projection(m.display());
@@ -221,7 +231,11 @@ void PhotoView::render(Graphics& graphics,bool sync) {
     if(ratioOpen())drawRatioMenu();
     else if(cropPopup_.menu==Command::GuideMenu)drawGuideMenu();
     if(m.state.help)drawHelp();
-    if(organizing())drawOrganize();
+    if(menuOpen())drawMainMenu();
+    else if(organizing()){
+        drawOrganize();
+        if(panel_.mode==Command::StackSettings&&hoverReady_)drawTip();
+    }
     else if(folderPopup_){
         drawFolderMenu();
         if(hoverReady_ && m.toast.empty())drawTip();
@@ -247,6 +261,14 @@ std::wstring folderName(const fs::path& path) {
     return path.has_filename()?path.filename().native():path.root_path().native();
 }
 }
+void PhotoView::segmentedPair(Box r,Action a,Action b,std::wstring_view left,std::wstring_view right,
+    bool activeL,bool activeR,bool enL,bool enR,std::wstring_view hintL,std::wstring_view hintR,
+    Icon i,Icon j) {
+    g().fill(r,black,5);
+    float half=(r.w-5)/2;
+    button({r.x+2,r.y+2,half,r.h-4},a,left,i,activeL,enL,hintL,accent,11.5f,true);
+    button({r.x+3+half,r.y+2,half,r.h-4},b,right,j,activeR,enR,hintR,accent,11.5f,true);
+}
 void PhotoView::header() {
     auto r=layout.bar;
     r.h=layout.titleH;
@@ -262,7 +284,7 @@ void PhotoView::header() {
         if(!narrow)g().text(L"Alpha RAW Viewer",{x+25,0,138,r.h},14,high,Align::Left,true);
         x+=narrow?26.f:166.f;
     }
-    button({x,y,29,26},{Command::Menu},L"",Icon::Menu,false,true,L"主菜单");x+=34;
+    button({x,y,29,26},{Command::Menu},L"",Icon::Menu,menuOpen(),true,L"主菜单   F10");x+=34;
     if(r.w>=1450) {
         auto current=m.primary();
         auto camera=current?current->meta.cameraBadge():L"RAW";
@@ -307,13 +329,15 @@ void PhotoView::header() {
     bool library=m.source==Source::Library;
     auto label=library?L"全盘 RAW":folder.empty()?L"最近打开":folderName(folder);
     Box field{x,y,folderW,26};
-    hit(field,{Command::FolderMenu},folder.empty()?L"切换最近打开的文件夹":folder.native());
+    bool nested=m.browse.includeSubfolders&&!library;
+    hit(field,{Command::FolderMenu},folder.empty()?L"切换最近打开的文件夹":
+        nested?folder.native()+L"   ·   包含子文件夹":folder.native());
     bool expanded=folderPopup_.has_value();
-    g().fill(field,expanded?active:hot({Command::FolderMenu})?hover:control,4);
-    if(expanded)g().stroke(inset(field,.5f),accent,1,4,.55f);
+    g().fill(field,expanded||nested?active:hot({Command::FolderMenu})?hover:control,4);
+    if(expanded||nested)g().stroke(inset(field,.5f),accent,1,4,.55f);
     float textX=folderW>=102?26.f:8.f;
     if(folderW>=102)icon(library?Icon::Disk:Icon::Folder,x+13,r.cy(),15,accent);
-    g().text(label,{x+textX,y,folderW-textX-21,26},12,high,Align::Left,true);
+    g().text(label,{x+textX,y,folderW-textX-21,26},12,nested?accent:high,Align::Left,true);
     icon(expanded?Icon::Up:Icon::Down,x+folderW-11,r.cy(),14,expanded?accent:mid);
     x+=folderW+5;
     button({x,y,29,26},{Command::OpenFolder},L"",Icon::OpenFolder,false,true,L"打开文件夹   Ctrl+O");x+=32;
@@ -335,13 +359,12 @@ void PhotoView::header() {
     button({x+66,y+2,31,22},{Command::SideBySide},L"",Icon::Split,m.split(),m.count()>=2,
         m.count()<2?L"对比视图   C   ·   至少需要两张照片":L"对比视图   C   ·   先 Ctrl 单击选中两张照片",accent,12,true);
     if(viewsW>99)button({x+98,y+2,31,22},{Command::Survey},L"",Icon::Survey,s.survey,m.pickedCount()>1,
-        L"筛选视图   N   ·   并排查看多张所选照片",accent,12,true);
+        s.classic?L"筛选视图   N   ·   并排查看多张所选照片":L"筛选视图   ·   并排查看多张所选照片",accent,12,true);
     x+=viewsW+gap;
     auto pair=[&](float w,float after,Action a,Action b,std::wstring_view left,std::wstring_view right,bool activeL,bool activeR,
         bool enL,bool enR,std::wstring_view hintL,std::wstring_view hintR,Icon i=Icon::None,Icon j=Icon::None){
-        g().fill({x,y,w,26},black,5);
-        button({x+2,y+2,(w-5)/2,22},a,left,i,activeL,enL,hintL,accent,11.5f,true);
-        button({x+3+(w-5)/2,y+2,(w-5)/2,22},b,right,j,activeR,enR,hintR,accent,11.5f,true);x+=w+after;
+        segmentedPair({x,y,w,26},a,b,left,right,activeL,activeR,enL,enR,hintL,hintR,i,j);
+        x+=w+after;
     };
     bool fromRAW=m.raw()&&!m.pairedView(),single=ready&&!s.grid&&!s.survey;
     pair(fileW,sourceGap,{Command::Raw},{Command::Jpeg},L"RAW",L"JPG",fromRAW,ready&&!fromRAW,
@@ -361,13 +384,19 @@ void PhotoView::header() {
     const float separator=x-zoomGap/2+.5f;
     g().line(separator,y+5,separator,y+21,border);
     pair(zoomW,gap,{Command::Fit},{Command::Actual},L"适应",L"100%",s.zoom==0&&ready,s.zoom==1,single,single,L"适应窗口",L"原始像素   Z");
+    if(s.grid){
+        toggleSwitch({x,y,toolsW+gap+focusW,26},{Command::GridDetails},L"详细参数",s.gridStyle==2,true,
+            s.classic?L"显示拍摄日期、时间、快门、光圈和 ISO   ·   J 轮换网格样式":
+                      L"显示拍摄日期、时间、快门、光圈和 ISO");
+        return;
+    }
     pair(toolsW,gap,{Command::Area},{Command::Hand},L"裁切",L"浏览",!s.hand&&!m.split(),s.hand||m.split(),
         single&&!m.split(),single,m.split()?L"按 E 返回单张后可裁切":
         !fromRAW?L"JPEG 仅支持临时框选，不写入 XMP":L"裁切   R   ·   拖动圆柄旋转，双击归零。松手写入 XMP，Q 临时框选",
         m.split()?L"浏览   ·   两张照片同步平移和缩放":L"浏览   H   ·   拖动平移，滚轮缩放，裁切框只读",
         toolIcons?Icon::Crop:Icon::None,toolIcons?Icon::Move:Icon::None);
     button({x,y,focusW,26},{Command::Focus},compact?L"":L"AF",Icon::Focus,s.focus&&m.focus().has_value(),
-        m.raw()&&single&&m.focus().has_value(),m.focus()?(s.classic?L"相机记录的对焦位置   Shift+J   ·   J 放大":L"相机记录的对焦位置   F   ·   J 放大"):L"照片没有可验证的对焦位置",green);
+        m.raw()&&single&&m.focus().has_value(),m.focus()?(s.classic?L"显示对焦框   Shift+J   ·   J 查看焦点或返回":L"显示对焦框   F   ·   J 查看焦点或返回"):L"照片没有可验证的对焦位置",green);
 }
 void PhotoView::drawFolderMenu() {
     auto anchor=find({Command::FolderMenu});
@@ -376,13 +405,19 @@ void PhotoView::drawFolderMenu() {
     int count=int(popup.folders.size());
     float w=std::min(366.f,layout.all.w-16);
     float x=std::min(anchor->box.x,layout.all.w-w-8),y=anchor->box.y+anchor->box.h+5;
-    float rowH=std::min(44.f,std::floor((layout.all.h-y-84)/std::max(1,count)));
+    constexpr float optionH=42;
+    float rowH=std::min(44.f,std::floor((layout.all.h-y-84-optionH)/std::max(1,count)));
     float listH=count?count*rowH:42;
-    Box b{x,y,w,76+listH};
+    Box b{x,y,w,76+optionH+listH};
     popup.bounds=b;
     hit(b,{},L"",false);
-    for(int i=6;i>0;--i)g().fill(inset(b,-float(i)),black,8,.08f);
-    g().fill(b,panel,7);g().stroke(inset(b,.5f),0x3c4655,1,7);
+    popupSurface(b);
+    Box toggle{x+10,y+9,w-20,28};
+    toggleSwitch(toggle,{Command::Subfolders},L"包含子文件夹",m.browse.recursive(),m.canToggleSubfolders(),
+        m.source==Source::Library?L"全盘搜索始终包含子文件夹":m.browse.location.empty()?L"请先打开文件夹":
+        L"同时浏览当前文件夹及其下级目录。打开其他文件夹时默认关闭。",Align::Left);
+    if(popup.focus==0)g().stroke(inset(toggle,.5f),blue,1,4);
+    y+=optionH;
     g().text(L"最近打开的文件夹",{x+15,y+2,w-30,30},12,mid,Align::Left,true);
     auto current=m.currentFolder();
     auto row=[&](Box r,int i,Action a,bool selected,std::wstring_view tip){
@@ -397,7 +432,7 @@ void PhotoView::drawFolderMenu() {
         const auto& entry=popup.folders[i];
         bool selected=samePath(current,entry.path);
         Box r{x+6,y+32+i*rowH,w-12,rowH-2};
-        Ink tint=row(r,i,{Command::Recent,i},selected,entry.path.native());
+        Ink tint=row(r,i+1,{Command::Recent,i},selected,entry.path.native());
         icon(Icon::Folder,r.x+16,r.cy(),15,tint);
         if(selected)icon(Icon::Check,r.x+r.w-16,r.cy(),15,accent);
         auto parent=entry.path.parent_path();
@@ -414,7 +449,7 @@ void PhotoView::drawFolderMenu() {
     float foot=y+listH+35;
     g().line(x+12,foot,x+w-12,foot,border);
     Box other{x+6,foot+5,w-12,30};
-    auto tint=row(other,count,{Command::OpenFolder},false,L"打开文件夹   Ctrl+O");
+    auto tint=row(other,count+1,{Command::OpenFolder},false,L"打开文件夹   Ctrl+O");
     icon(Icon::OpenFolder,other.x+16,other.cy(),15,tint);
     g().text(count?L"打开其他文件夹…":L"打开文件夹…",{other.x+32,other.y,w-122,other.h},12,high);
     g().text(L"Ctrl+O",{other.x+other.w-78,other.y,66,other.h},11.5f,mid,Align::Right);
@@ -442,7 +477,9 @@ void PhotoView::empty() {
     g().text(status?status:welcome,title,19,high,Align::Left,true);
     y+=39;
     auto detail=filtered?L"试试其他关键词，或清除当前筛选条件。":m.scanning?L"边扫描边显示，可随时停止。":
-        m.source==Source::Library?L"全盘索引收录支持的 RAW 和 DNG 照片。":L"多品牌自动识别   ·   RAW + JPEG   ·   原片只读";
+        m.source==Source::Library?L"全盘索引收录支持的 RAW 和 DNG 照片。":
+        m.canToggleSubfolders()&&!m.interrupted&&!m.browse.includeSubfolders?
+            L"可在顶栏的文件夹菜单中开启「包含子文件夹」。":L"多品牌自动识别   ·   RAW + JPEG   ·   原片只读";
     g().text(m.warning.empty()?detail:m.warning,{x,y,w,24},12,mid);y+=38;
     if(filtered){
         button({x,y,w,36},{Command::ResetFilter},L"清除筛选",Icon::None,true,true);return;

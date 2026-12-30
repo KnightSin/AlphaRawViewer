@@ -64,7 +64,7 @@ void PhotoView::icon(Icon name,float x,float y,float size,Ink c,float a,bool fil
     case Icon::Help:ring(0,0,6.2f);poly({{-2,-1.3f},{-1.7f,-2.5f},{-.5f,-3.1f},{1,-3},{2,-2.2f},{2,-1},{0,.5f},{0,1.5f}});ring(0,3.4f,.8f,0);break;
     case Icon::Minimize:line(-5,0,5,0,1);break;
     case Icon::Restore:poly({{-3,-3},{-3,-6},{6,-6},{6,3},{3,3}},false,1.05f);rect(-5.5f,-3,3,5.5f,.5f);break;
-    case Icon::Maximize:rect(-5,-5,5,5,0);break;
+    case Icon::Maximize:case Icon::Unchecked:rect(-5,-5,5,5,0);break;
     case Icon::Close:line(-5,-5,5,5,1.2f);line(5,-5,-5,5,1.2f);break;
     case Icon::Down:poly({{-4,-2},{0,2},{4,-2}});break;
     case Icon::Up:poly({{-4,2},{0,-2},{4,2}});break;
@@ -83,6 +83,9 @@ void PhotoView::icon(Icon name,float x,float y,float size,Ink c,float a,bool fil
         g().path(star,c,filled?0.f:1.2f*k,a,true);break;
     }
     case Icon::Search:ring(-1.2f,-1.2f,4.5f);line(2,2,6,6,1.6f);break;
+    case Icon::Pin:
+        poly({{-4,-6},{4,-6},{3,-4.5f},{3,-1},{5,1},{5,2},{-5,2},{-5,1},{-3,-1},{-3,-4.5f}},true);
+        line(0,2,0,7);break;
     case Icon::Undo:case Icon::Redo:{
         float d=name==Icon::Undo?1.f:-1.f;
         poly({{d*5,3},{d*5,1},{d*4,-1},{d*2,-2},{d*-5,-2}});

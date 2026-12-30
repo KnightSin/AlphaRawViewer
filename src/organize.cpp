@@ -93,30 +93,6 @@ void Workspace::pick(Action action){
     if(next!=index_){index_=next;changed(true);}
     else {demand();updateFrame();}
 }
-void Workspace::editQuick(bool clear,bool advance){
-    if(!clear&&(!primary()||deselected_)){feedback(L"请先选择照片");return;}
-    bool batch=state.grid&&pickedCount();
-    bool add=!clear&&(batch?std::any_of(picked_.begin(),picked_.end(),[&](const auto& kv){
-        return !marks.inQuick(*kv.second);
-    }):!marks.inQuick(*primary()));
-    UndoEntry entry{Change::Quick,position(),{}};
-    entry.added=add;
-    auto include=[&](const PhotoPtr& p){
-        if(marks.inQuick(*p)!=add)entry.quickIds.push_back(p->cache);
-    };
-    if(clear){
-        for(auto& it:items_)include(it.photo);
-    }else if(batch){
-        for(auto& [_,p]:picked_)include(p);
-    }else include(primary());
-    if(entry.quickIds.empty()){feedback(L"当前来源的快速收藏为空");return;}
-    auto n=entry.quickIds.size();
-    marks.setQuick(entry.quickIds,add);
-    if(filter.quick)refilter();
-    if(advance&&!batch&&primary()==entry.before.photo)activate(stepTo(index_+1,1));
-    entry.after=position();record(std::move(entry));
-    feedback(std::format(L"{} {} 张  ·  Ctrl+B 查看快速收藏",add?L"已收藏":L"已移出收藏",n),1250);
-}
 Mark Workspace::commonMark() const {
     if(!batchMarks())return mark();
     if(!commonMark_){
@@ -254,17 +230,49 @@ const RatingResult* Workspace::ratingProblem(int pos,bool any) const {
     }
     return any&&!xmpErrors_.empty()?&xmpErrors_.begin()->second:nullptr;
 }
+void Workspace::loadStackMode(StackMode mode){
+    stacks.mode=mode;
+    int ms=_wtoi(marks.setting(stacks.intervalKey()).c_str());
+    stacks.interval=ms>0?std::clamp(ms,1,60000):500;
+    browse.sampleBursts=stacks.samplesEnabled();
+}
 void Workspace::stackAction(Action a){
     int pos=a.value;
     auto group=stack(pos);
-    auto rebuild=[&]{stacks.rebuild(items_,state.reverse);refilter();};
     switch(a.id){
-    case Command::StackAuto:
-        stacks.automatic=!stacks.automatic;marks.setting("burst.auto",stacks.automatic?L"1":L"0");
-        rebuild();return;
-    case Command::StackInterval:
-        stacks.interval=std::clamp(a.value,1,60000);marks.setting("burst.ms",std::to_wstring(stacks.interval));
-        rebuild();return;
+    case Command::StackAuto:case Command::StackMode:case Command::StackInterval:case Command::StackReset:{
+        if(scanning&&!refreshing_){feedback(L"请等待照片扫描完成再修改分组");return;}
+        const bool reset=a.id==Command::StackReset;
+        bool automatic=a.id==Command::StackAuto?!stacks.automatic:stacks.automatic;
+        auto mode=a.value==1?StackMode::Time:StackMode::Burst;
+        if(a.id==Command::StackMode&&mode==stacks.mode)return;
+        if(automatic||reset)stacks.applyRules(items_,reset);
+        if(a.id==Command::StackAuto){
+            marks.setting("burst.auto",automatic?L"1":L"0");
+            stacks.automatic=automatic;
+        }else if(a.id==Command::StackMode){
+            marks.setting("stack.mode",mode==StackMode::Time?L"time":L"burst");
+            loadStackMode(mode);
+        }else if(a.id==Command::StackInterval||(reset&&automatic&&a.value>0)){
+            auto ms=std::clamp(a.value,1,60000);
+            marks.setting(stacks.intervalKey(),std::to_wstring(ms));
+            stacks.interval=ms;
+        }
+        browse.sampleBursts=stacks.samplesEnabled();
+        if(!automatic&&!reset&&a.id!=Command::StackAuto)return;
+        comparisonGroup_.clear();
+        int current=has(index_)?filtered_[index_]:-1;
+        stacks.rebuild(items_,state.reverse);
+        auto target=primary();
+        if(auto g=stacks.get(current);g&&g->collapsed){
+            if(matches(items_[g->cover]))target=items_[g->cover].photo;
+            else for(int i:g->members)if(matches(items_[i])){target=items_[i].photo;break;}
+        }
+        refilter(true,target);
+        if(stacks.pendingSamples)reload(false);
+        if(reset)feedback(automatic?std::format(L"已重新分组   ·   {} 组",stacks.count()):L"已清除当前来源的全部分组");
+        return;
+    }
     case Command::StackCollapse:case Command::StackExpand:{
         auto coverTarget=primary();
         if(auto current=stack(index_);current&&a.id==Command::StackCollapse)
@@ -385,59 +393,121 @@ void Workspace::commitMove(MovePlan plan){
                 throw Problem("组内成员已变化，请重新预览");
         }
     }
-    auto step=std::make_shared<MovePlan>(std::move(plan));
+    auto step=std::make_shared<MoveHistory>(std::move(plan));
     auto before=position();
     relocateGroup(*step,false,false);
     record({Change::Files,std::move(before),position(),{},{},{},step});
-    feedback(std::format(L"已移动 {} 张照片 · {} 个文件 · Ctrl+Z 撤销",step->photos.size(),step->files.size()),4200);
+    feedback(std::format(L"已移动 {} 张照片 · {} 个文件 · Ctrl+Z 撤销",step->plan.photos.size(),step->plan.files.size()),4200);
 }
-void Workspace::relocateGroup(MovePlan& plan,bool reverse,bool replay){
+void Workspace::relocateGroup(MoveHistory& move,bool reverse,bool replay){
+    auto& plan=move.plan;
     xmp.cancelChecks();xmp.flush();receiveRatings();
+    auto before=plan;
     try{
         for(auto& it:plan.photos)if(xmpErrors_.contains(it.photo->file.id))throw Problem("存在 XMP 同步失败的照片，请先重试同步");
         if(!marks.flush())throw Problem("本地标记尚未保存，请先重试");
         moves.execute(plan,reverse,replay);
     }catch(...){watchRatings();throw;}
-    remapFiles(plan,reverse);
+    remapFiles(move,before,reverse);
 }
-void Workspace::remapFiles(const MovePlan& plan,bool reverse){
+void Workspace::remapFiles(MoveHistory& move,const MovePlan& before,bool reverse){
+    const auto& plan=move.plan;
     auto from=reverse?plan.target():plan.parent,to=reverse?plan.parent:plan.target();
-    std::unordered_set<std::string> ids;
-    std::unordered_set<std::wstring> names;
-    for(auto& it:plan.photos)ids.insert(it.photo->file.id);
-    for(auto& file:plan.files)names.insert(lower(file.name.native()));
+    // A move can change both the persistent file ID and the versioned cache
+    // key. Match only the originals and peers validated by this move.
+    std::unordered_map<std::wstring,const FileVersion*> versions;
+    for(auto& f:plan.files)versions.emplace(lower(f.name.native()),&f.version);
+    std::unordered_map<std::string,const FileVersion*> moved;
+    std::unordered_map<std::string,std::string> ids;
+    for(auto& f:before.files){
+        auto v=versions.find(lower(f.name.native()));
+        if(v==versions.end())continue;
+        moved.emplace(f.version.cacheKey(),v->second);
+    }
+    std::unordered_map<std::string,const Item*> originals;
+    for(size_t i=0;i<before.photos.size();++i){
+        auto& old=*before.photos[i].photo;auto& item=plan.photos[i];auto& p=*item.photo;
+        originals.emplace(old.file.id,&item);
+        moved.emplace(old.cache,&p.file); // the scan can predate a timestamp touch
+        auto mark=marks.get(old);
+        if(old.file.id!=p.file.id){
+            ids.emplace(old.file.id,p.file.id);
+            if(auto node=metadata_.extract(old.file.id)){
+                node.key()=p.file.id;metadata_.insert(std::move(node));
+            }
+            if(mark!=Mark{})marks.set(old,{});
+        }
+        if(mark!=Mark{})marks.set(p,mark);
+    }
     auto remap=[&](PhotoPtr& p){
-        if(!p||!samePath(p->path.parent_path(),from)||!names.contains(lower(p->path.filename().native())))return;
-        auto copy=std::make_shared<Photo>(*p);copy->path=to/p->path.filename();copy->prepare();p=copy;
+        if(!p)return;
+        auto file=moved.find(p->cache);
+        if(file==moved.end()||!samePath(p->path.parent_path(),from))return;
+        auto it=originals.find(p->file.id);
+        if(it!=originals.end()){p=it->second->photo;return;}
+        auto copy=std::make_shared<Photo>(*p);copy->path=to/p->path.filename();
+        copy->file=*file->second;copy->prepare();p=copy;
     };
     remap(jpeg_);
-    for(auto& queue:{&undo_,&redo_})for(auto& step:*queue)
+    for(auto& queue:{&undo_,&redo_})for(auto& step:*queue){
         for(auto place:{&step.before,&step.after}){remap(place->photo);remap(place->peer);remap(place->other);}
-    for(auto& it:items_)if(ids.contains(it.photo->file.id)){
-        remap(it.photo);
-        if(!it.companion.empty())it.companion=to/it.companion.filename();
-        auto mark=marks.get(*it.photo);
-        if(mark!=Mark{})marks.set(*it.photo,mark);
+        for(auto& change:step.batch)remap(change.photo);
+        if(step.files&&step.files.get()!=&move){
+            // Only migrate versions actually verified by this move. An older
+            // move must still detect unrelated edits to its sidecars.
+            for(auto& file:step.files->plan.files)
+                if(auto it=moved.find(file.version.cacheKey());it!=moved.end())file.version=*it->second;
+            for(auto& item:step.files->plan.photos)remap(item.photo);
+        }
     }
+    for(auto& it:items_){
+        auto match=originals.find(it.photo->file.id);
+        if(match!=originals.end()&&samePath(it.photo->path.parent_path(),from))it=*match->second;
+    }
+    if(!picked_.empty()){
+        auto prior=std::move(picked_);picked_.clear();
+        for(auto& [_,p]:prior){remap(p);picked_.emplace(p->cache,p);}
+    }
+    try{stacks.remapIds(ids);}
+    catch(const std::exception& e){warning=L"分组更新失败 · "+wide(e.what());}
     if(browse.source!=Source::Library){
         browse.source=source;
-        browse.linked.clear();
-        for(auto& it:items_)if(!samePath(it.photo->path.parent_path(),browse.location))browse.linked.push_back(it.photo->path);
+        // A subfolder can contain both linked moves and ordinary photos.
+        // Undo must restore exactly the links the original move replaced.
+        if(!reverse)move.priorLinks.clear();
+        std::erase_if(browse.linked,[&](const fs::path& path){
+            if(!samePath(path.parent_path(),from)||!versions.contains(lower(path.filename().native())))return false;
+            if(!reverse)move.priorLinks.push_back(path);
+            return true;
+        });
+        if(reverse)
+            browse.linked.insert(browse.linked.end(),move.priorLinks.begin(),move.priorLinks.end());
+        else if(!samePath(to,currentFolder()))
+            for(auto& it:plan.photos)browse.linked.push_back(it.photo->path);
     }
     lastMove=to;
     try{
         if(fs::exists(data/catalogFile)){
             Db db(data/catalogFile);Transaction tx(db);
-            Statement upd(db,"UPDATE photos SET path=?,pair=? WHERE id=? AND path=?");
-            for(auto& it:plan.photos){
-                auto name=it.photo->path.filename();
-                upd.bind(1,(to/name).native());upd.bind(2,it.companion.empty()?std::wstring{}:(to/it.companion.filename()).native());
-                upd.bind(3,it.photo->file.id);upd.bind(4,(from/name).native());upd.run();
+            Statement upd(db,"UPDATE photos SET path=?,pair=?,id=?,written=? WHERE id=? AND path=?");
+            Statement burst(db,"UPDATE OR REPLACE burstInfo SET id=?,modified=? WHERE id=?");
+            for(size_t i=0;i<before.photos.size();++i){
+                auto& old=*before.photos[i].photo;auto& it=plan.photos[i];auto& p=*it.photo;
+                upd.bind(1,p.path.native());upd.bind(2,it.companion.native());
+                upd.bind(3,p.file.id);upd.bind(4,p.file.write);
+                upd.bind(5,old.file.id);upd.bind(6,old.path.native());upd.run();
+                if(old.file!=p.file){
+                    burst.bind(1,p.file.id);burst.bind(2,p.file.write);burst.bind(3,old.file.id);burst.run();
+                }
             }
             tx.commit();
         }
     }catch(const std::exception& e){warning=L"索引将重新扫描 · "+wide(e.what());}
-    stacks.rebuild(items_,state.reverse);refilter();watchRatings();
+    stacks.rebuild(items_,state.reverse);refilter();updateFrame();watchRatings();
+    if(!ids.empty()&&!comparisonGroup_.empty()){
+        auto group=stack(index_);
+        if(group&&group==stack(otherIndex_))comparisonGroup_=group->key;
+    }
     if(browse.live || browse.source==Source::Library)reload(false);
 }
 }

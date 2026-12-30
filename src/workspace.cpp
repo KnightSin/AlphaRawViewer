@@ -24,7 +24,7 @@ Workspace::Workspace(const fs::path& db,std::function<void()> wake,size_t limit)
     marks.prepareMigration();
     try{labels.load(db);}catch(const std::exception& e){feedback(wide(e.what()),6000);}
     stacks.automatic=marks.setting("burst.auto")!=L"0";
-    if(auto v=_wtoi(marks.setting("burst.ms").c_str());v>0)stacks.interval=std::clamp(v,1,60000);
+    loadStackMode(marks.setting("stack.mode")==L"time"?StackMode::Time:StackMode::Burst);
     recoveryNotice_=moves.recover();
     if(!recoveryNotice_.empty())feedback(recoveryNotice_,12000);
     // The old preference contained just one path. Never probe removable drives on startup.
@@ -39,6 +39,8 @@ Workspace::Workspace(const fs::path& db,std::function<void()> wake,size_t limit)
     }
     state.locked=marks.setting("lock")==L"1";
     state.classic=marks.setting("keyboard.layout")!=L"2.1";
+    auto gridStyle=marks.setting("view.gridStyle");
+    if(gridStyle==L"0"||gridStyle==L"2")state.gridStyle=gridStyle==L"2"?2:0;
     state.cropPreview=marks.setting("view.cropPreview")!=L"0";
     state.straightenPreview=marks.setting("view.straightenPreview")==L"1";
     auto saved=marks.setting("selection.custom");
@@ -57,6 +59,8 @@ void Workspace::shutdown(){
     // Never wait on a synchronous preferences transaction while comparing
     // compositions. Save only the viewing preferences on normal exit.
     try{
+        auto gridStyle=std::to_wstring(state.gridStyle);
+        if(gridStyle!=marks.setting("view.gridStyle"))marks.setting("view.gridStyle",gridStyle);
         if(state.cropPreview!=(marks.setting("view.cropPreview")!=L"0"))
             marks.setting("view.cropPreview",state.cropPreview?L"1":L"0");
         if(state.straightenPreview!=(marks.setting("view.straightenPreview")==L"1"))
@@ -136,7 +140,9 @@ void Workspace::open(Browse request) {
     undo_.clear();redo_.clear();historyNotice=0;
     clearPicks();xmpErrors_.clear();xmpRetry_={};metadata_.clear();bySidecar_.clear();xmp.cancelChecks();
     stacks.rebuild({},false);
+    request.sampleBursts=stacks.samplesEnabled();
     browse=std::move(request);source=browse.source;
+    listedSubfolders_=browse.includeSubfolders;
     frame.reset();jpeg_.reset();presented_.clear();state.resetRegion();state.fit();
     single();state.develop=false;
     resetGrade();
@@ -156,7 +162,6 @@ void Workspace::reload(bool force) {
     next.refresh=force;images.clearFailures();sequence_=browser.open(std::move(next));dirty_=true;
 }
 bool Workspace::matches(const Item& it) const {
-    if(filter.quick&&!marks.inQuick(*it.photo))return false;
     return !filter.active() || filter.match(it,filter.needsMark()?marks.get(*it.photo):Mark{});
 }
 void Workspace::append(std::vector<Item>&& items) {
@@ -192,13 +197,18 @@ void Workspace::handle(Message&& m) {
         if(!refreshing_) append(std::move(m.items));
         break;
     case Update::Failed:
-        scanning=false;warning=info.warning;break;
+        if(browse.includeSubfolders!=listedSubfolders_){
+            browse.includeSubfolders=listedSubfolders_;
+            feedback(L"扫描失败，已保留原浏览范围");
+        }
+        scanning=refreshing_=false;warning=info.warning;break;
     case Update::Complete:{
         auto prev=primary();
         auto fixed=otherPhoto();
         int last=index_;
         auto oldPair=selected()?selected()->companion:fs::path{};
         items_=std::move(m.items);
+        listedSubfolders_=browse.includeSubfolders;
         if(state.reverse) std::reverse(items_.begin(),items_.end());
         stacks.rebuild(items_,state.reverse);
         if(direct_ && prev && !refreshing_)revealMember(prev);
@@ -289,7 +299,7 @@ void Workspace::single() {
     state.survey=false;surveyIndices_.clear();
     state.grid=state.help=state.searching=state.compare=false;
     otherIndex_=-1;activeLeft_=false;otherFrame.reset();otherIssue.clear();
-    if(returning&&!state.hand)state.selection.localHistogram=true;
+    if(returning)state.syncRegionScope();
     if(returning&&!state.roi.valid())loadCropRegion();
 }
 void Workspace::resumePair(PhotoPtr fixed,int hint,bool left){
@@ -365,6 +375,7 @@ void Workspace::select(int pos,bool repeat) {
     }else record({Change::Photo,std::move(before),position()});
 }
 void Workspace::changed(bool selection) {
+    state.leaveFocus();
     state.cropSync=CropSync::Idle;
     embeddedOnly_=false;
     if(selection) {
@@ -587,6 +598,7 @@ std::optional<Box> Workspace::focus(bool other) const {
     return Box{c.x-x,c.y-y,x*2,y*2}.clipped();
 }
 void Workspace::zoomAt(float z,float x,float y) {
+    state.leaveFocus();
     state.zoom=std::clamp(z,.01f,16.f);
     state.cx=std::clamp(x,0.f,1.f);state.cy=std::clamp(y,0.f,1.f);
     askFull();dirty_=true;
@@ -778,7 +790,7 @@ void Workspace::run(Action a) {
     auto& s=state;
     if(s.survey&&(a.id==Command::Embedded||a.id==Command::Develop||a.id==Command::Look||
         a.id==Command::Preset||a.id==Command::Fit||a.id==Command::Actual||a.id==Command::Area||
-        a.id==Command::Jpeg||a.id==Command::Jump))single();
+        a.id==Command::Jpeg))single();
     auto label=mark();
     if(a.id==Command::ResetFilter || a.id==Command::FlagFilter || a.id==Command::StarsFilter ||
        a.id==Command::ColorFilter || a.id==Command::PairFilter)pausedFilter_.reset();
@@ -788,9 +800,20 @@ void Workspace::run(Action a) {
         oldPreview=previewState();
     switch(a.id) {
     case Command::Library:open({{},Source::Library});return;
+    case Command::Subfolders:
+        if(canToggleSubfolders()){
+            browse.includeSubfolders=!browse.includeSubfolders;
+            reload(false);
+            feedback(browse.includeSubfolders?L"已包含子文件夹":L"已关闭子文件夹扫描",1300);
+        }
+        return;
     case Command::Refresh:reload(true);return;
     case Command::Stop:
-        if(scanning) {browser.cancel();++sequence_;scanning=false;interrupted=true;feedback(L"已停止扫描");}
+        if(scanning){
+            browser.cancel();++sequence_;scanning=refreshing_=false;interrupted=true;
+            browse.includeSubfolders=listedSubfolders_;
+            feedback(L"已停止扫描");
+        }
         return;
     case Command::Retry:
         if(marks.flush(true))feedback(L"标记缓存已更新");else feedback(marks.problem());
@@ -798,15 +821,10 @@ void Workspace::run(Action a) {
     case Command::Backup:feedback(L"已备份标记缓存  ·  "+marks.backup().filename().native(),3600);return;
     case Command::KeyLayout:
         marks.setting("keyboard.layout",s.classic?L"2.1":L"classic");
-        s.classic=!s.classic;s.lights=0;s.info=0;s.gridStyle=1;
+        s.classic=!s.classic;s.lights=0;s.info=0;
         s.toolbar=s.filterBar=true;s.panelsHidden=false;
         if(pausedFilter_){filter=*pausedFilter_;pausedFilter_.reset();refilter();}
         feedback(s.classic?L"已使用 Lightroom Classic 键位":L"已使用 Alpha 2.1 键位");return;
-    case Command::QuickAdd:case Command::QuickClear:editQuick(a.id==Command::QuickClear,a.advance);return;
-    case Command::QuickShow:
-        pausedFilter_.reset();
-        filter.quick=!filter.quick;s.filterBar=true;refilter();
-        feedback(filter.quick?std::format(L"当前来源的快速收藏  ·  {} 张   Ctrl+B 返回",count()):L"已返回全部照片");return;
     case Command::ToggleFilters:
         if(pausedFilter_){filter=*pausedFilter_;pausedFilter_.reset();feedback(L"已恢复筛选");}
         else if(filter.active()){pausedFilter_=filter;filter={};feedback(L"已暂停筛选   ·   Ctrl+L 恢复");}
@@ -820,6 +838,7 @@ void Workspace::run(Action a) {
         bool entering=!s.grid;
         single();
         if(entering){
+            s.leaveFocus(true);
             s.grid=true;settled_={};detailed_=true;
             if(jpeg_){s.resetRegion();s.fit();jpeg_.reset();}
             presented_.clear();
@@ -870,6 +889,7 @@ void Workspace::run(Action a) {
         stacks.rebuild(items_,s.reverse);
         std::reverse(filtered_.begin(),filtered_.end());
         for(auto& i:filtered_)i=total()-1-i;
+        stacks.orderBadges(filtered_,s.reverse);
         if(index_>=0)index_=count()-1-index_;
         if(rangeEnd_>=0)rangeEnd_=count()-1-rangeEnd_;
         updateSurvey();
@@ -882,13 +902,29 @@ void Workspace::run(Action a) {
     case Command::Sidebar:s.panel=!s.panel;return;
     case Command::Focus:
         s.focus=!s.focus;
+        if(s.focusReturn)s.focusReturn->overlay=s.focus;
         if(s.focus&&!focus())feedback(L"相机没有记录可验证的对焦位置");
         return;
     case Command::Jump:{
+        if(s.focusReturn){
+            auto previous=*s.focusReturn;
+            s.leaveFocus(true);
+            if(previous.grid){run({Command::Grid});return;}
+            if(previous.survey&&pickedCount()>1){run({Command::Survey});return;}
+            break;
+        }
         auto point=focus();
         if(!point){feedback(L"没有可验证的对焦位置");return;}
-        s.focus=true;if(s.grid)single();
-        zoomAt(1,point->cx(),point->cy());return;
+        ViewState::FocusReturn previous{s.zoom,s.cx,s.cy,s.focus,s.grid,s.survey};
+        if(s.grid||s.survey){
+            single();
+            // The grid always uses the saved crop. A loupe can show the
+            // complete, possibly levelled, image instead.
+            point=focus();
+            if(!point){feedback(L"当前画面没有可验证的对焦位置");break;}
+        }
+        zoomAt(1,point->cx(),point->cy());
+        s.focusReturn=previous;s.focus=true;return;
     }
     case Command::Actual:
         if(s.grid)single();
@@ -941,7 +977,12 @@ void Workspace::run(Action a) {
     case Command::Area:beginRegion(a.value!=0);break;
     case Command::ClearArea:case Command::ExitArea:clearRegion(a.id==Command::ExitArea);return;
     case Command::HistScope:
-        if(frame && !s.grid && !split())s.selection.localHistogram=a.value!=0;
+        if(!frame || s.grid || s.survey || split())return;
+        if(a.value && !canUseLocalHistogram()){
+            feedback(L"请先画出裁切框或临时选框");return;
+        }
+        s.selection.localHistogram=a.value!=0;
+        if(!s.hand)s.followRegion=s.selection.localHistogram;
         return;
     case Command::RatioLock:case Command::RatioPreset:case Command::RatioFlip:{
         if(!frame || s.grid || split())return;

@@ -77,6 +77,22 @@ static void gallery(const fs::path& src,const fs::path& root) {
     auto direct=run({folder/L"DSC02417.ARW"});
     CHECK(direct.front().type==Update::First && direct.front().items.size()==1);
     CHECK(direct.back().items.size()==5);
+    Browse refresh{folder,Source::Folder,{},true,false};
+    CHECK(run(refresh).back().items.size()==5);
+    // Refresh retains only explicitly linked moves, without scanning their folders.
+    refresh.linked={child/L"更名.arw"};
+    auto linked=run(refresh);
+    CHECK(linked.back().items.size()==6&&linked.back().info.directories==1);
+    refresh.includeSubfolders=true;
+    auto nested=run(refresh);
+    CHECK(nested.back().items.size()==6&&nested.back().info.directories==3);
+    CHECK(std::ranges::count_if(nested.back().items,[&](auto& it){return it.photo->path==refresh.linked.front();})==1);
+    refresh.linked.clear();
+    CHECK(run(refresh).back().items.size()==6);
+    Browse nestedJpeg{folder/L"旁观.jpeg"};nestedJpeg.includeSubfolders=true;
+    auto allJpegs=run(nestedJpeg);
+    CHECK(allJpegs.back().source==Source::Jpeg&&allJpegs.back().items.size()==3);
+    CHECK(run({folder}).back().items.size()==5);
     auto jpg=run({folder/L"旁观.jpeg"});
     CHECK(jpg.front().source==Source::Jpeg && jpg.back().items.size()==2);
     CHECK(run({folder/L"空"}).back().items.empty());
@@ -160,6 +176,21 @@ static void gallery(const fs::path& src,const fs::path& root) {
         for(int i=0;i<8 && changed==0;i++) {
             std::this_thread::sleep_for(25ms);
             std::ofstream(folder/L"新建.arw",std::ios::app)<<"data";
+        }
+        CHECK(until([&]{return changed==seq;}));
+        refresh.live=true;
+        seq=watch.open(refresh);
+        CHECK(until([&]{return completed==seq;}));
+        for(int i=0;i<8&&changed!=seq;++i){
+            std::this_thread::sleep_for(25ms);
+            std::ofstream(child/L"子目录新增.arw",std::ios::app)<<"data";
+        }
+        CHECK(until([&]{return changed==seq;}));
+        seq=watch.open(nestedJpeg);
+        CHECK(until([&]{return completed==seq;}));
+        for(int i=0;i<8&&changed!=seq;++i){
+            std::this_thread::sleep_for(25ms);
+            std::ofstream(child/L"新增独立照片.jpeg",std::ios::app)<<"data";
         }
         CHECK(until([&]{return changed==seq;}));
         seq=watch.open({child});

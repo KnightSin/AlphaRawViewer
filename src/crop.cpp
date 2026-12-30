@@ -89,16 +89,16 @@ Projection Workspace::regionProjection() const{
     int orientation=it==metadata_.end()?0:it->second.orientation;
     return projectCrop(p->meta,orientation,{state.roi,state.roiAngle});
 }
-bool Workspace::hasViewableCrop() const{
+Crop Workspace::viewableCrop() const{
     auto p=primary();
-    if(!p||!p->meta.raw||jpeg_)return false;
+    if(!p||!p->meta.raw||jpeg_)return {};
     auto it=metadata_.find(p->file.id);
-    return it!=metadata_.end()&&!it->second.warped&&decodeCrop(it->second,p->meta).valid();
+    return it!=metadata_.end()&&!it->second.warped?decodeCrop(it->second,p->meta):Crop{};
 }
 std::optional<std::array<Box,4>> Workspace::cropOutline() const{
     if(state.cropPreview||!state.showCropFrame||!browsingRaw()||!hasViewableCrop())return {};
-    // Keep this separate from state.roi: no grips, hit boxes, local histogram
-    // or metadata edits. Go through sensor space to include rotation and flips.
+    // The read-only outline has no editing handles. Go through sensor space
+    // to include rotation and flips, just as for the saved crop histogram.
     auto p=primary();
     auto cropped=projection(p),full=projection(p,true);
     auto corner=[&](float u,float v){
@@ -130,6 +130,7 @@ void Workspace::loadCropRegion(){
     auto o=d.orientation?d.orientation:p->meta.orientation;
     auto a=aspect(p->meta,o);
     state.roi=crop.rect;state.roiAngle=crop.angle;
+    state.syncRegionScope();
     Aspect extent{p->meta.width,p->meta.height};
     auto ratio=state.selection.ratio(o>=5?extent.swapped():extent);
     if(ratio.valid()&&std::abs(a*crop.rect.w/crop.rect.h-ratio.value())>.0002)
@@ -145,7 +146,7 @@ void Workspace::beginRegion(bool temporary){
             feedback(std::wstring(why)+L" · 仅临时框选，不写入 XMP",3400);
         }
     }
-    if(!s.hand&&s.temporary==temporary){s.selection.localHistogram=true;return;}
+    if(!s.hand&&s.temporary==temporary)return;
     bool switchMode=s.temporary!=temporary;
     if(switchMode)s.resetRegion();
     s.cropSync=CropSync::Idle;
@@ -159,7 +160,10 @@ void Workspace::commitRegion(Change kind,Position before){
         return;
     }
     auto p=primary();
-    auto restore=[&]{state.roi=before.roi;state.roiAngle=before.angle;state.selection=before.selection;};
+    auto restore=[&]{
+        state.roi=before.roi;state.roiAngle=before.angle;state.selection=before.selection;
+        state.syncRegionScope();
+    };
     if(auto why=cropProtection();!why.empty()){
         restore();feedback(std::wstring(why)+L" · 裁切未更改",3000);return;
     }

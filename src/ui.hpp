@@ -27,7 +27,7 @@ inline Box intersection(Box a,Box b){
 }
 enum class Icon {
     None,Logo,Menu,Folder,OpenFolder,Photo,Refresh,Grid,Single,Split,Survey,Info,Strip,Crop,CropFrame,Move,Focus,Lock,Unlock,Help,
-    Minimize,Maximize,Restore,Close,Down,Up,Left,Right,Check,Star,Search,Undo,Redo,Pin,Sort,Disk,Plus,Less,More,Flip
+    Minimize,Maximize,Restore,Close,Down,Up,Left,Right,Check,Unchecked,Star,Search,Undo,Redo,Pin,Sort,Disk,Plus,Less,More,Flip
 };
 struct Hit {
     Box box;
@@ -41,7 +41,8 @@ struct Layout {
     RegionFrame photo{{},0};
     Box region(Box normalized) const;
     Box viewport,otherViewport,otherImage,gridBar;
-    float titleH=38,pad=12,tileW=120,tileH=80,colW=0,rowH=0,gridMax=0;
+    float titleH=38,pad=12,tileW=120,tileH=80,colW=0,rowH=0,gridMax=0,captionH=0;
+    bool narrowDetails=false;
     int columns=1,first=0,last=-1,filmFirst=-1,filmLast=-1;
     bool compactSize=false,big=false;
     void arrange(Box bounds,const Workspace& model,float gridSize);
@@ -82,13 +83,35 @@ class PhotoView {
         Box bounds{};
     };
     std::optional<FolderPopup> folderPopup_;
+    struct MainMenu {
+        int page=-1;
+        Command focus=Command::None;
+        Box bounds{};
+        bool atPointer=false;
+    } menu_;
+    struct MenuRow {
+        Command id;
+        std::wstring_view label;
+        Icon glyph=Icon::None;
+        bool enabled=true,checked=false;
+    };
+    std::vector<MenuRow> menuRows() const;
+    void drawMainMenu();
+    void menuKey(unsigned key,bool shift,bool repeat);
+    void popupSurface(Box bounds);
+    void menuRow(Box,Action,Icon,std::wstring_view,bool enabled,Ink tint,bool checked=false,bool focused=false);
     void drawFolderMenu();
     void folderKey(unsigned key);
     struct OrganizePanel {
         Command mode=Command::None;
         int pos=-1,caret=0;
-        size_t selected=0;
+        size_t selected=0,groupSize=0;
+        std::string groupKey;
+        bool wholeGroup=false;
         bool select=true;
+        StackMode stackMode=StackMode::Burst;
+        int stackInterval=0;
+        bool edited=false;
         std::wstring text,error;
         PhotoPtr photo;
         std::optional<MovePlan> plan;
@@ -113,7 +136,7 @@ class PhotoView {
     void organizeAction(Action);
     void panelInput(std::wstring_view);
     void verifyMoveName();
-    bool panelKey(unsigned,bool);
+    bool panelKey(unsigned,bool,bool);
     uint64_t histRevision_=1,histFrame_=0,histGrade_=0;
     int histStep_=1;
     Box histArea_{};
@@ -139,6 +162,11 @@ class PhotoView {
     void keycap(Box box,std::wstring_view key,float alpha=1);
     void button(Box,Action,std::wstring_view label,Icon icon=Icon::None,bool active=false,bool enabled=true,
         std::wstring_view tip={},Ink tint=theme::accent,float font=12,bool quiet=false);
+    void segmentedPair(Box,Action,Action,std::wstring_view left,std::wstring_view right,
+        bool activeL,bool activeR,bool enL=true,bool enR=true,
+        std::wstring_view hintL={},std::wstring_view hintR={},Icon i=Icon::None,Icon j=Icon::None);
+    void toggleSwitch(Box,Action,std::wstring_view label,bool on,bool enabled=true,
+        std::wstring_view tip={},Align align=Align::Middle);
     void header();
     void empty();
     void overlay();
@@ -178,6 +206,7 @@ public:
     CubePtr monitor;
     std::wstring profile;
     std::function<void(Action)> external;
+    std::function<fs::path(const fs::path&)> pickMoveFolder;
     explicit PhotoView(Workspace& model):m(model){}
     void render(Graphics&,bool sync=false);
     bool firstFrame(HWND,int width,int height,float scale);
@@ -194,6 +223,8 @@ public:
     bool ratioOpen() const {return cropPopup_.menu==Command::RatioMenu;}
     void dismissCropMenu() {cropPopup_.menu=Command::None;}
     void dismissFolderMenu() {folderPopup_.reset();}
+    bool menuOpen() const {return menu_.page>=0;}
+    void dismissMainMenu() {menu_={};}
     LPCWSTR regionCursor(float x,float y) const;
     void cancelDrag();
     void right(float x,float y);

@@ -21,6 +21,19 @@ std::wstring ratioName(const SelectionOptions& option,Aspect extent) {
 }
 }
 
+void PhotoView::toggleSwitch(Box slot,Action action,std::wstring_view label,bool on,bool enabled,
+    std::wstring_view tip,Align align){
+    hit(slot,action,tip,enabled);
+    g().fill(slot,enabled&&hot(action)?hover:on&&enabled?0x1a2b44:track,5);
+    g().stroke(inset(slot,.5f),on&&enabled?0x4e82c6:outline,1,5);
+    float alpha=enabled?1.f:.4f;
+    Box sw{slot.x+slot.w-35,slot.cy()-7,28,14};
+    float pad=align==Align::Left?10.f:4.f;
+    g().text(label,{slot.x+pad,slot.y,slot.w-pad-37,slot.h},11.7f,on?accent:mid,align,true,alpha);
+    g().fill(sw,on?0x438bfa:0x3b4656,7,alpha);
+    g().circle(sw.x+(on?21:7),sw.cy(),5.2f,on?0xffffff:0xc6ceda,0,alpha);
+}
+
 void PhotoView::regionControls(){
     auto r=layout.tools;
     if(!r.valid())return;
@@ -28,23 +41,17 @@ void PhotoView::regionControls(){
     auto& option=s.selection;
     const bool ready=m.frame!=nullptr;
     const bool stacked=r.h>40,compact=r.w<810;
+    const bool tiny=m.quickCrop()&&r.w<510;
+    const bool iconClear=tiny||(m.quickCrop()&&!stacked&&r.w<752);
     g().fill(r,0x0d1015);
     g().line(r.x,r.y+r.h-.5f,r.x+r.w,r.y+r.h-.5f,0x1e242d);
     float end=r.w-10,y=r.y+(stacked?35.f:5.f);
     auto toggle=[&](Box slot,Action action,std::wstring_view label,bool on,std::wstring_view tip,bool available=true){
-        bool enabled=ready&&available;
-        hit(slot,action,tip,enabled);
-        g().fill(slot,enabled&&hot(action)?hover:on&&enabled?0x1a2b44:track,5);
-        g().stroke(inset(slot,.5f),on&&enabled?0x4e82c6:outline,1,5);
-        float alpha=enabled?1.f:.4f;
-        Box sw{slot.x+slot.w-35,slot.cy()-7,28,14};
-        g().text(label,{slot.x+4,slot.y,slot.w-41,26},11.7f,on?accent:mid,Align::Middle,true,alpha);
-        g().fill(sw,on?0x438bfa:0x3b4656,7,alpha);
-        g().circle(sw.x+(on?21:7),sw.cy(),5.2f,on?0xffffff:0xc6ceda,0,alpha);
+        toggleSwitch(slot,action,label,on,ready&&available,tip);
     };
     auto place=[&](float w){
         Box b{end-w,y,w,26};
-        end-=w+6;
+        end-=w+(tiny?4:6);
         return b;
     };
     if(m.browsingRaw()){
@@ -61,30 +68,39 @@ void PhotoView::regionControls(){
             !cropped?L"裁切预览   O   ·   当前无可预览的裁切，设置适用于其他照片":
             L"裁切预览   O   ·   开启只看转正后的裁切区域，关闭查看全图");
     }else if(!s.hand || s.roi.valid()){
+        if(m.quickCrop()){
+            bool enabled=ready&&s.roi.valid()&&drag_!=Drag::Roi&&m.cropProtection().empty();
+            button(place(tiny?68.f:86.f),{Command::ExitArea},L"保存裁切",tiny?Icon::None:Icon::Check,true,enabled,
+                !s.roi.valid()?L"先在照片上拖出裁切框":!m.cropProtection().empty()?m.cropProtection():
+                L"保存裁切并返回浏览   Enter   ·   松手时自动同步 XMP",accent,11.5f);
+        }
         if(s.roi.valid()||m.quickCrop()){
             bool crop=m.quickCrop();
             bool enabled=s.roi.valid()&&drag_!=Drag::Roi&&(!crop||m.cropProtection().empty());
-            auto clear=place(compact?64.f:88.f);
+            auto clear=place(iconClear?28.f:compact?64.f:88.f);
             Action action{Command::ClearArea};
             hit(clear,action,!s.roi.valid()?L"尚未裁切":!crop?L"清除临时框选   右键":
                 s.classic?L"清除 XMP 裁切   Ctrl+Alt+R   ·   Ctrl+Z 撤销":L"清除 XMP 裁切   右键   ·   Ctrl+Z 撤销",enabled);
             float alpha=enabled?1.f:.38f;
             g().fill(clear,hot(action)?hover:control,4,alpha);
             g().stroke(inset(clear,.5f),0x495565,1,4,alpha);
-            icon(Icon::Close,clear.x+13,clear.cy(),14,high,alpha);
-            g().text(compact?L"清除":crop?L"清除裁切":L"清除临时框",
+            icon(Icon::Close,iconClear?clear.cx():clear.x+13,clear.cy(),14,high,alpha);
+            if(!iconClear)g().text(compact?L"清除":crop?L"清除裁切":L"清除临时框",
                 {clear.x+19,y,clear.w-22,26},11.5f,high,Align::Middle,true,alpha);
         }
         if(m.quickCrop()){
-            auto slot=place(82);
+            auto slot=place(tiny?32.f:82.f);
             Action menu{Command::GuideMenu};
             bool open=cropPopup_.menu==Command::GuideMenu;
             hit(slot,menu,L"构图辅助线   O   ·   三分线、黄金分割、网格或关闭。仅在裁切框内显示",ready);
             g().fill(slot,open?active:hot(menu)?hover:track,5);
             g().stroke(inset(slot,.5f),open?blue:outline,1,5);
             auto tint=s.guide==Guide::Off?mid:accent;
-            g().text(guideNames[int(s.guide)],{slot.x+3,slot.y,slot.w-20,26},11.7f,tint,Align::Middle,true);
-            icon(open?Icon::Up:Icon::Down,slot.x+slot.w-12,slot.cy(),14,tint);
+            if(tiny)icon(Icon::Grid,slot.cx(),slot.cy(),15,tint);
+            else{
+                g().text(guideNames[int(s.guide)],{slot.x+3,slot.y,slot.w-20,26},11.7f,tint,Align::Middle,true);
+                icon(open?Icon::Up:Icon::Down,slot.x+slot.w-12,slot.cy(),14,tint);
+            }
         }
         auto extent=m.imageSize();
         auto ratio=option.ratio(extent);
@@ -101,7 +117,7 @@ void PhotoView::regionControls(){
         g().stroke(inset(menu,.5f),ratioOpen()?blue:outline,1,5);
         g().text(name,{menu.x+4,menu.y,menu.w-22,menu.h},12,canChoose?accent:low,Align::Middle,canChoose);
         icon(Icon::Down,menu.x+menu.w-12,menu.cy(),14,canChoose?accent:low,canChoose?1.f:.5f);
-        toggle(place(100),{Command::RatioLock},edit?L"裁切比例":L"框选比例",option.locked,
+        toggle(place(tiny?78.f:100.f),{Command::RatioLock},tiny?L"比例":edit?L"裁切比例":L"框选比例",option.locked,
             edit?(s.classic?L"锁定裁切比例   A   ·   关闭后自由缩放":L"锁定裁切比例   Shift+R   ·   关闭后自由缩放"):
             s.classic?L"锁定临时框选比例   A   ·   关闭后自由缩放":L"锁定临时框选比例   Shift+R   ·   关闭后自由缩放");
         if(stacked)end=r.w-10;
@@ -114,9 +130,10 @@ void PhotoView::regionControls(){
     float markWidth=(mark.flag?23.f:0)+(mark.stars?mark.stars*13.f+5:0)+(mark.color?15.f:0);
     float numWidth=std::min(m.count()>999?116.f:68.f,available*.24f);
     if(available<300 && m.count()<10)numWidth=std::min(numWidth,40.f);
-    float remaining=std::max(0.f,available-16-markWidth-numWidth);
     // Keep a standard DSCxxxxx.ARW name legible before adding the preview source.
     constexpr float fileMin=94,sourceMin=54;
+    if(available<16+fileMin+numWidth+markWidth){mark={};markWidth=0;}
+    float remaining=std::max(0.f,available-16-markWidth-numWidth);
     float nameLimit=remaining<fileMin+sourceMin?remaining:std::max(fileMin,remaining*.59f);
     float nameWidth=std::min(std::clamp(float(name.size())*8+14,105.f,194.f),nameLimit);
     float modeWidth=std::min(std::max(68.f,float(status.size())*10.f+26),remaining-nameWidth);
@@ -274,8 +291,7 @@ void PhotoView::drawGuideMenu(){
     Box r{anchor->box.x+anchor->box.w-w,anchor->box.y+anchor->box.h+5,w,h};
     cropPopup_.bounds=r;
     hit(r,{},L"",false);
-    g().fill({r.x-3,r.y+1,r.w+6,r.h+6},0x03070c,10,.38f);
-    g().fill(r,0x151b24,7);g().stroke(inset(r,.5f),0x3e4c61,1,7);
+    popupSurface(r);
     for(int i=0;i<int(Guide::Count);++i){
         auto guide=Guide(i);
         bool selected=guide==m.state.guide;
@@ -305,8 +321,7 @@ void PhotoView::drawRatioMenu(){
         std::min(anchor->box.y+anchor->box.h+5,layout.all.h-h-6),w,h};
     cropPopup_.bounds=r;
     hit(r,{},L"",false);
-    g().fill({r.x-3,r.y+1,r.w+6,r.h+6},0x03070c,10,.38f);
-    g().fill(r,0x151b24,8);g().stroke(inset(r,.5f),0x3e4c61,1,8);
+    popupSurface(r);
     float x=r.x+12,y=r.y+7;
     g().text(m.quickCrop()?L"裁切比例":L"框选比例",{x,y,104,23},12.5f,high,Align::Left,true);
     button({r.x+w-34,y,23,22},{Command::RatioMenu,1},L"",Icon::Close,false,true,L"关闭   Esc",accent,11,true);
@@ -332,12 +347,8 @@ void PhotoView::drawRatioMenu(){
         hit(field,{Command::RatioField,i},i?L"输入高度比例":L"输入宽度比例");
         g().fill(field,0x0c1016,4);
         g().stroke(inset(field,.5f),!correct?red:activeField?blue:0x344153,1,4);
-        if(activeField && cropPopup_.all && !text.empty())g().fill(inset(field,7,4),0x294d7c,2);
-        g().text(text,field,12.2f,high,Align::Middle,true);
-        if(activeField && (!cropPopup_.all || text.empty())){
-            float pos=field.cx()+7.35f*(cropPopup_.caret-float(text.size())/2);
-            g().line(pos,y+6,pos,y+20,accent);
-        }
+        if(activeField)g().editText(text,inset(field,4,0),12.2f,high,accent,0x294d7c,cropPopup_.caret,cropPopup_.all,true);
+        else g().text(text,field,12.2f,high,Align::Middle,true);
     }
     g().text(L":",{x+62,y,18,26},13,mid,Align::Middle,true);
     button({x+153,y,63,26},{Command::RatioApply},L"应用",Icon::None,true,valid,L"应用自定义比例   Enter",accent,12);

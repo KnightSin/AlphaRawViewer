@@ -1,4 +1,4 @@
-#include "library.hpp"
+#include "stacks.hpp"
 #include <map>
 
 namespace c2 {
@@ -31,12 +31,17 @@ public:
         // Re-inspect only legacy Insta360 entries missing IFD0 exposure fields.
         // The existing -2 sentinel forces a refresh even on unchanged volumes.
         Statement revision(db_,"PRAGMA user_version");
-        if(revision.row() && revision.number(0)==0){
-            revision.reset();
+        if(!revision.row())return;
+        auto version=revision.number(0);
+        revision.reset();
+        if(version<2){
             Transaction tx(db_);
-            db_.sql("UPDATE burstInfo SET seq=-2 WHERE id IN (SELECT id FROM photos "
+            if(version==0)db_.sql("UPDATE burstInfo SET seq=-2 WHERE id IN (SELECT id FROM photos "
                     "WHERE make COLLATE NOCASE IN ('Arashi Vision','Arashi Vision Inc.','Insta360') "
-                    "AND (iso=0 OR has_ev=0 OR white=''));PRAGMA user_version=1;");
+                    "AND (iso=0 OR has_ev=0 OR white=''));");
+            // Re-read ReleaseMode only for Sony originals without a frame number.
+            db_.sql("UPDATE burstInfo SET seq=-2 WHERE seq=-1 AND id IN "
+                    "(SELECT id FROM photos WHERE make='SONY');PRAGMA user_version=2;");
             tx.commit();
         }
     }
@@ -123,13 +128,20 @@ fs::path peer(const fs::path& path) {
     }
     return out;
 }
-void order(Items& entries) {
-    std::sort(entries.begin(),entries.end(),[](const Item& a,const Item& b){return earlier(a.photo,b.photo);});
-}
 Roots rootsOf(const Browse& b) {
     if(b.source==Source::Library) return b.roots.empty()?localVolumes():b.roots;
     if(GetFileAttributesW(extendedPath(b.location).c_str())&FILE_ATTRIBUTE_DIRECTORY) return {b.location};
     return {b.location.parent_path()};
+}
+// Linked moves stay in the session, but a recursive scan may already
+// cover their new directory. Compare whole path components, not prefixes.
+bool coversFolder(const fs::path& root,fs::path folder,bool recursive){
+    auto base=root.has_relative_path()&&!root.has_filename()?root.parent_path():root;
+    for(;;){
+        if(samePath(base,folder))return true;
+        if(!recursive||!folder.has_relative_path())return false;
+        folder=folder.parent_path();
+    }
 }
 struct Resolve {
     Item item;
@@ -140,8 +152,8 @@ struct Watch {
     fs::path root;
     OVERLAPPED state{};
     alignas(8) std::array<uint8_t,48*1024> buffer{};
-    bool armed=false;
-    bool arm(bool tree) {
+    bool armed=false,tree=false;
+    bool arm() {
         state={}; state.hEvent=notify.get();
         ResetEvent(state.hEvent);
         armed=ReadDirectoryChangesW(dir.get(),buffer.data(),DWORD(buffer.size()),tree,
@@ -155,7 +167,7 @@ struct Watch {
             DWORD n=0;GetOverlappedResult(dir.get(),&state,&n,TRUE);
         }
     }
-    bool relevant(bool tree,const std::unordered_set<std::wstring>& directories,std::vector<fs::path>& changed) {
+    bool relevant(bool library,const std::unordered_set<std::wstring>& directories,std::vector<fs::path>& changed) {
         DWORD count=0;
         bool ok=GetOverlappedResult(dir.get(),&state,&count,FALSE)!=FALSE;
         armed=false;
@@ -172,7 +184,7 @@ struct Watch {
                 if(ext==L".xmp")changed.push_back(root/name);
                 if(rawExtension(ext))return true;
                 if(ext==L".jpg"||ext==L".jpeg"){
-                    if(!tree)return true;
+                    if(!library)return true;
                     for(auto suffix:rawExtensions){
                         auto raw=root/name;raw.replace_extension(suffix);
                         auto attr=GetFileAttributesW(extendedPath(raw).c_str());
@@ -182,7 +194,7 @@ struct Watch {
             }
             if(tree && (event->Action==FILE_ACTION_RENAMED_OLD_NAME||event->Action==FILE_ACTION_REMOVED) &&
                 directories.contains(lower((root/name).native())))return true;
-            if(tree && event->Action==FILE_ACTION_RENAMED_NEW_NAME) {
+            if(tree && (event->Action==FILE_ACTION_RENAMED_NEW_NAME||event->Action==FILE_ACTION_ADDED)) {
                 auto attr=GetFileAttributesW(extendedPath(root/name).c_str());
                 if(!skipAttributes(attr) && (attr&FILE_ATTRIBUTE_DIRECTORY))return true;
             }
@@ -244,7 +256,7 @@ void scan(const Browse& b,uint64_t seq,const fs::path& data,const Cancel& cancel
               catch(const std::exception& e){info.warning=wide(e.what());index.reset();break;}
         }
         if(!snapshot.empty()) {
-            order(snapshot);
+            orderPhotos(snapshot);
             post(Update::Cache,std::move(snapshot));cached=true;
         }
     }
@@ -343,12 +355,12 @@ void scan(const Browse& b,uint64_t seq,const fs::path& data,const Cancel& cancel
             for(auto& [_,item]:old)local.push_back(item);
             snapshot.candidates+=old.size();snapshot.reused+=old.size();++snapshot.journal;
         }else{
-            if(!fast.mft)enumerateDirectory(root,library,source==Source::Jpeg,cancelled,found,pulse,snapshot);
+            if(!fast.mft)enumerateDirectory(root,b.recursive(),source==Source::Jpeg,cancelled,found,pulse,snapshot);
             else ++snapshot.mft;
             resolve();
             if(!library && !seed && local.empty() && source==Source::Folder && b.linked.empty()) {
                 source=Source::Jpeg;
-                enumerateDirectory(root,false,true,cancelled,found,pulse,snapshot);
+                enumerateDirectory(root,b.recursive(),true,cancelled,found,pulse,snapshot);
                 resolve();
             }
             if(index && GetFileAttributesW(extendedPath(root).c_str())!=INVALID_FILE_ATTRIBUTES) {
@@ -390,11 +402,12 @@ void scan(const Browse& b,uint64_t seq,const fs::path& data,const Cancel& cancel
         std::move(part.items.begin(),part.items.end(),std::back_inserter(all));
     if(!library)for(auto& path:b.linked){
         checkpoint(cancel);
-        if(isRaw(path)!=(source==Source::Folder))continue;
+        if(isRaw(path)!=(source==Source::Folder)||coversFolder(roots.front(),path.parent_path(),b.recursive()))continue;
         try{all.push_back({inspect(path),isRaw(path)?peer(path):fs::path{}});}catch(const Problem&){++info.unreadable;}
     }
     checkpoint(cancel);
-    order(all);
+    orderPhotos(all);
+    if(b.sampleBursts)prepareBurstHashes(all,cancel);
     post(Update::Complete,std::move(all));
 }
 
@@ -428,7 +441,7 @@ void Browser::run() {
             SetThreadPriority(GetCurrentThread(),b->source==Source::Library?THREAD_PRIORITY_BELOW_NORMAL:THREAD_PRIORITY_NORMAL);
             std::unordered_set<std::wstring> parents;
             scan(*b,seq,data_,cancel,[&](Message&& msg){
-                if(msg.type==Update::Complete && b->source==Source::Library && b->live){
+                if(msg.type==Update::Complete && b->recursive() && b->live){
                     for(auto& item:msg.items){
                         checkpoint(cancel);
                         auto dir=item.photo->path.parent_path();
@@ -447,22 +460,26 @@ void Browser::run() {
     }
 }
 void Browser::watch(const Browse& b,uint64_t seq,const std::unordered_set<std::wstring>& parents) {
-    const bool tree=b.source==Source::Library;
     std::vector<std::unique_ptr<Watch>> watched;
     std::vector<HANDLE> events{signal_.get()};
     auto roots=rootsOf(b);
-    for(auto& path:b.linked)if(std::find(roots.begin(),roots.end(),path.parent_path())==roots.end())
-        roots.push_back(path.parent_path());
-    for(auto& root:roots) {
+    const auto rootCount=roots.size();
+    if(b.source!=Source::Library)for(auto& path:b.linked){
+        auto dir=path.parent_path();
+        if(!coversFolder(roots.front(),dir,b.recursive())&&std::find(roots.begin(),roots.end(),dir)==roots.end())
+            roots.push_back(dir);
+    }
+    for(size_t i=0;i<roots.size();++i) {
+        auto& root=roots[i];
         if(events.size()>=MAXIMUM_WAIT_OBJECTS || closing_||seq!=sequence_) break;
         auto w=std::make_unique<Watch>();
-        w->root=root;
+        w->root=root;w->tree=b.recursive()&&i<rootCount;
         w->dir.reset(CreateFileW(extendedPath(root).c_str(),FILE_LIST_DIRECTORY,
             FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OVERLAPPED,nullptr));
         if(!w->dir) continue;
         w->notify.reset(CreateEventW(nullptr,TRUE,FALSE,nullptr));
-        if(w->notify && w->arm(tree)) {
+        if(w->notify && w->arm()) {
             events.push_back(w->notify.get());watched.emplace_back(std::move(w));
         }
     }
@@ -475,7 +492,7 @@ void Browser::watch(const Browse& b,uint64_t seq,const std::unordered_set<std::w
         if(rc>=events.size()) return;
         auto& w=*watched[rc-WAIT_OBJECT_0-1];
         std::vector<fs::path> changed;
-        if(w.relevant(tree,parents,changed) || !w.arm(tree)) {
+        if(w.relevant(b.source==Source::Library,parents,changed) || !w.arm()) {
             send_({seq,Update::Changed,{},{},b.source});return;
         }
         for(auto& file:changed)send_({seq,Update::Sidecar,{},{},b.source,std::move(file)});

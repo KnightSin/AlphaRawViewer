@@ -53,8 +53,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
                         view.release(im.cx()+im.w*.21f,im.cy()+im.h*.2f);
                         region=m.state.roi;
                     }
-                    auto local=view.find({c2::Command::HistScope,1});
-                    if(!region.valid() || !m.state.selection.localHistogram || !m.state.selection.locked || !local || !local->enabled){
+                    if(!region.valid() || !m.state.selection.localHistogram || !m.state.selection.locked){
                         PostMessageW(hwnd,WM_CLOSE,0,0);
                         return;
                     }
@@ -63,7 +62,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
                 }
                 if(!m.state.selection.localHistogram)return;
                 auto pixels=c2::toPixels(region,m.frame->w,m.frame->h);
-                bool local=view.histogram()->count==uint64_t(pixels.width())*pixels.height();
+                auto toggle=view.find({c2::Command::HistScope,1});
+                bool local=toggle&&toggle->enabled&&view.histogram()->count==uint64_t(pixels.width())*pixels.height();
                 view.key(VK_ESCAPE,false,false);
                 bool exited=m.state.hand && !m.state.roi.valid() && !m.state.selection.localHistogram;
                 view.key('Z',true,false);

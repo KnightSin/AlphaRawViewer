@@ -9,6 +9,7 @@ inline constexpr auto catalogFile=L"index-v31.sqlite3";
 struct Item {
     PhotoPtr photo;
     fs::path companion;
+    std::string burstSample; // only populated for an ambiguous same-time pair
 };
 enum class Source { Folder,Jpeg,Library };
 struct Browse {
@@ -17,6 +18,9 @@ struct Browse {
     std::vector<fs::path> roots; // Empty in production for the local drive set.
     bool refresh=false, live=true;
     std::vector<fs::path> linked; // photos moved out of this folder during this session
+    bool sampleBursts=true;
+    bool includeSubfolders=false;
+    bool recursive() const {return source==Source::Library||includeSubfolders;}
 };
 struct ScanInfo {
     uint64_t directories=0, candidates=0, unreadable=0, rejected=0, reused=0, files=0, mft=0, journal=0;
@@ -35,12 +39,12 @@ using Publish=std::function<void(Message&&)>;
 struct Filter {
     std::wstring query;
     int stars=0, color=0;
-    bool paired=false,quick=false;
+    bool paired=false;
     bool operator==(const Filter&) const=default;
     void toggleFlag(int flag) {flagMask_^=flagBit(flag);}
     bool flagSelected(int flag) const {return (flagMask_&flagBit(flag))!=0;}
     bool needsMark() const {return restrictsFlags()||stars||color;}
-    bool active() const {return !query.empty()||flagMask_||stars||color||paired||quick;}
+    bool active() const {return !query.empty()||flagMask_||stars||color||paired;}
     bool match(const Item&,Mark) const;
 private:
     // The photo still has one flag. Keep all three switches independent, even

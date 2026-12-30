@@ -56,12 +56,21 @@ void PhotoView::input(std::wstring_view input) {
 void PhotoView::resetPosition() {
     returnView_=Command::None;returnFixed_.reset();
     panel_={};
-    dismissCropMenu();dismissFolderMenu();
+    dismissCropMenu();dismissFolderMenu();dismissMainMenu();
     scroll_=gridScroll_=0;stripStart_=0;lastIndex_=-1;previousCount_=0;
     searchInput_.clear();caret_=0;selectAll_=false;hoverReady_=false;tipTime_=never;
     cancelDrag();invalidateDevice();
 }
 void PhotoView::action(Action command) {
+    if(command.id==Command::MenuTab){
+        if(menuOpen()){menu_.page=command.value;menu_.focus=Command::None;}
+        return;
+    }
+    if(menuOpen()){
+        dismissMainMenu();
+        if(command.id==Command::Menu||(command.id==Command::Grid&&m.state.grid)||
+           (command.id==Command::SideBySide&&m.split())||(command.id==Command::Survey&&m.state.survey))return;
+    }
     if(panel_.mode==Command::StackMenu && command.id<Command::StackMenu){
         if(panel_.selected!=m.pickedCount() || !m.has(panel_.pos) || !panel_.photo ||
            panel_.photo->cache!=m.item(panel_.pos)->photo->cache){
@@ -120,7 +129,16 @@ void PhotoView::action(Action command) {
         s.info=command.value?(s.info?0:infoLast_):(s.info+1)%3;
         if(s.info)infoLast_=s.info;
         return;
-    case Command::GridStyle:s.gridStyle=command.value?!s.gridStyle:(s.gridStyle+1)%3;return;
+    case Command::GridStyle:case Command::GridDetails:
+        if(!s.grid)return;
+        if(command.id==Command::GridDetails){
+            if(s.gridStyle==2)s.gridStyle=s.simpleGridStyle;
+            else{s.simpleGridStyle=s.gridStyle;s.gridStyle=2;}
+        }else{
+            if(s.gridStyle==1)s.simpleGridStyle=1;
+            s.gridStyle=command.value?!s.gridStyle:(s.gridStyle+1)%3;
+        }
+        lastIndex_=-1;return;
     case Command::Strip:case Command::Sidebar:
         if(s.panelsHidden){
             s.panelsHidden=false;
@@ -130,7 +148,9 @@ void PhotoView::action(Action command) {
             return;
         }
         break;
-    case Command::OpenFolder:case Command::OpenFile:case Command::LoadCube:case Command::Menu:
+    case Command::Menu:
+        menu_.page=0;menu_.bounds={px_,py_};menu_.atPointer=command.value!=0;return;
+    case Command::OpenFolder:case Command::OpenFile:case Command::LoadCube:
     case Command::Minimize:case Command::Maximize:case Command::Close:case Command::Fullscreen:
     case Command::Reveal:case Command::DataFolder:case Command::Restore:case Command::CopyName:
         if(external) external(command);return;
@@ -189,6 +209,7 @@ bool PhotoView::handCursor(float x,float y) const {
     if(folderPopup_ && !folderPopup_->bounds.contains(x,y) && y>=layout.titleH)return false;
     if(cropPopup_.open() && !cropPopup_.bounds.contains(x,y))return false;
     if(auto h=at(x,y);h&&h->enabled)return true;
+    if(menuOpen()||organizing())return false;
     return (m.split() && layout.canvas.contains(x,y)) ||
         (m.state.hand && layout.image.contains(x,y) && layout.canvas.contains(x,y));
 }
@@ -215,10 +236,12 @@ bool PhotoView::pointer(float x,float y,bool left,bool shift) {
                 s.roi=regionDrag_.update(x,y,shift);
                 s.roiAngle=regionDrag_.angle;
             }
+            s.syncRegionScope();
         }else if(layout.image.valid()){
             auto r=layout.image;
             if(drag_==Drag::Pan) {
                 if(s.zoom>0) {
+                    if(x!=startX_||y!=startY_)s.leaveFocus();
                     auto& c=layout.viewport;
                     float dx=std::min(.5f,c.w/r.w/2),dy=std::min(.5f,c.h/r.h/2);
                     s.cx=std::clamp(startCX_-(x-startX_)/r.w,dx,1-dx);
@@ -230,15 +253,21 @@ bool PhotoView::pointer(float x,float y,bool left,bool shift) {
     }
     auto now=at(x,y);
     bool changed=bool(old)!=bool(now) || (old&&now&&(old->action!=now->action || old->box!=now->box));
+    if(menuOpen()){
+        if(changed)menu_.focus=Command::None;
+        return changed;
+    }
     if(folderPopup_){
         if(changed){
             folderPopup_->focus=-1;
-            if(now && now->action.id==Command::Recent && folderPopup_->bounds.contains(x,y))showHint();
+            if(now && (now->action.id==Command::Recent||now->action.id==Command::Subfolders)
+                && folderPopup_->bounds.contains(x,y))showHint();
             else {hoverReady_=false;tipTime_=never;}
         }
         return changed;
     }
-    if(!changed && !left && now && (now->action.id==Command::Embedded || now->action.id==Command::Develop)){
+    if(!changed && !left && now && (panel_.mode==Command::StackSettings||
+       now->action.id==Command::Embedded || now->action.id==Command::Develop)){
         // These tips have fixed anchors. Motion inside the same button should not restart the delay.
         if(hoverReady_ || tipTime_!=never)return false;
         showHint();
@@ -265,6 +294,12 @@ void PhotoView::zoom(float sx,float sy,float z) {
 bool PhotoView::press(float x,float y,bool twice,bool middle,bool shift,bool ctrl) {
     if(drag_!=Drag::Idle)cancelDrag();
     px_=x;py_=y;down_={};hoverReady_=false;tipTime_=never;
+    if(menuOpen()){
+        auto h=at(x,y);
+        if(!menu_.bounds.contains(x,y))dismissMainMenu();
+        else if(h&&h->enabled&&!middle)down_=h->action;
+        return true;
+    }
     if(folderPopup_){
         auto h=at(x,y);
         if(folderPopup_->bounds.contains(x,y)){
@@ -395,12 +430,14 @@ bool PhotoView::release(float x,float y,bool shift) {
 void PhotoView::cancelDrag(){
     if(drag_==Drag::Roi && sameRegionPhoto()){
         m.state.roi=regionDrag_.initial;m.state.roiAngle=regionDrag_.angle;
+        m.state.syncRegionScope();
     }
     drag_=Drag::Idle;regionPhoto_.clear();symmetric_=false;
     if(down_.id==Command::Compare && m.state.compare)m.run(down_);
     down_={};
 }
 void PhotoView::right(float x,float y){
+    if(menuOpen()){dismissMainMenu();return;}
     if(folderPopup_){dismissFolderMenu();return;}
     if(organizing()){panel_={};return;}
     if(cropPopup_.open()){dismissCropMenu();return;}
@@ -412,16 +449,19 @@ void PhotoView::right(float x,float y){
             if(!m.picked(h->action.value))m.select(h->action.value);
             action({Command::StackMenu,h->action.value});return;
         }
-        if(!m.state.grid && !m.state.roi.valid() && layout.canvas.contains(x,y) && (m.stack(m.index())||m.pickedCount())){
+        bool single=!m.state.grid&&!m.state.survey&&!m.split()&&m.selected();
+        if(!m.state.grid&&layout.canvas.contains(x,y)&&
+           ((single&&m.state.hand&&layout.image.contains(x,y))||
+            (!m.state.roi.valid()&&(m.stack(m.index())||m.pickedCount())))){
             action({Command::StackMenu,m.index()});return;
         }
     }
     if(m.state.help)action({Command::Help});
-    else if(layout.canvas.contains(x,y)&&m.state.roi.valid())action({Command::ClearArea});
-    else if(!m.state.searching)action({Command::Menu});
+    else if(layout.canvas.contains(x,y)&&!m.state.hand&&m.state.roi.valid())action({Command::ClearArea});
+    else if(!m.state.searching)action({Command::Menu,1});
 }
 void PhotoView::wheel(float x,float y,float delta,bool ctrl,bool shift) {
-    if(organizing()||folderPopup_)return;
+    if(organizing()||folderPopup_||menuOpen())return;
     auto& l=layout;
     if(m.state.help || cropPopup_.open() || drag_!=Drag::Idle || delta==0)return;
     hoverReady_=false;tipTime_=never;
@@ -463,31 +503,39 @@ void PhotoView::wheel(float x,float y,float delta,bool ctrl,bool shift) {
 void PhotoView::folderKey(unsigned key){
     hoverReady_=false;tipTime_=never;
     auto& popup=*folderPopup_;
-    int last=int(popup.folders.size()); // The final row opens the folder picker.
+    const int first=m.canToggleSubfolders()?0:1;
+    const int last=int(popup.folders.size())+1; // Option, recent folders, folder picker.
     int& row=popup.focus;
     switch(key){
     case VK_ESCAPE:dismissFolderMenu();break;
-    case VK_HOME:row=0;break;
+    case VK_HOME:row=first;break;
     case VK_END:row=last;break;
     case VK_DOWN:
-        if(row<0 && last>1 && samePath(m.currentFolder(),popup.folders.front().path))row=0;
-        row=(row+1)%(last+1);break;
-    case VK_UP:row=row<=0?last:row-1;break;
+        if(row<0)row=last>2&&samePath(m.currentFolder(),popup.folders.front().path)?2:1;
+        else row=row==last?first:row+1;
+        break;
+    case VK_UP:row=row<0?first:row==first?last:row-1;break;
     case VK_RETURN:case VK_SPACE:
-        if(row==last)action({Command::OpenFolder});
-        else if(row>=0)action({Command::Recent,row});
+        if(row==0)action({Command::Subfolders});
+        else if(row==last)action({Command::OpenFolder});
+        else if(row>=1)action({Command::Recent,row-1});
         break;
     }
 }
 bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt,bool caps) {
     capsState(caps);
+    if(menuOpen()){menuKey(k,shift,repeat);return true;}
     if(folderPopup_){
         if(ctrl&&k=='O'&&!repeat)action({shift?Command::OpenFile:Command::OpenFolder});
         else folderKey(k);
         return true;
     }
-    if(organizing())return panelKey(k,ctrl);
+    if(organizing())return panelKey(k,ctrl,shift);
     auto& s=m.state;
+    if(k==VK_F10&&!ctrl&&!shift&&!alt&&!s.help&&!dragging()){
+        if(!repeat)action({Command::Menu});
+        return true;
+    }
     if(ratioOpen())return ratioKey(k,ctrl,shift);
     if(cropPopup_.menu==Command::GuideMenu){
         auto& row=cropPopup_.guideRow;
@@ -517,6 +565,7 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt,bool ca
         return true;
     }
     if(dragging() && ctrl && (k=='Z' || k=='Y'))return true;
+    if(k==VK_ESCAPE&&!s.searching&&s.focusReturn)return go(Command::Jump);
     if(k==VK_ESCAPE&&!s.searching&&s.classic){
         if(s.lights){s.lights=0;return true;}
         if(s.immersive||fullscreen)return go(Command::ScreenNormal);
@@ -578,7 +627,7 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt,bool ca
         case 'L':return go(Command::LoadCube);
         case 'Z':return go(shift?Command::Redo:Command::Undo);
         case 'Y':return go(Command::Redo);
-        case 'B':return go(Command::Backup);
+        case 'B':return !s.classic&&go(Command::Backup);
         case 'C':return go(Command::CopyName);
         case 'R':return go(Command::Refresh);
         case 'E':return go(Command::Reveal);
@@ -644,15 +693,20 @@ bool PhotoView::key(unsigned k,bool ctrl,bool shift,bool repeat,bool alt,bool ca
     case 'C':return go(Command::SideBySide);
     case 'S':if(m.split())return go(Command::SwapSides);
         return m.stack(m.index())?go(shift?Command::StackCover:Command::StackToggle,m.index()):false;
-    case VK_RETURN:if(s.grid||m.split())return go(Command::Enter,m.index());return go(Command::Fullscreen);
-    case 'B':return go(Command::Strip);
+    case VK_RETURN:if(s.grid||m.split())return go(Command::Enter,m.index());
+        return go(s.hand?Command::Fullscreen:Command::ExitArea);
+    case 'B':return !s.classic&&go(Command::Strip);
     case 'I':return go(Command::Sidebar);
     case 'Z':return go(Command::Actual);
     case 'K':return go(Command::PinZoom);
     case 'D':return go(!s.grid&&m.developing()?Command::Embedded:Command::Develop);
     case 'H':return shift?go(Command::HistScope,!s.selection.localHistogram):go(Command::Hand);
-    case 'R':return shift?go(Command::RatioLock):go(Command::Area);
-    case 'Q':return go(Command::Area,1);
+    case 'R':
+        if(shift)return go(Command::RatioLock);
+        if(m.quickCrop()||(!s.hand&&s.temporary&&!s.grid&&!m.split()&&!m.cropProtection().empty()))
+            return go(Command::ExitArea);
+        return go(Command::Area);
+    case 'Q':return !s.hand&&s.temporary&&!s.grid&&!m.split()?go(Command::ExitArea):go(Command::Area,1);
     case VK_SPACE:return go(m.pairedView()?Command::Raw:Command::Jpeg);
     case VK_F5:return go(Command::Refresh);
     case VK_F11:return go(Command::Fullscreen);
@@ -695,7 +749,7 @@ void PhotoView::drawHelp(){
         {L"Ctrl + G",L"组合照片，按 Ctrl+Shift+G 解组"},
         {L"Shift + 标记键",L"单张打标后前往下一张"},
         {L"Space",L"切换同拍 RAW / JPEG"},{L"D",L"机内预览 / RAW预览"},{L"Z   /   双击",L"适应窗口 / 100%"},
-        {L"F   /   J",L"显示对焦框 / 跳转到焦点"},{L"R   /   Q",L"裁切 / 临时框选"},{L"H   /   中键拖动",L"浏览 / 临时平移"},
+        {L"F   /   J",L"显示对焦框 / 查看焦点或返回"},{L"R   /   Q",L"裁切 / 临时框选，再按退出"},{L"H   /   中键拖动",L"浏览 / 临时平移"},
         {L"O   /   Shift + O",L"浏览时预览裁切 / 显隐裁切框"},{L"Shift+R / Shift+H",L"切换比例锁定 / 直方图范围"},
         {L"框内 / 边 / 角",L"移动 / 单轴 / 双轴缩放"},{L"Shift + 拖边角",L"以中心对称缩放"},
         {L"P   /   U   /   X",L"留用 / 无旗标 / 排除"},{L"0   –   5",L"清除星级 / 评星"},
@@ -713,7 +767,7 @@ void PhotoView::drawHelp(){
         g().text(rows[i].first,{x,y+2,113,step-5},11.5f,accent,Align::Middle,true);
         g().text(rows[i].second,{x+127,y,(width-20)/2-148,step},12,high);
     }
-    g().text(L"Alpha 2.1 键位     ·     R 裁切，松手写入 XMP。Q 临时框选不写盘。",{card.x+24,card.y+h-45,width-224,34},12,mid);
+    g().text(L"Alpha 2.1 键位   ·   Enter 保存裁切并退出，Q 临时框选不写盘",{card.x+24,card.y+h-45,width-224,34},12,mid);
     button({card.x+width-210,card.y+h-41,193,26},{Command::KeyLayout},
         L"切换到 Lightroom Classic 键位",Icon::None,false,true,{},accent,11.5f);
 }
@@ -750,6 +804,20 @@ void PhotoView::previewTip(const Hit& h){
 }
 void PhotoView::drawTip(){
     if(m.state.help || cropPopup_.open())return;
+    if(panel_.mode==Command::StackSettings){
+        auto target=at(px_,py_);
+        if(!target||target->tip.empty())return;
+        auto box=panel_.bounds;
+        float width=std::min(282.f,std::max(box.x,layout.all.w-box.x-box.w)-16);
+        if(width<140)return;
+        float rows=std::ceil((target->tip.size()+2)*12.f/(width-24));
+        float height=20+18*rows;
+        float x=box.x>width+15?box.x-width-8:box.x+box.w+8;
+        Box tip{x,std::clamp(target->box.cy()-height/2,8.f,layout.all.h-height-8),width,height};
+        g().fill(tip,hover,5);g().stroke(inset(tip,.5f),0x3b475c,1,5);
+        g().text(target->tip,inset(tip,11,9),12,high,Align::Left,false,1,true);
+        return;
+    }
     if(!m.toast.empty() && m.historyNotice){
         auto r=layout.canvas;
         auto alpha=m.toastOpacity();
@@ -778,7 +846,7 @@ void PhotoView::drawTip(){
             previewTip(*h);
             return;
         }
-        if(h->action.id==Command::FolderMenu || h->action.id==Command::Recent){
+        if(h->action.id==Command::FolderMenu || h->action.id==Command::Recent || h->action.id==Command::Subfolders){
             // Anchor the path outside the row, leaving the list and pointer unobstructed.
             float width=24;
             for(auto ch:h->tip)width+=ch>=0x2e80?12.f:7.5f;

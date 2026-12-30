@@ -42,7 +42,7 @@ static void exercise(const fs::path& src,const fs::path& output) {
     };
     auto toolbar=[&](){
         auto main=ui.find({Command::Menu}),folders=ui.find({Command::FolderMenu});
-        CHECK(main && main->tip==L"主菜单" && folders && folders->box.w>=82);
+        CHECK(main && main->tip==L"主菜单   F10" && folders && folders->box.w>=82);
         CHECK(main->box.x+main->box.w<folders->box.x);
         auto camera=ui.find({Command::Embedded}),raw=ui.find({Command::Develop});
         CHECK(camera && raw && camera->enabled==raw->enabled);
@@ -86,8 +86,15 @@ static void exercise(const fs::path& src,const fs::path& output) {
     hover(Command::Help,L"F1   ·   v",L"version-tip");
     Action external;
     ui.external=[&](Action a){external=a;};
-    click(Command::Menu);CHECK(external.id==Command::Menu);
+    click(Command::Menu);draw(L"main-empty");
+    CHECK(ui.menuOpen()&&external.id==Command::None&&!ui.find({Command::SelectionMove})->enabled);
+    press(VK_DOWN);press(VK_RETURN);draw();CHECK(!ui.menuOpen()&&external.id==Command::OpenFolder);
+    press(VK_F10);draw();click(Command::MenuTab,1);draw();
+    CHECK(!ui.find({Command::Grid})->enabled&&!ui.find({Command::Jump})->enabled);
+    press(VK_RIGHT);draw();CHECK(ui.find({Command::KeyLayout})&&ui.find({Command::MoveRecover}));
+    press(VK_ESCAPE);draw();CHECK(!ui.menuOpen());
     external={};click(Command::FolderMenu);draw(L"folders-empty");
+    CHECK(ui.find({Command::Subfolders})&&!ui.find({Command::Subfolders})->enabled);
     CHECK(!ui.find({Command::Recent}) && external.id==Command::None);
     press(VK_DOWN);press(VK_RETURN);CHECK(external.id==Command::OpenFolder);
     ui.external={};draw();
@@ -102,6 +109,19 @@ static void exercise(const fs::path& src,const fs::path& output) {
     press('5');CHECK(model.mark()==Mark{});
     model.toast.clear();settle();
     CHECK(model.frame->w==7008 && model.focus());
+    press(VK_F10);draw(L"main-file");
+    CHECK(ui.find({Command::SelectionMove})->enabled);
+    click(Command::MenuTab,1);draw(L"main-view");CHECK(ui.find({Command::Jump})->enabled);
+    click(Command::MenuTab,2);draw(L"main-tools");click(Command::KeyLayout);
+    CHECK(!ui.menuOpen()&&s.classic);
+    model.toast.clear();press(VK_F10);draw();click(Command::MenuTab,2);draw(L"main-tools-checked");
+    click(Command::KeyLayout);CHECK(!ui.menuOpen()&&!s.classic);
+    model.toast.clear();press(VK_F10);draw();click(Command::MenuTab,2);draw();click(Command::StackSettings);draw();
+    CHECK(!ui.menuOpen()&&ui.organizing()&&ui.find({Command::StackReset})->enabled);
+    press(VK_ESCAPE);draw();CHECK(!ui.organizing());
+    press(VK_F10);draw();auto mainIndex=model.index();
+    ui.press(10,ui.layout.canvas.cy());ui.release(10,ui.layout.canvas.cy());draw();
+    CHECK(!ui.menuOpen()&&model.index()==mainIndex&&!ui.dragging());
     CHECK(s.hand && s.selection.ratio(model.imageSize())==Aspect{3,2});
     CHECK(ui.histogram() && ui.histogram()->count==7008ULL*4672);
     CHECK(model.markable());
@@ -117,12 +137,19 @@ static void exercise(const fs::path& src,const fs::path& output) {
     CHECK(std::abs(l.image.x+l.image.w*point.cx()-l.canvas.cx())<1);
     CHECK(std::abs(l.image.y+l.image.h*point.cy()-l.canvas.cy())<1);
     draw(L"native-detail-1366");
+    click(Command::Jump);CHECK(!s.focusReturn&&s.zoom==0);draw();
+    model.zoomAt(1.5f,.39f,.68f);s.focus=false;
+    click(Command::Jump);CHECK(s.focusReturn&&s.zoom==1&&s.focus);
+    press('J');CHECK(!s.focusReturn&&!s.focus&&s.zoom==1.5f&&s.cx==.39f&&s.cy==.68f);
+    s.focus=true;s.fit();press('J');
     press('K');auto lockedX=s.cx,lockedY=s.cy;
     press(VK_LEFT);CHECK(s.zoom==1 && s.cx==lockedX && s.cy==lockedY);
     press(VK_RIGHT);CHECK(s.zoom==1 && s.cx==lockedX && s.cy==lockedY);
     press('K');model.toast.clear();settle();
     press('Z');CHECK(s.zoom==0);draw();
     press('Q');draw(); // Temporary regions remain undoable under the mark lock.
+    CHECK(!ui.find({Command::HistScope,1})->enabled&&!ui.find({Command::ExitArea}));
+    press('Q');CHECK(s.hand);press('Q');draw();
     auto box=ui.layout.image;
     ui.press(box.x+box.w*.14f,box.y+box.h*.13f);
     ui.pointer(box.x+box.w*.48f,box.y+box.h*.6f,true);
@@ -173,7 +200,14 @@ static void exercise(const fs::path& src,const fs::path& output) {
     press(VK_RIGHT);settle();CHECK(model.index()==3);
     press('G');gpu.resize(1920,1080,96);model.toast.clear();settle();
     draw(L"native-grid-1920");
-    CHECK(!ui.find({Command::Focus})->enabled && !ui.find({Command::Fit})->enabled);
+    CHECK(!ui.find({Command::Focus})&&!ui.find({Command::Fit})->enabled);
+    click(Command::GridDetails);CHECK(s.gridStyle==2);draw();
+    for(int i=0;i<3;++i){ui.action({Command::GridSmaller});draw();}
+    gpu.resize(800,600,96);draw(L"grid-compact-details");toolbar();
+    CHECK(ui.layout.narrowDetails&&ui.find({Command::Select,4}));
+    click(Command::GridDetails);CHECK(s.gridStyle==1);
+    for(int i=0;i<3;++i)ui.action({Command::GridLarger});
+    gpu.resize(1920,1080,96);draw();
     CHECK(s.grid && ui.find({Command::Select,4}));
     click(Command::Select,3,true);CHECK(!s.grid);
     draw();click(Command::StarsFilter,4);CHECK(model.count()==3);
@@ -269,9 +303,23 @@ static void exercise(const fs::path& src,const fs::path& output) {
     CHECK(ui.find({Command::FolderMenu})->tip==gallery.native());
     CHECK(model.recentFolders().size()==1 && model.recentFolders()[0].source==Source::Jpeg);
     hover(Command::Embedded,L"独立 JPEG",L"preview-jpeg");
+    ui.right(ui.layout.image.cx(),ui.layout.image.cy());draw(L"single-jpeg-menu");
+    CHECK(ui.organizing()&&ui.find({Command::SelectionMove})&&ui.find({Command::MoveExisting})&&!ui.find({Command::MoveScope,0}));
+    press(VK_ESCAPE);draw();
+    press('G');draw();click(Command::GridDetails);draw(L"grid-jpeg-details");
+    CHECK(s.gridStyle==2);
+    for(int i=0;i<model.count();++i){
+        auto& ex=model.item(i)->photo->meta;
+        auto cell=ui.find({Command::Select,i});
+        CHECK(cell&&cell->tip.find(ex.when.empty()?L"无拍摄时间":ex.when.substr(0,19))!=std::wstring::npos);
+    }
+    click(Command::GridDetails);press('E');draw();
     model.open({{},Source::Library,{gallery},false,false});
     wait([&]{return !model.scanning && model.frame;});draw();
     CHECK(model.source==Source::Library && model.count()==5 && model.raw());
+    click(Command::FolderMenu);draw();
+    CHECK(model.browse.recursive()&&!ui.find({Command::Subfolders})->enabled);
+    press(VK_ESCAPE);draw();
     CHECK(model.currentFolder().empty() && model.recentFolders().size()==1);
     s.classic=true;
     for(int w:{640,999,1000,1024,1059,1060,1209,1210,1339,1340,1449,1450,1520}){
@@ -313,6 +361,8 @@ static void exercise(const fs::path& src,const fs::path& output) {
     for(int i=0;i<8;++i)openFolder(temp.path/std::format(L"照片 {:02}",i));
     CHECK(model.recentFolders().size()==10 && model.recentFolders().back().path==gallery);
     gpu.resize(1600,1160,192);draw();click(Command::FolderMenu);draw(L"folders-200");
+    auto subfolders=ui.find({Command::Subfolders});CHECK(subfolders&&subfolders->enabled);
+    CHECK(subfolders->box.y+subfolders->box.h<=ui.find({Command::Recent,0})->box.y);
     CHECK(ui.find({Command::Recent,9})->box.cy()<ui.layout.all.h);
     if(!output.empty()){
         auto b=ui.find({Command::Recent,8})->box;
@@ -321,6 +371,16 @@ static void exercise(const fs::path& src,const fs::path& output) {
         ui.tick();draw(L"folders-path");
     }
     press(VK_ESCAPE);
+    // A 1080p monitor at 200% can leave only 500 logical pixels after the taskbar.
+    gpu.resize(1920,1000,192);draw();click(Command::FolderMenu);draw(L"folders-200-short");
+    auto last=ui.find({Command::Recent,9});CHECK(last&&last->enabled);
+    bool footer=false;
+    for(auto& hit:ui.hits())if(hit.action.id==Command::OpenFolder&&hit.box.y>last->box.y){
+        CHECK(hit.box.y>=last->box.y+last->box.h&&hit.box.y+hit.box.h<=500);
+        auto at=ui.at(hit.box.cx(),hit.box.cy());
+        CHECK(at&&at->action==hit.action&&at->enabled);footer=true;
+    }
+    CHECK(footer);press(VK_ESCAPE);
     CHECK(model.marks.flush());
     model.shutdown();
     Workspace reopened(data);
