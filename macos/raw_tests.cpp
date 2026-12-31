@@ -1,6 +1,5 @@
 #include "../tests/check.hpp"
 #include <CommonCrypto/CommonDigest.h>
-#include <fstream>
 
 using namespace test;
 namespace {

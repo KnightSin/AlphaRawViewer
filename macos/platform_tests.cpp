@@ -16,7 +16,7 @@ int main()try{
     m.when=L"2025-02-29 12:00:00";
     CHECK(m.captureTimeMs()==-1);
 
-    auto dir=fs::temp_directory_path()/std::format("alpha-mac-{}",getpid());
+    auto dir=fs::temp_directory_path()/std::format("alpha-mac-{}-{}",getpid(),Clock::now().time_since_epoch().count());
     CHECK(fs::create_directory(dir));
     auto path=dir/"图像 📷.ARW";
     std::ofstream(path,std::ios::binary)<<"0123456789";

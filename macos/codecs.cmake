@@ -32,7 +32,10 @@ ExternalProject_Add(jpeg_project
   BUILD_BYPRODUCTS "${jpeg_binary}/libturbojpeg.a"
   INSTALL_COMMAND "")
 ExternalProject_Get_Property(jpeg_project SOURCE_DIR)
+add_library(turbo INTERFACE)
+add_dependencies(turbo jpeg_project)
+target_include_directories(turbo SYSTEM INTERFACE "${SOURCE_DIR}/src")
+target_link_libraries(turbo INTERFACE "${jpeg_binary}/libturbojpeg.a")
+
 add_library(alpha_decode STATIC ../src/cameras.cpp ../src/metadata.cpp ../src/decode.cpp)
-add_dependencies(alpha_decode jpeg_project)
-target_include_directories(alpha_decode SYSTEM PRIVATE "${SOURCE_DIR}/src")
-target_link_libraries(alpha_decode PUBLIC alpha_core PRIVATE raw cms "${jpeg_binary}/libturbojpeg.a")
+target_link_libraries(alpha_decode PUBLIC alpha_core PRIVATE raw cms turbo)
