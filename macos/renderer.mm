@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "perf/trace.hpp"
 using namespace c2;
 namespace alpha {
 namespace {
@@ -41,20 +42,27 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     if(!frame)clear();
     else if(frame->serial!=serial_){
         if(frame->w>16384 || frame->h>16384)return false;
+        bool mipmapped=true;
+#ifdef ALPHA_TRACE
+        mipmapped=probe::mode!="noMip";
+#endif
         auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-            width:frame->w height:frame->h mipmapped:YES];
+            width:frame->w height:frame->h mipmapped:mipmapped];
         desc.storageMode=[device_ supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
         desc.usage=MTLTextureUsageShaderRead;
         auto texture=[device_ newTextureWithDescriptor:desc];
+        PROBE_TIME(allocation);
         if(!texture)return false;
         [texture replaceRegion:MTLRegionMake2D(0,0,frame->w,frame->h) mipmapLevel:0
                      withBytes:frame->pixels.data() bytesPerRow:size_t(frame->w)*4];
+        PROBE_TIME(upload);
         auto blit=[cmd blitCommandEncoder];
         if(!blit)return false;
-        [blit generateMipmapsForTexture:texture];
+        if(mipmapped)[blit generateMipmapsForTexture:texture];
         [blit endEncoding];
         image_=texture;
         serial_=frame->serial;
+        PROBE_TIME(mipmaps);
     }
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
     auto color=pass.colorAttachments[0];
@@ -72,13 +80,16 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
         [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     }
     [encoder endEncoding];
+    PROBE_TIME(encoding);
     if(drawable)[cmd presentDrawable:drawable];
     else if(target.storageMode==MTLStorageModeManaged) {
         auto sync=[cmd blitCommandEncoder];
         [sync synchronizeResource:target];
         [sync endEncoding];
     }
+    PROBE_TIME(present);
     [cmd commit];
+    PROBE_TIME(commit);
     if(drawable)return true;
     [cmd waitUntilCompleted];
     return cmd.status==MTLCommandBufferStatusCompleted;

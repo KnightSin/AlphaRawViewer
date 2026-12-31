@@ -12,10 +12,9 @@ import sys
 import tempfile
 
 
-def galleries(root, samples):
-    roll, raw, jpeg = (root / name for name in ("nav", "raw", "jpeg"))
-    for folder in (roll, raw, jpeg):
-        folder.mkdir()
+def navigation_roll(root, samples):
+    roll = root / "nav"
+    roll.mkdir()
     files = []
     with (Path(__file__).resolve().parents[2] / "tools/brand-samples.csv").open(encoding="utf-8-sig") as f:
         sources = {r["name"]: r for r in csv.DictReader(f)}
@@ -33,8 +32,16 @@ def galleries(root, samples):
     for i in range(36):
         src = files[i % 2]
         copies.append(Path(shutil.copyfile(src, roll / f"p{i:05}{src.suffix}")))
+    return roll, copies
+
+
+def galleries(root, samples):
+    roll, copies = navigation_roll(root, samples)
+    raw, jpeg = root / "raw", root / "jpeg"
+    raw.mkdir()
+    jpeg.mkdir()
     # First complete JPEG in the hash-verified D3S file. Independent file IDs.
-    thumb = files[0].read_bytes()[11580:11580 + 87245]
+    thumb = copies[0].read_bytes()[11580:11580 + 87245]
     if not (thumb.startswith(b"\xff\xd8") and thumb.endswith(b"\xff\xd9")):
         raise ValueError("unexpected NEF thumbnail")
     for i in range(10000):

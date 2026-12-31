@@ -1,4 +1,5 @@
 #include "driver.hpp"
+#include "trace.hpp"
 #include "viewer.hpp"
 #include "browser.hpp"
 
@@ -44,6 +45,10 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
             });
         });
     }else {
+#ifdef ALPHA_TRACE
+        if(timing.key>0 && timing.key<=perf::actions)
+            probe::samples[timing.key-1]={timing.key,timing.posted,timing.received,timing.handled,probe::stage};
+#endif
         if(timing.key)timing.finish();
         timing.key=0;
         if(!trial->presented(b.index(),b.current(),frame,b.images))return;
@@ -51,6 +56,9 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
             timing.worstKey,timing.queue,timing.input,timing.waiting,timing.draw);
         perf::metric("submissions",0,submissions);
         perf::metric("full_starts",0,b.images.starts()[int(c2::Quality::Full)]);
+#ifdef ALPHA_TRACE
+        probe::report();
+#endif
         std::cout.flush();
         dispatch_async(dispatch_get_main_queue(),^{[NSApp terminate:nil];});
     }
@@ -64,6 +72,9 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
 @implementation PerformanceViewer
 - (void)drawInMTKView:(MTKView*)view {
     timing.drawing=c2::Clock::now();
+#ifdef ALPHA_TRACE
+    probe::stage={timing.drawing};
+#endif
     [super drawInMTKView:view];
 }
 @end
@@ -142,6 +153,10 @@ int main(int argc,char** argv)try {
         }
         trial=std::make_unique<perf::Navigation>(argv[2]);
         if(mode=="decode"){trial->decodeOnly();return 0;}
+#ifdef ALPHA_TRACE
+        probe::mode=mode;
+        probe::launch=c2::Clock::now();
+#endif
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];

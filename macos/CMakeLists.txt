@@ -99,3 +99,6 @@ set(ALPHA_REFERENCE "" CACHE PATH "Optional checkout for paired benchmarks")
 if(ALPHA_REFERENCE AND EXISTS "${ALPHA_REFERENCE}/macos/viewer.mm")
   add_viewer_benchmark(viewer_ref "${ALPHA_REFERENCE}")
 endif()
+
+add_viewer_benchmark(viewer_trace "${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_compile_definitions(viewer_trace PRIVATE ALPHA_TRACE=1)

@@ -1,5 +1,6 @@
 #include "viewer.hpp"
 #include "chrome.hpp"
+#include "perf/trace.hpp"
 #include "renderer.hpp"
 #import <MetalKit/MetalKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -173,6 +174,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     self=[super initWithFrame:frame];
     if(!self)return nil;
     _sidebar=_film=YES;
+#ifdef ALPHA_TRACE
+    if(probe::mode=="noStrip")_film=NO;
+    if(probe::mode=="noSidebar")_sidebar=NO;
+#endif
     _scanner=dispatch_queue_create("cn.letmeseesee.alpha.scan",DISPATCH_QUEUE_SERIAL);
     __weak ARViewer* weak=self;
     auto pending=std::make_shared<std::atomic_bool>(false);
@@ -203,6 +208,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             auto space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
             ((CAMetalLayer*)_surface.layer).colorspace=space;
             CGColorSpaceRelease(space);
+#ifdef ALPHA_TRACE
+            auto layer=(CAMetalLayer*)_surface.layer;
+            if(probe::mode=="noSync")layer.displaySyncEnabled=NO;
+            if(probe::mode=="two")layer.maximumDrawableCount=2;
+#endif
             [self addSubview:_surface];
         }catch(const std::exception& e){NSLog(@"Metal: %s",e.what());}
     }
@@ -276,6 +286,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)drawInMTKView:(MTKView*)view {
     if(!_renderer || !_frame || _closed)return;
     auto drawable=view.currentDrawable;
+    PROBE_TIME(drawable);
     if(!drawable)return;
     if(!_renderer->draw(_frame,[self drawableRect],drawable.texture,drawable)){
         _renderer.reset();
@@ -336,6 +347,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         case Next:hidden=b.index()+1>=b.count();break;
         case Welcome:hidden=bool(p)||_scanning;active=YES;break;
         }
+#ifdef ALPHA_TRACE
+        if(probe::mode=="buttons")a.needsDisplay=YES;
+        if(probe::mode=="visibility")a.hidden=NO;
+#endif
         if(a.hidden!=hidden)a.hidden=hidden;
         if(a.enabled!=enabled)a.enabled=enabled;
         if(a.active!=active){a.active=active;a.needsDisplay=YES;}
@@ -343,6 +358,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 - (void)decoded {
     if(_closed)return;
+#ifdef ALPHA_TRACE
+    if(probe::mode=="repaint"){[self updatePhoto];return;}
+#endif
     auto result=_browser->visible();
     if(_frame!=result.frame || !result.error.empty() || _problem.length)[self updatePhoto];
     else if(_layout.slots)[self setNeedsDisplayInRect:_layout.strip];
