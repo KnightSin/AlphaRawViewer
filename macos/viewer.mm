@@ -20,6 +20,8 @@ int toolIndex(Cmd c){
     case Cmd::OpenFolder:return Folder;
     case Cmd::OpenFile:return File;
     case Cmd::Refresh:case Cmd::Stop:return Refresh;
+    case Cmd::Prev:return Prev;
+    case Cmd::Next:return Next;
     case Cmd::Grid:return Grid;
     case Cmd::Single:return Single;
     case Cmd::SideBySide:return Compare;
@@ -42,7 +44,7 @@ int toolIndex(Cmd c){
     default:return -1;
     }
 }
-std::wstring wideString(NSString* value){return value.length?wide(value.UTF8String):std::wstring{};}
+std::wstring wideString(NSString* value){return value.length?c2::wide(value.UTF8String):std::wstring{};}
 NSString* nameOf(const fs::path& path){return ui::string(pathText(path.filename()));}
 bool supported(std::string_view name){
     // All supported suffixes are ASCII. Avoid two Foundation conversions per entry.
@@ -550,15 +552,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     for(NSNumber* key in _actions){
         if(![present containsObject:key] && !_actions[key].hidden)_actions[key].hidden=YES;
     }
-    auto& l=ui.layout;
-    if(!b.inGrid() && !b.split() && b.current()){
-        for(int t:{Prev,Next}){
-            if(t==Prev?b.index()<=0:b.index()+1>=b.count())continue;
-            tools[t]=true;
-            bind(_buttons[t],{{t==Prev?9.f:l.canvas.w-37,l.canvas.cy()-25,28,50},
-                  {t==Prev?Cmd::Prev:Cmd::Next},t==Prev?L"上一张   ←":L"下一张   →",true});
-        }
-    }
     for(int t=0;t<ToolCount;t++)if(!tools[t] && !_buttons[t].hidden)_buttons[t].hidden=YES;
     for(int i=0;i<ControlCount;i++)if(!marks[i] && !_controls->buttons[i].hidden)_controls->buttons[i].hidden=YES;
     if(_controls->search.hidden==searchVisible)_controls->search.hidden=!searchVisible;
@@ -919,7 +912,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         @autoreleasepool {
             CubePtr result;
             NSString* failure=nil;
-            try{result=readLut(path);}catch(const std::exception& e){failure=string(wide(e.what()));}
+            try{result=readLut(path);}catch(const std::exception& e){failure=string(c2::wide(e.what()));}
             dispatch_async(dispatch_get_main_queue(),^{
                 ARViewer* viewer=weak;
                 if(!viewer || viewer->_closed || viewer->_lutRequest!=request)return;
@@ -1400,7 +1393,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(!NSPointInRect(p,_layout.strip) || p.x<_layout.pad)return -1;
     int cell=int((p.x-_layout.pad)/_layout.pitch);
     int index=cell+_browser->first();
-    if(cell>=_layout.slots || index>=_browser->count())return -1;
+    if(cell>_layout.slots || index>=_browser->count())return -1;
     auto& l=_desktop->layout;
     Box region{l.pad+cell*(l.tileW+8),l.film.cy()-l.tileH/2,l.tileW,l.tileH};
     return region.contains(p.x,p.y)?index:-1;
@@ -2006,7 +1999,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
                 if(b.inGrid())return gridReady();
                 if(!_frame || _frame!=b.visible().frame || b.images.queued() ||
                     (b.split() && (!_peerFrame || _peerFrame!=b.visible(true).frame)))return false;
-                for(int i=b.first();i<std::min(b.first()+b.slots(),b.count());++i)
+                for(int i=b.first();b.slots() && i<std::min(b.first()+b.slots()+1,b.count());++i)
                     if(!b.images.get(b.at(i),Quality::Thumb).frame)return false;
                 return true;
             });

@@ -52,12 +52,12 @@ jobs:
           sparse-checkout: |
             macos
             src
-      - name: Fetch pre-fix Apple Silicon viewer
+      - name: Fetch the matching Apple Silicon baseline
         if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          ref: 05f487123b062128e1638b25c53e088d8ce76050
+          ref: ${{ contains(github.event.head_commit.message, '[ui]') && '2e4c824a820c4fa6b1dada6361e85327c505b874' || '05f487123b062128e1638b25c53e088d8ce76050' }}
           path: perf-reference
           sparse-checkout: |
             macos
@@ -121,7 +121,7 @@ jobs:
         run: |
           cmake --build build/mac --target viewer_trace --parallel 3
           python3 macos/perf/burst.py "$RUNNER_TEMP/samples" burst build/mac/viewer_trace/AlphaBench
-      - name: Compare Apple Silicon navigation against 05f4871
+      - name: Compare Apple Silicon navigation with the matching baseline
         if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') }}
         run: |
           cmake --build build/mac --target viewer_perf viewer_ref --parallel 3

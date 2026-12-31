@@ -12,6 +12,9 @@ concurrency:
 
 jobs:
   apple-silicon:
+    # [ui] groups both native runs with the reference so a single comparison
+    # can depend on all three artifacts without racing a separate workflow.
+    if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
     name: Apple Silicon native tests
     uses: ./.github/workflows/macos-target.yml
     with:

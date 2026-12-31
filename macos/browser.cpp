@@ -363,7 +363,7 @@ void Browser::demand() {
                 tasks.push_back({neighbor,Quality::Full});
         }
     }
-    for(int i=first_;i<std::min(count(),first_+slots_);++i)
+    for(int i=first_;slots_ && i<std::min(count(),first_+slots_+1);++i)
         tasks.push_back({items_[i],Quality::Thumb});
     images.demand(tasks);
 }

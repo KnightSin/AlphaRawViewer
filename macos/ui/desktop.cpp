@@ -126,9 +126,15 @@ void PhotoView::draw(Graphics& graphics,const Histogram* stats,Box dirty){
         }
         if(needs(layout.film)){
             layout.filmFirst=b.first();
-            layout.filmLast=std::min(b.count(),b.first()+b.slots())-1;
+            // Include the partially visible last cell, exactly as on Windows.
+            layout.filmLast=std::min(b.count()-1,b.first()+b.slots());
             filmstrip(false);
         }
+    }
+    if(!m.state.grid && !m.split() && m.selected() && needs(layout.canvas)){
+        for(int d:{-1,1})if(m.browser.at(m.index()+d))
+            hit({d<0?9.f:layout.canvas.w-37,layout.canvas.cy()-25,28,50},
+                {d<0?Command::Prev:Command::Next},d<0?L"上一张   ←":L"下一张   →");
     }
     if(needs(layout.sidebar))sidebar();
     if(needs(layout.bottom))footer();

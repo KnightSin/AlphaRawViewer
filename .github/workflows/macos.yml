@@ -25,6 +25,13 @@ jobs:
       arch: arm64
       cross: true
 
+  apple-ui:
+    name: Apple Silicon native UI tests
+    if: contains(github.event.head_commit.message, '[ui]')
+    uses: ./.github/workflows/macos-target.yml
+    with:
+      runner: ${{ contains(github.event.head_commit.message, '[arm15]') && 'macos-15' || 'macos-latest' }}
+      arch: arm64
   reference:
     name: Windows 3.2.0 UI reference
     if: contains(github.event.head_commit.message, '[ui]')
@@ -50,3 +57,40 @@ jobs:
           path: ${{ runner.temp }}/windows-ui/
           if-no-files-found: error
           retention-days: 14
+  compare:
+    name: Screenshot and hit region comparison
+    needs: [reference, intel, apple-ui]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            macos/parity
+            src
+      - name: Retrieve all three captures from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for a in ui-windows320 ui-native-arm64 ui-native-x86_64; do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$a" -D "$a"
+          done
+      - name: Check selected files, geometry and visual differences
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pixel-tools"
+          source "$RUNNER_TEMP/pixel-tools/bin/activate"
+          python -m pip install --only-binary :all: pillow==12.2.0
+          python -B macos/parity/compare.py ui-windows320 comparison \
+            --arm64 ui-native-arm64 --x86_64 ui-native-x86_64
+      - name: Save the offline comparison including both native architectures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ui-comparison
+          path: comparison/
+          retention-days: 14
+          if-no-files-found: error
