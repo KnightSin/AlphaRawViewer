@@ -284,10 +284,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     surface.colorPixelFormat=MTLPixelFormatBGRA8Unorm;
     surface.paused=YES;surface.enableSetNeedsDisplay=YES;
     surface.autoResizeDrawable=YES;surface.delegate=self;
-#ifdef ALPHA_TRACE
-    if(probe::experiment=="transaction" || probe::experiment=="txn-pool")
-        ((CAMetalLayer*)surface.layer).presentsWithTransaction=YES;
-#endif
     surface.hidden=YES;
     auto space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     ((CAMetalLayer*)surface.layer).colorspace=space;
@@ -446,11 +442,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(!renderer || !frame || (peer && !_browser->split()))return;
 #ifdef ALPHA_TRACE
     probe::stage.before=probe::counts();
-    auto drawable=probe::experiment=="direct"?[(CAMetalLayer*)view.layer nextDrawable]:view.currentDrawable;
+#endif
+    auto drawable=view.currentDrawable;
+#ifdef ALPHA_TRACE
     probe::stage.after=probe::counts();
     if(!drawable)++probe::missed;
-#else
-    auto drawable=view.currentDrawable;
 #endif
     PROBE_TIME(drawable);
     if(!drawable)return;
@@ -473,9 +469,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _fallback=_renderer?nil:image(_frame,_desktop->m.grade());
 #ifdef ALPHA_TRACE
     if(!_frame)++probe::blanks;
-    if(probe::experiment!="stable" || _frame)
 #endif
-        _surface.hidden=!_frame || !_renderer || _browser->inGrid();
+    _surface.hidden=!_frame || !_renderer || _browser->inGrid();
     if(!_frame && _renderer)_renderer->clear();
     _surface.needsDisplay=YES;
 }
@@ -791,9 +786,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 
 - (void)drawRect:(NSRect)dirty {
     fill(self.bounds,desktop::theme::canvas);
-#ifdef ALPHA_TRACE
-    if(probe::experiment=="no-chrome")return;
-#endif
     if(!_desktop || _closed)return;
     auto& b=*_browser;
     const auto& l=_layout;
@@ -822,6 +814,37 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto point=_checking?NSMakePoint(-1,-1):[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     _desktop->pointer(point.x,point.y,!_checking && (NSEvent.pressedMouseButtons&1));
     _desktop->setDragging(_dragGrid);
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="bitmap"){
+        auto w=(size_t)NSWidth(self.bounds),h=(size_t)NSHeight(self.bounds);
+        auto cs=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        auto ctx=CGBitmapContextCreate(nullptr,w,h,8,0,cs,
+            CGBitmapInfo(kCGImageAlphaNoneSkipFirst)|CGBitmapInfo(kCGBitmapByteOrder32Little));
+        CGColorSpaceRelease(cs);
+        if(!ctx)throw Problem("bitmap context");
+        CGContextTranslateCTM(ctx,0,h);CGContextScaleCTM(ctx,1,-1);
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES];
+        fill(self.bounds,desktop::theme::canvas);
+        ui::Painter temp;
+        _desktop->draw(temp,&_histogram,box(self.bounds));
+        [NSGraphicsContext restoreGraphicsState];
+        auto snapshot=CGBitmapContextCreateImage(ctx);
+        auto dst=NSGraphicsContext.currentContext.CGContext;
+        CGContextSaveGState(dst);
+        CGContextTranslateCTM(dst,0,h);CGContextScaleCTM(dst,1,-1);
+        CGContextDrawImage(dst,self.bounds,snapshot);
+        CGContextRestoreGState(dst);
+        CGImageRelease(snapshot);CGContextRelease(ctx);
+        return;
+    }
+    if(probe::experiment=="no-filter" || probe::experiment=="no-panel"){
+        auto hidden=probe::experiment=="no-filter"?l.filters:l.panel;
+        auto ctx=NSGraphicsContext.currentContext.CGContext;
+        CGContextBeginPath(ctx);CGContextAddRect(ctx,self.bounds);CGContextAddRect(ctx,hidden);
+        CGContextEOClip(ctx);
+    }
+#endif
     ui::Painter painter;
     _desktop->draw(painter,&_histogram,box(dirty));
 }

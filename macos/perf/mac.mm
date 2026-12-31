@@ -79,12 +79,6 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
 #ifdef ALPHA_TRACE
     probe::stage={timing.drawing};
 #endif
-#ifdef ALPHA_TRACE
-    if(probe::experiment=="pool" || probe::experiment=="direct" || probe::experiment=="txn-pool"){
-        @autoreleasepool {[super drawInMTKView:view];}
-        return;
-    }
-#endif
     [super drawInMTKView:view];
 }
 @end

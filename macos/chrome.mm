@@ -1,3 +1,4 @@
+#include "perf/trace.hpp"
 #include "chrome.hpp"
 namespace ui {
 NSColor* color(unsigned rgb,double alpha){
@@ -113,12 +114,18 @@ void Painter::clip(Box b){
 }
 void Painter::unclip(){CGContextRestoreGState(context_);}
 void Painter::fill(Box b,unsigned c,float radius,float alpha){
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="no-shapes")return;
+#endif
     if(!b.valid())return;
     paintColor(context_,c,alpha,false);
     rounded(context_,b,radius);
     CGContextFillPath(context_);
 }
 void Painter::stroke(Box b,unsigned c,float width,float radius,float alpha){
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="no-shapes")return;
+#endif
     if(!b.valid())return;
     paintColor(context_,c,alpha,true);
     CGContextSetLineWidth(context_,width);
@@ -126,6 +133,9 @@ void Painter::stroke(Box b,unsigned c,float width,float radius,float alpha){
     CGContextStrokePath(context_);
 }
 void Painter::line(float x,float y,float x2,float y2,unsigned c,float width,float alpha){
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="no-shapes")return;
+#endif
     paintColor(context_,c,alpha,true);
     CGContextSetLineWidth(context_,width);
     CGContextMoveToPoint(context_,x,y);
@@ -133,6 +143,9 @@ void Painter::line(float x,float y,float x2,float y2,unsigned c,float width,floa
     CGContextStrokePath(context_);
 }
 void Painter::circle(float x,float y,float radius,unsigned c,float width,float alpha){
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="no-shapes")return;
+#endif
     auto b=rect(x-radius,y-radius,radius*2,radius*2);
     paintColor(context_,c,alpha,width>0);
     if(width>0){
@@ -141,6 +154,9 @@ void Painter::circle(float x,float y,float radius,unsigned c,float width,float a
     }else CGContextFillEllipseInRect(context_,b);
 }
 void Painter::path(std::span<const desktop::Vec> points,unsigned c,float width,float alpha,bool closed){
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="no-shapes" || probe::experiment=="no-path")return;
+#endif
     if(points.size()<2)return;
     paintColor(context_,c,alpha,width>0);
     CGContextMoveToPoint(context_,points.front().x,points.front().y);
@@ -152,11 +168,17 @@ void Painter::path(std::span<const desktop::Vec> points,unsigned c,float width,f
     }else CGContextFillPath(context_);
 }
 void Painter::text(std::wstring_view value,Box b,float size,unsigned ink,desktop::Align a,bool bold,float alpha){
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="no-text")return;
+#endif
     auto alignment=a==desktop::Align::Middle?NSTextAlignmentCenter:
                    a==desktop::Align::Right?NSTextAlignmentRight:NSTextAlignmentLeft;
     label(string(value),rect(b),size,ink,alignment,bold,alpha);
 }
 void Painter::thumb(const FramePtr& picture,Box dest,float alpha){
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="no-thumb")return;
+#endif
     [thumbnail(picture) drawInRect:rect(dest) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
         fraction:alpha respectFlipped:YES hints:nil];
 }

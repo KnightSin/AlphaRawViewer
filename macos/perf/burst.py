@@ -48,7 +48,7 @@ def main():
     variants = [("trace", current)] if probes else [("baseline", Path(sys.argv[4])), ("optimized", current)]
     if probes:
         variants = [(case, current) for case in
-                    ('trace', 'pool', 'transaction', 'stable', 'direct', 'complete', 'txn-pool', 'no-chrome')]
+                    ('trace', 'no-text', 'no-thumb', 'no-shapes', 'no-path', 'no-filter', 'no-panel', 'bitmap')]
     rounds = 4 if probes else 6
     dest.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="burst-", dir=os.environ.get("RUNNER_TEMP")))
