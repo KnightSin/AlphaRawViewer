@@ -204,10 +204,12 @@ static void tile(Browser& b,int pos,NSRect r,bool grid,const FramePtr& primary={
     }else text((mainCell?failed:thumb.ready())?@"无缩略图":@"正在读取…",r,11,0x9faabd,NSTextAlignmentCenter);
     double x=NSMinX(r),y=NSMinY(r),w=r.size.width;
     if(extras){
-        auto number=pair?(pos==b.left()?@"X":@"Y"):[NSString stringWithFormat:@"%d",pos+1];
-        auto badge=rect(x+5,y+5,10+number.length*7,16);
-        fill(badge,pair?(current?0x96c0ff:0xe6eaf0):0x090b0e,3,pair?1:.84);
-        text(number,badge,10,pair?0x090b0e:0xffffff,NSTextAlignmentCenter,true);
+        auto number=pair?(pos==b.left()?@"X":@"Y"):multi?(current?@"主":@"✓"):
+            [NSString stringWithFormat:@"%d",pos+1];
+        auto badge=rect(x+5,y+5,std::max(18.,10.+number.length*7),16);
+        unsigned tint=pair?(current?0x96c0ff:0xe6eaf0):multi?(current?0xe7f1ff:0x96c0ff):0x090b0e;
+        fill(badge,tint,3,pair || multi?1:.84);
+        text(number,badge,multi?11:10,pair || multi?0x090b0e:0xffffff,NSTextAlignmentCenter,true);
         if(!grid)fill(rect(x+1,NSMaxY(r)-19,w-2,18),0x090b0e,0,.83);
         auto line=rect(x+5,NSMaxY(r)+(grid?2:-19),w-10,18);
         auto label=line;
@@ -238,7 +240,6 @@ static void tile(Browser& b,int pos,NSRect r,bool grid,const FramePtr& primary={
         };
         if(mark.flag)badgeRight(mark.flag>0?@"✓":@"×",mark.flag>0?flagInk[0]:flagInk[2],18);
         if(!review.problem.empty())badgeRight(@"!",0xffbd5b,18);
-        if(grid && multi && current)badgeRight(@"主",0x96c0ff,19);
         if(b.paired(p))badgeRight(@"JPG",0xd5e0ef,29);
     }
     if(grid && b.grid.style==2){

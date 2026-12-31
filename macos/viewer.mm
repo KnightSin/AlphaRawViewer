@@ -20,7 +20,10 @@ bool diagnostic(NSString* label){
 #define diagnostic(label) false
 #endif
 enum Tool {Folder,File,Refresh,Grid,Single,Compare,Embedded,Raw,Fit,Actual,Minus,Plus,Pin,
-           FocusTool,Film,Side,Full,Prev,Next,Welcome,Details,Swap,Promote,ToolCount};
+           FocusTool,Film,Side,Full,Prev,Next,Welcome,Details,Swap,Promote,ShowOriginal,ShowJpeg,ToolCount};
+bool companionTools(const Browser& b,double width){
+    return width>=1140 && b.hasCompanions() && !b.inGrid() && !b.split();
+}
 constexpr auto sizes=std::array{30,30,30,30,30,30,70,70,42,50,26,26,30,30,30,30,30};
 NSString* nameOf(const fs::path& path){return ui::string(pathText(path.filename()));}
 bool supported(std::string_view name){
@@ -250,7 +253,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         __weak ARViewer* viewer=weak;
         dispatch_async(dispatch_get_main_queue(),^{
             *queued=false;
-            if(diagnostic(@"unchanged") && viewer->_frame && viewer->_frame==viewer->_browser->visible().frame)return;
+#ifdef ALPHA_TRACE
+            if(diagnostic(@"unchanged")){
+                ARViewer* target=viewer;
+                if(!target || (target->_frame && target->_frame==target->_browser->visible().frame))return;
+            }
+#endif
             // Keep thumbnail and primary-frame updates in the same AppKit
             // display pass. Strip-only invalidations during startup can stall
             // the first few Metal drawables. setPhoto skips unchanged frames.
@@ -272,13 +280,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     }
     NSArray* labels=@[@"打开文件夹",@"打开照片",@"刷新",@"网格",@"单张",@"双图对比",@"机内预览",@"RAW预览",
         @"适应",@"100%",@"缩小",@"放大",@"保留缩放和位置",@"查看焦点",@"胶片带",@"拍摄信息",@"全屏",
-        @"上一张",@"下一张",@"打开文件夹",@"详细参数",@"交换左右",@"Y → X"];
+        @"上一张",@"下一张",@"打开文件夹",@"详细参数",@"交换左右",@"Y → X",@"RAW",@"JPG"];
     NSArray* icons=@[@"folder",@"photo",@"arrow.clockwise",@"square.grid.3x3.fill",@"rectangle",@"compareXY",
         @"",@"",@"",@"",@"minus",@"plus",@"pin",@"viewfinder",@"rectangle.bottomthird.inset.filled",
         @"sidebar.right",@"arrow.up.left.and.arrow.down.right",@"chevron.left",@"chevron.right",@"",@"gridDetails",
-        @"arrow.left.arrow.right",@""];
+        @"arrow.left.arrow.right",@"",@"",@""];
     NSArray* keys=@[@"⌘O",@"⇧⌘O",@"F5",@"G",@"E",@"C  ·  至少需要两张照片",@"D",@"D",@"⌘0",@"Z",@"−",@"+",
-        @"K",@"J",@"F6",@"F8",@"F",@"←",@"→",@"⌘O",@"J  ·  轮换网格样式",@"↓ / S",@"↑  ·  将右图固定到左侧，继续对比"];
+        @"K",@"J",@"F6",@"F8",@"F",@"←",@"→",@"⌘O",@"J  ·  轮换网格样式",@"↓ / S",@"↑  ·  将右图固定到左侧，继续对比",
+        @"查看 RAW 原片    ⇧空格",@"查看同拍 JPEG，共用 RAW 选片标记    ⇧空格"];
     NSAssert(labels.count==ToolCount && icons.count==ToolCount && keys.count==ToolCount,@"toolbar mapping");
     for(int i=0;i<ToolCount;++i){
         auto button=[[ARButton alloc] initWithFrame:NSZeroRect];
@@ -376,6 +385,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     }
     CGFloat x=size.width<1020?10:182;
     for(int i=0;i<=Full;++i){
+        if(i==Embedded && companionTools(b,size.width)){
+            x+=6;
+            for(int j:{ShowOriginal,ShowJpeg}){
+                _buttons[j].frame=rect(x,7,42,26);
+                x+=45;
+            }
+        }
         if(i==Film)x=std::max(x,size.width-108);
         if(i==Grid || i==Embedded || i==Fit || i==Minus || i==Pin)x+=compact?2:6;
         auto w=compact && (i==Raw || i==Embedded)?28:sizes[i];
@@ -455,6 +471,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         bool active=false,hidden=false;
         switch(i){
         case Refresh:enabled=bool(_url);break;
+        case ShowOriginal:case ShowJpeg:
+            hidden=!companionTools(b,self.bounds.size.width);
+            enabled=b.paired(p);
+            active=enabled && (i==ShowJpeg)==b.showingJpeg();
+            break;
         case Grid:active=b.inGrid();break;
         case Single:active=!b.split() && !b.inGrid();break;
         case Compare:enabled=b.count()>=2;active=b.split();break;
@@ -548,6 +569,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(last){
         _scanning=NO;
         _browser->finishScan(!_url.hasDirectoryPath && isJpeg(fs::path(_url.fileSystemRepresentation)));
+        if(_browser->hasCompanions())[self arrange];
 #ifdef ALPHA_PERF
         _surface.needsDisplay=YES;
 #endif
@@ -732,15 +754,19 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(b.filter().active())source=[NSString stringWithFormat:@"筛选  %d / %d 张",b.count(),b.total()];
         if(b.selectedCount()>1)source=[source stringByAppendingFormat:@"    已选 %d 张",b.selectedCount()];
         else if(_skipped)source=[source stringByAppendingFormat:@"    已跳过 %d 张",_skipped];
-        text(source,rect(12,y,188,26),11,_skipped?0xf4bb52:0xacb8c9);
+        double start=NSMaxX(_controls->buttons[RedoMark].frame)+9;
+        double hintX=start+(width<930?144:183);
+        text(source,rect(start,y,hintX-start-6,26),11,_skipped?0xf4bb52:0xacb8c9);
         NSString* hint=b.inGrid()?@"⌘ 增减    Shift 连选    P 留用    U 无旗标    X 排除    C 对比":
             b.split()?@"联动缩放    Tab 换边    ↑ 晋升    ↓ 交换    G 网格":@"G 网格    C 对比    P 留用    X 排除    1–5 评分";
         if(b.paired(p) && !b.split())hint=b.showingJpeg()?@"⇧空格 查看 RAW    P 留用    X 排除    1–5 评分":@"⇧空格 同拍 JPEG    P 留用    X 排除    1–5 评分";
+        if(b.selectedCount()>1 && !b.split())
+            hint=b.batch()?[NSString stringWithFormat:@"已选 %d 张   ·   批量标记",b.selectedCount()]:@"已多选   ·   仅修改当前照片";
         auto& entry=b.review(p);
         if(!entry.problem.empty())hint=string(c2::wide(entry.problem));
         if(_notice.length)hint=_notice;
         if(_saveError.length)hint=_saveError;
-        text(hint,rect(200,y,width-379,26),11,_saveError.length||!entry.problem.empty()?0xffbd5b:
+        text(hint,rect(hintX,y,width-hintX-179,26),11,_saveError.length||!entry.problem.empty()?0xffbd5b:
             _notice.length?0x96c0ff:0x9faabd,NSTextAlignmentCenter);
         NSString* mode=b.inGrid()?@"网格":(_renderer && (!b.split() || _peerRenderer))?@"Metal":@"软件绘制";
         NSString* status=_saving?[NSString stringWithFormat:@"待保存 %lu 份 XMP",(unsigned long)(_saving-_progress)]:
@@ -794,6 +820,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         case Folder:case File:case Welcome:[self choose:sender];return;
         case Refresh:if(_url)[self openURL:_url refresh:YES];return;
         case Side:_sidebar=!_sidebar;[self arrange];break;
+        case ShowOriginal:case ShowJpeg:
+            if((t==ShowJpeg)!=b.showingJpeg() && b.toggleCompanion())[self changed];
+            return;
         case Film:_film=!_film;[self arrange];break;
         case Full:[self.window toggleFullScreen:nil];return;
         case Grid:[self changeMode:alpha::Mode::Grid];return;
@@ -973,6 +1002,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(i<=Color5){[self mark:alpha::Field::Color value:i-Color0 step:NO flags:mods];return;}
     if(i==OnlyThis || i==Selected){b.scope(i==Selected);[self updatePhoto];return;}
     if(i==QuickMark){[self showMarkMenu];return;}
+    if(i==UndoMark || i==RedoMark){[self markHistory:i==RedoMark];return;}
     if(i==Protect){
         b.locked=!b.locked;
         if(!_checking)[NSUserDefaults.standardUserDefaults setBool:b.locked forKey:@"ProtectMarks"];
@@ -1611,6 +1641,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         idle();check(0,{5,3,1});
         if(b.review(b.display()).tags!=alpha::Tags{})throw Problem("independent JPEG mark");
         save(1366,768,@"paired-jpeg.png");
+        [self use:ShowOriginal];ready();
+        if(b.showingJpeg() || !_buttons[ShowOriginal].active)throw Problem("RAW toolbar switch");
+        [self use:ShowJpeg];ready();
+        if(!b.showingJpeg() || !_buttons[ShowJpeg].active)throw Problem("JPEG toolbar switch");
         key(' ',NSEventModifierFlagShift);ready();
         if(b.showingJpeg() || b.display()->path!=rawPath)throw Problem("return to original");
         for(int i=0;i<3;++i)key('z',NSEventModifierFlagCommand);
@@ -1624,9 +1658,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(b.selectedCount()!=3 || !b.batch())throw Problem("batch scope in grid");
         key('p');tool(Stars0+4);key('v');key('v');key('8');idle();
         for(int i=2;i<=4;++i)check(i,{4,3,1});
-        key('z',NSEventModifierFlagCommand);idle();
+        tool(UndoMark);idle();
         for(int i=2;i<=4;++i)check(i,{4,0,1});
-        key('z',NSEventModifierFlagCommand|NSEventModifierFlagShift);idle();
+        tool(RedoMark);idle();
         for(int i=2;i<=4;++i)check(i,{4,3,1});
         key('e');ready();
         if(b.batch())throw Problem("unexpected film batch");
@@ -1704,12 +1738,18 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             [server.window setContentSize:NSMakeSize(w,510)];[server arrange];
             checkControls();
         }
-        if(b.canUndo(false))throw Problem("history survived folder reload");
+        if(b.canUndo(false) || _controls->buttons[UndoMark].enabled || _controls->buttons[RedoMark].enabled)
+            throw Problem("history survived folder reload");
         for(int i=0;i<5;++i)if(!fs::is_regular_file(fs::path(b.at(i)->path).replace_extension(".xmp")))
             throw Problem("missing XMP after reopen");
         if(Input(rawPath).version()!=rawVersion || Input(jpgPath).version()!=jpegVersion)
             throw Problem("modified original or JPEG");
-        key('e');[self openURL:jpegURL];
+        key('e');
+        for(int w:{720,821,822,929,930,1019,1020,1060,1139,1140,1239,1240,1366}){
+            [server.window setContentSize:NSMakeSize(w,510)];[server arrange];
+            checkControls();
+        }
+        [self openURL:jpegURL];
         wait([&]{return !_scanning && _frame && b.count()==24;});
         if(!b.showingJpeg() || b.current()->path!=rawPath || b.display()->path!=jpgPath)
             throw Problem("direct companion open");

@@ -75,15 +75,16 @@ void ui::stars(NSRect r,int count,double size){
             [color(swatches[0]) setStroke];
             [NSBezierPath strokeLineFromPoint:NSMakePoint(cx-4,cy+4) toPoint:NSMakePoint(cx+4,cy-4)];
         }
-    }else if(i==ReverseOrder || i==PauseFilters || i==FilterBar || i==QuickMark || i==Protect){
+    }else if(i==ReverseOrder || i==PauseFilters || i==FilterBar || i==QuickMark || i==Protect || i==UndoMark || i==RedoMark){
         NSString* glyph=i==ReverseOrder?(self.active?@"arrow.up":@"arrow.down"):
             i==PauseFilters?(self.active?@"play.fill":@"pause.fill"):
             i==FilterBar?@"line.3.horizontal.decrease.circle":
+            i==UndoMark?@"arrow.uturn.backward":i==RedoMark?@"arrow.uturn.forward":
             i==QuickMark?@"flag":self.active?@"lock.fill":@"lock.open";
         auto icon=[NSImage imageWithSystemSymbolName:glyph accessibilityDescription:self.title];
         auto config=[NSImageSymbolConfiguration configurationWithPaletteColors:@[color(ink)]];
         icon=[icon imageWithSymbolConfiguration:config];
-        bool label=i==Protect && r.size.width>60;
+        bool label=(i==Protect || i==UndoMark || i==RedoMark) && r.size.width>48;
         if(icon){
             auto scale=std::min(15/icon.size.height,15/icon.size.width);
             auto w=scale*icon.size.width,h=scale*icon.size.height;
@@ -138,6 +139,8 @@ void ui::stars(NSRect r,int count,double size){
     button(Protect,@"防误标",@"锁定或解锁标记    ⌥⌘L");
     button(FilterBar,@"筛选栏",@"显示或隐藏筛选栏    \\");
     button(QuickMark,@"选片标记",@"选片标记与星级评定");
+    button(UndoMark,@"撤销",@"撤销上一次选片标记    ⌘Z");
+    button(RedoMark,@"重做",@"重做上一次选片标记    ⇧⌘Z");
     return self;
 }
 - (void)arrange:(const Layout&)l browser:(const Browser&)b right:(CGFloat)right {
@@ -153,6 +156,9 @@ void ui::stars(NSRect r,int count,double size){
     double lockWidth=width>=1060?76:30;
     end-=lockWidth+3;frame(Protect,rect(end,7,lockWidth,26));
     folderEnd=end-10;
+    double historyWidth=width<930?27:55;
+    frame(UndoMark,rect(8,NSMinY(l.footer)+3,historyWidth,20));
+    frame(RedoMark,rect(11+historyWidth,NSMinY(l.footer)+3,historyWidth,20));
 
     const double left=NSMinX(l.panel)+12,w=l.panel.size.width-24;
     bool scope=panel && b.selectedCount()>1 && !b.split() && !b.inGrid();
@@ -231,6 +237,7 @@ void ui::stars(NSRect r,int count,double size){
         else if(i==ReverseOrder){on=b.reversed();allow=b.total()>0 && !scanning;}
         else if(i==PauseFilters){on=b.paused();allow=on || f.active();}
         else if(i==Protect)on=b.locked;
+        else if(i==UndoMark || i==RedoMark)allow=b.canUndo(i==RedoMark);
         else if(i==FilterBar)on=!search.hidden || f.active();
         else if(i==QuickMark)on=picked && (mark.stars>0 || mark.color>0 || mark.flag==1 || mark.flag==-1);
         if(a.enabled!=allow)a.enabled=allow;

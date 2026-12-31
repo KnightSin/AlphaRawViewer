@@ -75,6 +75,7 @@ public:
     const Review& review(const PhotoPtr& p) const;
     void load(const PhotoPtr& p,Review entry);
     bool paired(const PhotoPtr& p) const {return companions_.contains(p.get());}
+    bool hasCompanions() const {return !companions_.empty();}
     bool showingJpeg() const {return bool(jpeg_);}
     PhotoPtr display() const {return jpeg_?jpeg_:current();}
     bool toggleCompanion();
