@@ -1,7 +1,3 @@
-#include "perf/trace.hpp"
-#ifdef ALPHA_TRACE
-#include "coverage.hpp"
-#endif
 #include "chrome.hpp"
 namespace ui {
 NSColor* color(unsigned rgb,double alpha){
@@ -116,152 +112,13 @@ void Painter::clip(Box b){
     CGContextClipToRect(context_,rect(b));
 }
 void Painter::unclip(){CGContextRestoreGState(context_);}
-
-#ifdef ALPHA_TRACE
-// Receive a user-space CGPath including all original corners and joins.
-// Render just its bounds, aligned to device pixels. Core Graphics does the
-// clipping and applies the original sRGB ink to the mask.
-static bool coverageMask(CGContextRef dst,CGPathRef outline){
-    auto m=CGContextGetCTM(dst);
-    auto logical=CGRectIntersection(CGPathGetBoundingBox(outline),CGContextGetClipBoundingBox(dst));
-    if(CGRectIsEmpty(logical))return true;
-    auto r=CGRectIntegral(CGRectApplyAffineTransform(logical,m));
-    if(CGRectIsEmpty(r) || !std::isfinite(r.size.width+r.size.height))return true;
-    if(r.size.width>16384 || r.size.height>16384 || r.size.width*r.size.height>16*1024*1024)return false;
-    int w=int(r.size.width),h=int(r.size.height);
-    auto size=size_t(w)*h;
-    auto pixels=new(std::nothrow) uint8_t[size]{};
-    if(!pixels)return false;
-    if(probe::experiment=="quartz-mask" || probe::experiment=="quartz-whole"){
-        auto ctx=CGBitmapContextCreate(pixels,w,h,8,w,nullptr,kCGImageAlphaOnly);
-        if(!ctx){delete[] pixels;return false;}
-        CGContextTranslateCTM(ctx,-r.origin.x,-r.origin.y);
-        CGContextConcatCTM(ctx,m);
-        CGContextAddPath(ctx,outline);
-        CGContextFillPath(ctx);
-        CGContextRelease(ctx);
-        for(size_t i=0;i<size;i++)pixels[i]=255-pixels[i];
-    }else{
-    auto device=CGPathCreateCopyByTransformingPath(outline,&m);
-    if(!device){delete[] pixels;return false;}
-    auto flat=CGPathCreateCopyByFlattening(device,.06);
-    CGPathRelease(device);
-    if(!flat){delete[] pixels;return false;}
-    thread_local Coverage coverage;
-    coverage.reset();
-    struct Move {
-        CGPoint cursor{},first{};
-        CGRect crop;
-        Coverage* painter;
-        void to(CGPoint p){
-            painter->segment(cursor.x-crop.origin.x,CGRectGetMaxY(crop)-cursor.y,
-                             p.x-crop.origin.x,CGRectGetMaxY(crop)-p.y);
-            cursor=p;
-        }
-    } reader{{},{},r,&coverage};
-    CGPathApply(flat,&reader,[](void* data,const CGPathElement* part){
-        auto& next=*static_cast<Move*>(data);
-        switch(part->type){
-        case kCGPathElementMoveToPoint:next.cursor=next.first=part->points[0];break;
-        case kCGPathElementAddLineToPoint:next.to(part->points[0]);break;
-        case kCGPathElementCloseSubpath:next.to(next.first);break;
-        default:break;
-        }
-    });
-    CGPathRelease(flat);
-    coverage.raster(pixels,w,h);
-    }
-    auto data=CGDataProviderCreateWithData(nullptr,pixels,size,
-        [](void*,const void* memory,size_t){delete[] static_cast<const uint8_t*>(memory);});
-    if(!data){delete[] pixels;return false;}
-    auto mask=CGImageMaskCreate(w,h,8,8,w,data,nullptr,false);
-    CGDataProviderRelease(data);
-    if(!mask)return false;
-    CGContextSaveGState(dst);
-    CGContextConcatCTM(dst,CGAffineTransformInvert(m));
-    CGContextDrawImage(dst,r,mask);
-    CGContextRestoreGState(dst);
-    CGImageRelease(mask);
-    return true;
-}
-void shape(CGContextRef dst,CGPathRef path,unsigned c,float width,float alpha){
-    if(!path)return;
-    auto outline=width>0?CGPathCreateCopyByStrokingPath(path,nullptr,width,kCGLineCapButt,kCGLineJoinMiter,10.):nullptr;
-    auto fill=outline?outline:path;
-    paintColor(dst,c,alpha,false);
-    if(probe::experiment=="clip"){
-        CGContextSaveGState(dst);
-        CGContextAddPath(dst,fill);CGContextClip(dst);
-        CGContextFillRect(dst,CGPathGetBoundingBox(fill));
-        CGContextRestoreGState(dst);
-    }else if(probe::experiment=="paths"){
-        // Isolate path creation without rasterization.
-    }else if(probe::experiment=="outline" || !coverageMask(dst,fill)){
-        CGContextAddPath(dst,fill);
-        CGContextFillPath(dst);
-    }
-    if(outline)CGPathRelease(outline);
-    CGPathRelease(path);
-}
-void trial_fill(CGContextRef context_,Box b,unsigned c,float radius,float alpha){
-    if(!b.valid())return;
-    if(!radius && !probe::experiment.ends_with("-whole")){
-        paintColor(context_,c,alpha,false);
-        CGContextFillRect(context_,rect(b));
-        return;
-    }
-    radius=std::min({radius,b.w*.5f,b.h*.5f});
-    auto p=radius>0?CGPathCreateWithRoundedRect(rect(b),radius,radius,nullptr):
-                     CGPathCreateWithRect(rect(b),nullptr);
-    shape(context_,p,c,0,alpha);
-}
-void trial_stroke(CGContextRef context_,Box b,unsigned c,float width,float radius,float alpha){
-    if(!b.valid())return;
-    radius=std::min({radius,b.w*.5f,b.h*.5f});
-    auto p=radius>0?CGPathCreateWithRoundedRect(rect(b),radius,radius,nullptr):
-                     CGPathCreateWithRect(rect(b),nullptr);
-    shape(context_,p,c,width,alpha);
-}
-void trial_line(CGContextRef context_,float x,float y,float x2,float y2,unsigned c,float width,float alpha){
-    if((x==x2 || y==y2) && !probe::experiment.ends_with("-whole")){
-        auto area=x==x2?rect(x-width*.5f,std::min(y,y2),width,std::abs(y-y2)):
-                        rect(std::min(x,x2),y-width*.5f,std::abs(x-x2),width);
-        paintColor(context_,c,alpha,false);
-        CGContextFillRect(context_,area);
-        return;
-    }
-    auto path=CGPathCreateMutable();
-    CGPathMoveToPoint(path,nullptr,x,y);
-    CGPathAddLineToPoint(path,nullptr,x2,y2);
-    shape(context_,path,c,width,alpha);
-}
-void trial_circle(CGContextRef context_,float x,float y,float radius,unsigned c,float width,float alpha){
-    auto b=rect(x-radius,y-radius,radius*2,radius*2);
-    shape(context_,CGPathCreateWithEllipseInRect(b,nullptr),c,width,alpha);
-}
-void trial_path(CGContextRef context_,std::span<const desktop::Vec> points,unsigned c,float width,float alpha,bool closed){
-    if(points.size()<2)return;
-    auto p=CGPathCreateMutable();
-    CGPathMoveToPoint(p,nullptr,points.front().x,points.front().y);
-    for(auto q:points.subspan(1))CGPathAddLineToPoint(p,nullptr,q.x,q.y);
-    if(closed || width<=0)CGPathCloseSubpath(p);
-    shape(context_,p,c,width,alpha);
-}
-
-#endif
 void Painter::fill(Box b,unsigned c,float radius,float alpha){
-#ifdef ALPHA_TRACE
-    if(probe::experiment!="trace" && !probe::experiment.starts_with("full-")){trial_fill(context_,b,c,radius,alpha);return;}
-#endif
     if(!b.valid())return;
     paintColor(context_,c,alpha,false);
     rounded(context_,b,radius);
     CGContextFillPath(context_);
 }
 void Painter::stroke(Box b,unsigned c,float width,float radius,float alpha){
-#ifdef ALPHA_TRACE
-    if(probe::experiment!="trace" && !probe::experiment.starts_with("full-")){trial_stroke(context_,b,c,width,radius,alpha);return;}
-#endif
     if(!b.valid())return;
     paintColor(context_,c,alpha,true);
     CGContextSetLineWidth(context_,width);
@@ -269,9 +126,6 @@ void Painter::stroke(Box b,unsigned c,float width,float radius,float alpha){
     CGContextStrokePath(context_);
 }
 void Painter::line(float x,float y,float x2,float y2,unsigned c,float width,float alpha){
-#ifdef ALPHA_TRACE
-    if(probe::experiment!="trace" && !probe::experiment.starts_with("full-")){trial_line(context_,x,y,x2,y2,c,width,alpha);return;}
-#endif
     paintColor(context_,c,alpha,true);
     CGContextSetLineWidth(context_,width);
     CGContextMoveToPoint(context_,x,y);
@@ -279,9 +133,6 @@ void Painter::line(float x,float y,float x2,float y2,unsigned c,float width,floa
     CGContextStrokePath(context_);
 }
 void Painter::circle(float x,float y,float radius,unsigned c,float width,float alpha){
-#ifdef ALPHA_TRACE
-    if(probe::experiment!="trace" && !probe::experiment.starts_with("full-")){trial_circle(context_,x,y,radius,c,width,alpha);return;}
-#endif
     auto b=rect(x-radius,y-radius,radius*2,radius*2);
     paintColor(context_,c,alpha,width>0);
     if(width>0){
@@ -290,9 +141,6 @@ void Painter::circle(float x,float y,float radius,unsigned c,float width,float a
     }else CGContextFillEllipseInRect(context_,b);
 }
 void Painter::path(std::span<const desktop::Vec> points,unsigned c,float width,float alpha,bool closed){
-#ifdef ALPHA_TRACE
-    if(probe::experiment!="trace" && !probe::experiment.starts_with("full-")){trial_path(context_,points,c,width,alpha,closed);return;}
-#endif
     if(points.size()<2)return;
     paintColor(context_,c,alpha,width>0);
     CGContextMoveToPoint(context_,points.front().x,points.front().y);

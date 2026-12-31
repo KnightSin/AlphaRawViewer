@@ -286,6 +286,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     surface.autoResizeDrawable=YES;surface.delegate=self;
     surface.hidden=YES;
     auto space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="opaque" || probe::experiment=="datalayer")surface.layer.opaque=YES;
+    if(probe::experiment!="untagged")
+#endif
     ((CAMetalLayer*)surface.layer).colorspace=space;
     CGColorSpaceRelease(space);
     [self addSubview:surface positioned:NSWindowBelow relativeTo:nil];
@@ -295,6 +299,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (instancetype)initWithFrame:(NSRect)frame {
     self=[super initWithFrame:frame];
     if(!self)return nil;
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="hosted" || probe::experiment=="opaque" || self.wantsUpdateLayer){
+        self.wantsLayer=YES;
+        self.layerContentsRedrawPolicy=NSViewLayerContentsRedrawOnSetNeedsDisplay;
+        self.layer.opaque=YES;
+        if(probe::experiment=="datalayer")self.layer.contentsFormat=kCAContentsFormatRGBA8Uint;
+    }
+#endif
     _sidebar=_film=_filterBar=YES;_simpleGridStyle=1;
     _writer=dispatch_queue_create("cn.letmeseesee.alpha.xmp",DISPATCH_QUEUE_SERIAL);
     _scanner=dispatch_queue_create("cn.letmeseesee.alpha.scan",DISPATCH_QUEUE_SERIAL);
@@ -781,6 +793,30 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 
 
+#ifdef ALPHA_TRACE
+- (BOOL)wantsUpdateLayer {
+    return probe::experiment=="backing" || probe::experiment=="datalayer";
+}
+- (void)updateLayer {
+    if(!self.wantsUpdateLayer){[super updateLayer];return;}
+    auto w=(size_t)NSWidth(self.bounds),h=(size_t)NSHeight(self.bounds);
+    if(!w || !h || !_desktop || _closed)return;
+    auto cs=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    auto ctx=CGBitmapContextCreate(nullptr,w,h,8,0,cs,CGBitmapInfo(kCGImageAlphaPremultipliedFirst)|CGBitmapInfo(kCGBitmapByteOrder32Little));
+    CGColorSpaceRelease(cs);
+    if(!ctx)return;
+    CGContextTranslateCTM(ctx,0,h);
+    CGContextScaleCTM(ctx,1,-1);
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES];
+    [self drawRect:self.bounds];
+    [NSGraphicsContext restoreGraphicsState];
+    auto snap=CGBitmapContextCreateImage(ctx);
+    self.layer.contents=(__bridge id)snap;
+    CGImageRelease(snap);
+    CGContextRelease(ctx);
+}
+#endif
 - (void)drawRect:(NSRect)dirty {
     fill(self.bounds,desktop::theme::canvas);
     if(!_desktop || _closed)return;
@@ -811,40 +847,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto point=_checking?NSMakePoint(-1,-1):[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     _desktop->pointer(point.x,point.y,!_checking && (NSEvent.pressedMouseButtons&1));
     _desktop->setDragging(_dragGrid);
-#ifdef ALPHA_TRACE
-    if(probe::experiment.starts_with("full-")){
-        auto w=(size_t)NSWidth(self.bounds),h=(size_t)NSHeight(self.bounds);
-        auto mode=probe::experiment;
-        static std::vector<uint32_t> pixels(w*h);
-        if(w*h>pixels.size())throw Problem("unexpected window change");
-        auto cs=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        auto bgra=CGBitmapInfo(kCGImageAlphaPremultipliedFirst)|CGBitmapInfo(kCGBitmapByteOrder32Little);
-        auto ctx=CGBitmapContextCreate(pixels.data(),w,h,8,w*4,cs,
-            mode=="full-rgba"?CGBitmapInfo(kCGImageAlphaPremultipliedLast):bgra);
-        CGColorSpaceRelease(cs);
-        if(!ctx)throw Problem("bitmap context");
-        CGContextTranslateCTM(ctx,0,h);CGContextScaleCTM(ctx,1,-1);
-        [NSGraphicsContext saveGraphicsState];
-        NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES];
-        fill(self.bounds,desktop::theme::canvas);
-        ui::Painter temp;
-        _desktop->draw(temp,&_histogram,box(self.bounds));
-        [NSGraphicsContext restoreGraphicsState];
-        auto snapshot=CGBitmapContextCreateImage(ctx);
-        auto dst=NSGraphicsContext.currentContext.CGContext;
-        CGContextSaveGState(dst);
-        CGContextTranslateCTM(dst,0,h);CGContextScaleCTM(dst,1,-1);
-        if(mode!="full-hidden"){
-            if(mode=="full-copy")CGContextSetBlendMode(dst,kCGBlendModeCopy);
-            CGContextDrawImage(dst,self.bounds,snapshot);
-        }
-        CGContextRestoreGState(dst);
-        CGImageRelease(snapshot);CGContextRelease(ctx);
-        return;
-    }
-#endif
     ui::Painter painter;
     _desktop->draw(painter,&_histogram,box(dirty));
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="overdraw" || (probe::experiment=="after1" && !probe::issued)
+       || (probe::experiment=="discard" && probe::issued))fill(self.bounds,desktop::theme::canvas);
+#endif
 }
 
 - (void)zoomChanged {
