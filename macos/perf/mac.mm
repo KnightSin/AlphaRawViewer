@@ -168,6 +168,10 @@ int main(int argc,char** argv)try {
         if(auto value=std::getenv("ALPHA_FIRST_TEST"))probe::variant=value;
 #endif
         launch=c2::Clock::now();
+#ifdef ALPHA_TRACE
+        launchTest::initial=trial->expected.front()->path;
+        launchTest::start(true);
+#endif
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];

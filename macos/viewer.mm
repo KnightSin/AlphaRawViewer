@@ -227,10 +227,77 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)openURL:(NSURL*)url refresh:(BOOL)refresh;
 - (void)notify:(NSString*)notice;
 - (void)markHistory:(BOOL)redo;
+#ifdef ALPHA_TRACE
+- (void)acceptBatch:(std::shared_ptr<Scan>)batch last:(BOOL)last;
+#endif
 @end
 
+#ifdef ALPHA_TRACE
+#include <future>
+namespace launchTest {
+// A trace-only producer. All delivery and binding of the view happen on
+// the main thread. Background consumers only use the thread-safe image pool.
+std::future<std::unique_ptr<alpha::Renderer>> pipeline;
+std::shared_ptr<alpha::Browser> catalog;
+std::vector<std::pair<std::shared_ptr<Scan>,bool>> pending;
+__weak ARViewer* destination;
+bool ready=false;
+bool opened=false;
+fs::path initial;
+void start(bool atLaunch){
+    auto s=probe::variant;
+    if(s.starts_with("window")==atLaunch)return;
+    if(s=="pso" || s=="together" || s=="window-all" || s=="pso-queue"){
+        pipeline=std::async(std::launch::async,[]{
+            @autoreleasepool {
+                auto device=MTLCreateSystemDefaultDevice();
+                return std::make_unique<alpha::Renderer>(device);
+            }
+        });
+    }
+    if(s!="load" && s!="together" && s!="window-load" && s!="window-all" && s!="scan" && s!="load-queue")return;
+    opened=true;
+    bool preload=s!="scan";
+    if(preload){
+        auto busy=std::make_shared<std::atomic_bool>(false);
+        catalog=std::make_shared<alpha::Browser>([busy]{
+            if(busy->exchange(true))return;
+            auto copy=busy;
+            dispatch_async(dispatch_get_main_queue(),^{
+                *copy=false;
+                if(ready)[destination decodeReady];
+            });
+        });
+    }
+    auto pool=catalog;
+    auto seed=initial;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        @autoreleasepool {
+            auto token=std::make_shared<std::atomic_bool>(false);
+            bool first=true;
+            auto send=[&](Scan&& batch,bool last){
+                if(first && pool && !batch.photos.empty())pool->images.prefetch(batch.photos.front());
+                first=false;
+                auto snapshot=std::make_shared<Scan>(std::move(batch));
+                dispatch_async(dispatch_get_main_queue(),^{
+                    if(ready)[destination acceptBatch:snapshot last:last];
+                    else pending.emplace_back(snapshot,last);
+                });
+            };
+            try{scan(seed,token,send);}
+            catch(const std::exception& e){send({{},0,e.what()},true);}
+        }
+    });
+}
+}
+#endif
+
 @implementation ARViewer {
+#ifdef ALPHA_TRACE
+    std::shared_ptr<Browser> _browser;
+#else
     std::unique_ptr<Browser> _browser;
+#endif
     std::unique_ptr<desktop::PhotoView> _desktop;
     ui::WindowBacking _backing;
     NSUInteger _backingVersion;
@@ -313,6 +380,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _scanner=dispatch_queue_create("cn.letmeseesee.alpha.scan",DISPATCH_QUEUE_SERIAL);
     __weak ARViewer* weak=self;
     auto pending=std::make_shared<std::atomic_bool>(false);
+#ifdef ALPHA_TRACE
+    launchTest::destination=self;
+    launchTest::start(false);
+    if(launchTest::catalog)_browser=std::move(launchTest::catalog);
+    else
+#endif
     _browser=std::make_unique<Browser>([weak,pending]{
         if(pending->exchange(true))return;
         auto queued=pending;
@@ -332,6 +405,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     OPEN_TIME(backend);
     if(device){
         try {
+#ifdef ALPHA_TRACE
+            if(launchTest::pipeline.valid())_renderer=launchTest::pipeline.get();
+            else
+#endif
             _renderer=std::make_unique<alpha::Renderer>(device);
             OPEN_TIME(renderer);
             _surface=[self makeSurface:device];
@@ -502,7 +579,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(!_frame && _renderer)_renderer->clear();
     _surface.needsDisplay=YES;
 #ifdef ALPHA_TRACE
-    auto mode=probe::variant;
+    auto mode=probe::variant=="trace"?std::string_view("trace"):std::string_view("layer");
     if(mode=="trace" || !self.window || !_renderer || !_frame || _browser->inGrid() || _browser->split())return;
     if((mode=="first" && _presented) || (mode=="later" && !_presented))return;
     if(_drawPending)return;
@@ -787,7 +864,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(_pan){_pan=NO;[NSCursor.arrowCursor set];}
     _scroll=0;
     ++_generation;
-    _browser->reset(refresh);_dragGrid=NO;[self arrange];
+#ifdef ALPHA_TRACE
+    if(!launchTest::opened)
+#endif
+    _browser->reset(refresh);
+    _dragGrid=NO;[self arrange];
     _recentHistograms.clear();
     auto path=fs::path(_url.fileSystemRepresentation);
     auto& model=_desktop->m;
@@ -799,6 +880,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     [self.window makeFirstResponder:self];
     __weak ARViewer* weak=self;
     OPEN_TIME(scanning);
+#ifdef ALPHA_TRACE
+    if(launchTest::opened){
+        launchTest::ready=true;
+        for(auto& [batch,last]:launchTest::pending)[self acceptBatch:batch last:last];
+        launchTest::pending.clear();
+        return;
+    }
+#endif
     dispatch_async(_scanner,^{
         @autoreleasepool {
             auto publish=[weak,cancel](Scan&& batch,bool last){
