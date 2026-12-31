@@ -100,7 +100,7 @@ jobs:
         if: ${{ !inputs.cross && contains(github.event.head_commit.message, '[perf]') }}
         run: |
           cmake --build build/mac --target viewer_perf viewer_ref --parallel 3
-          python3 macos/perf/run.py "$RUNNER_TEMP/samples" results baseline build/mac/viewer_ref optimized build/mac/viewer_perf
+          python3 macos/perf/run.py "$RUNNER_TEMP/samples" results baseline build/mac/viewer_ref/AlphaBench optimized build/mac/viewer_perf/AlphaBench
       - name: Save measurements
         if: ${{ always() && !inputs.cross && contains(github.event.head_commit.message, '[perf]') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

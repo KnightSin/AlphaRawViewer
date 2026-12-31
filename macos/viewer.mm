@@ -161,6 +161,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     dispatch_queue_t _scanner;
     dispatch_source_t _pressure;
     NSUInteger _generation,_presented;
+    Clock::time_point _lastSelection;
     BOOL _sidebar,_film,_scanning,_pan,_closed;
     int _skipped;
     double _scroll;
@@ -358,9 +359,15 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _beforeFocus.reset();
     if(_pan){_pan=NO;[NSCursor.arrowCursor set];}
     auto token=++_generation;
+    // Don't start full-resolution jobs for the selection and its neighbours
+    // while opening a roll or stepping rapidly through it. Explicit zoom and
+    // pinned views still request detail immediately.
+    auto now=Clock::now();
+    auto delay=(_scanning || now-_lastSelection<150ms) ? 180 : 70;
+    _lastSelection=now;
     [self updatePhoto];
     __weak ARViewer* weak=self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,70*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         ARViewer* viewer=weak;
         if(!viewer || viewer->_closed || token!=viewer->_generation)return;
         viewer->_browser->detail(true);

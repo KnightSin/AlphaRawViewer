@@ -50,6 +50,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
         std::cout<<std::format("Longest key {}: queue {:.2f}, input {:.2f}, waiting {:.2f}, draw {:.2f} ms\n",
             timing.worstKey,timing.queue,timing.input,timing.waiting,timing.draw);
         perf::metric("submissions",0,submissions);
+        perf::metric("full_starts",0,b.images.starts()[int(c2::Quality::Full)]);
         std::cout.flush();
         dispatch_async(dispatch_get_main_queue(),^{[NSApp terminate:nil];});
     }

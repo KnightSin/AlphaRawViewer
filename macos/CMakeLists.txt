@@ -81,18 +81,21 @@ add_custom_command(TARGET AlphaRawViewer POST_BUILD
   COMMAND /usr/bin/codesign --force --sign - --timestamp=none "${bundle}"
   VERBATIM)
 
-add_executable(viewer_perf EXCLUDE_FROM_ALL perf/mac.mm chrome.mm)
-target_include_directories(viewer_perf PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(viewer_perf PRIVATE alpha_browser alpha_metal
-  "-framework AppKit" "-framework MetalKit" "-framework UniformTypeIdentifiers" "-framework CoreGraphics")
-
-# Run both viewers on the same host, with the same driver and decoder build.
-set(ALPHA_REFERENCE "" CACHE PATH "Optional checkout for paired benchmarks")
-if(EXISTS "${ALPHA_REFERENCE}/macos/viewer.mm" AND ALPHA_REFERENCE)
-  set(ref "${ALPHA_REFERENCE}/macos")
-  add_executable(viewer_ref EXCLUDE_FROM_ALL perf/mac.mm "${ref}/chrome.mm"
-    "${ref}/renderer.mm" "${ref}/browser.cpp" "${ALPHA_REFERENCE}/src/loader.cpp")
-  target_include_directories(viewer_ref PRIVATE "${ref}" "${ALPHA_REFERENCE}/src")
-  target_link_libraries(viewer_ref PRIVATE alpha_decode "-framework Metal" "-framework QuartzCore"
+# Give the two benchmarks the same build graph, process name and driver.
+# Only the viewer sources and the directory containing the executable differ.
+function(add_viewer_benchmark target root)
+  set(gui "${root}/macos")
+  add_executable(${target} EXCLUDE_FROM_ALL perf/mac.mm "${gui}/chrome.mm"
+    "${gui}/renderer.mm" "${gui}/browser.cpp" "${root}/src/loader.cpp")
+  target_include_directories(${target} PRIVATE "${gui}" "${root}/src")
+  target_link_libraries(${target} PRIVATE alpha_decode "-framework Metal" "-framework QuartzCore"
     "-framework AppKit" "-framework MetalKit" "-framework UniformTypeIdentifiers" "-framework CoreGraphics")
+  set_target_properties(${target} PROPERTIES OUTPUT_NAME "AlphaBench"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${target}")
+endfunction()
+
+add_viewer_benchmark(viewer_perf "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set(ALPHA_REFERENCE "" CACHE PATH "Optional checkout for paired benchmarks")
+if(ALPHA_REFERENCE AND EXISTS "${ALPHA_REFERENCE}/macos/viewer.mm")
+  add_viewer_benchmark(viewer_ref "${ALPHA_REFERENCE}")
 endif()
