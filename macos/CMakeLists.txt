@@ -80,3 +80,8 @@ add_custom_command(TARGET AlphaRawViewer POST_BUILD
   COMMAND /usr/bin/codesign --force --sign - --timestamp=none "${bundle}/Contents/Frameworks/libraw.dylib"
   COMMAND /usr/bin/codesign --force --sign - --timestamp=none "${bundle}"
   VERBATIM)
+
+add_executable(viewer_perf EXCLUDE_FROM_ALL perf/mac.mm chrome.mm)
+target_include_directories(viewer_perf PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(viewer_perf PRIVATE alpha_browser alpha_metal
+  "-framework AppKit" "-framework MetalKit" "-framework UniformTypeIdentifiers" "-framework CoreGraphics")

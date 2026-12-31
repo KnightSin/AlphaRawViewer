@@ -1,0 +1,95 @@
+#include "driver.hpp"
+#include "viewer.hpp"
+#include "browser.hpp"
+
+// Compile the shipping view into a separate test executable. Never put a
+// benchmark switch or an alternate scheduler in the distributed .app.
+namespace {
+std::unique_ptr<perf::Navigation> trial;
+void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePtr& frame){
+    if(scanning || !frame)return;
+    if(!trial->started()){
+        perf::require(b.count()==perf::count && b.index()==0 &&
+                      b.current()->path==trial->expected.front()->path,"initial selection");
+        trial->start([window](bool forward){
+            dispatch_async(dispatch_get_main_queue(),^{
+                unichar c=forward?NSRightArrowFunctionKey:NSLeftArrowFunctionKey;
+                auto s=[NSString stringWithCharacters:&c length:1];
+                auto event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+                    timestamp:0 windowNumber:window.windowNumber context:nil characters:s
+                    charactersIgnoringModifiers:s isARepeat:NO keyCode:forward?124:123];
+                [window sendEvent:event];
+            });
+        });
+    }else if(trial->presented(b.index(),b.current(),frame,b.images)){
+        dispatch_async(dispatch_get_main_queue(),^{[NSApp terminate:nil];});
+    }
+}
+}
+#define ALPHA_PERF 1
+#include "viewer.mm"
+
+@interface PerformanceWindow : NSWindow
+@end
+@implementation PerformanceWindow
+- (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen*)screen {return rect;}
+@end
+
+@interface PerformanceApp : NSObject <NSApplicationDelegate>
+@property(strong) NSWindow* window;
+@property(strong) ARViewer* viewer;
+@end
+@implementation PerformanceApp
+- (void)applicationDidFinishLaunching:(NSNotification*)notification {
+    auto device=MTLCreateSystemDefaultDevice();
+    perf::require(device!=nil,"no Metal device");
+    auto rect=NSMakeRect(0,0,1366,768);
+    _window=[[PerformanceWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled
+                                                   backing:NSBackingStoreBuffered defer:NO];
+    _viewer=[[ARViewer alloc] initWithFrame:rect];
+    _window.contentView=_viewer;
+    [_window makeFirstResponder:_viewer];
+    [_window makeKeyAndOrderFront:nil];
+    [NSApp activate];
+    auto size=_viewer.bounds.size;
+    std::cout<<"Adapter "<<device.name.UTF8String<<" viewport "<<size.width<<" x "<<size.height
+             <<" scale "<<_window.backingScaleFactor<<std::endl;
+    [_viewer openURL:[NSURL fileURLWithPath:@(trial->expected.front()->path.c_str())]];
+    [NSTimer scheduledTimerWithTimeInterval:45 repeats:NO block:^(NSTimer*){
+        std::cerr<<"Navigation timed out"<<std::endl;std::exit(2);
+    }];
+}
+- (void)applicationWillTerminate:(NSNotification*)note {[_viewer shutdown];}
+@end
+
+int main(int argc,char** argv)try {
+    @autoreleasepool {
+        perf::require(argc==4,"expected mode, gallery and per-run data directory");
+        std::string_view mode=argv[1];
+        if(mode=="jpeg" || mode=="raw"){
+            std::vector<c2::PhotoPtr> items;
+            int errors=0;
+            double first=0;
+            auto start=c2::Clock::now();
+            scan(argv[2],std::make_shared<std::atomic_bool>(false),[&](Scan&& batch,bool){
+                if(!first && !batch.photos.empty())first=perf::ms(start);
+                errors+=batch.errors;
+                items.insert(items.end(),std::make_move_iterator(batch.photos.begin()),
+                             std::make_move_iterator(batch.photos.end()));
+            });
+            std::stable_sort(items.begin(),items.end(),c2::earlier);
+            perf::verifyScan(items,mode=="raw",errors,first,perf::ms(start));
+            return 0;
+        }
+        trial=std::make_unique<perf::Navigation>(argv[2]);
+        if(mode=="decode"){trial->decodeOnly();return 0;}
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        NSApp.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        PerformanceApp* app=[PerformanceApp new];
+        NSApp.delegate=app;
+        [NSApp run];
+        [app.viewer shutdown];
+    }
+    return 1;
+}catch(const std::exception& e){std::cerr<<e.what()<<std::endl;return 1;}

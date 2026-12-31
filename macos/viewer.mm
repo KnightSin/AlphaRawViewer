@@ -212,7 +212,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         _surface.hidden=YES;
         _fallback=image(_frame);
         self.needsDisplay=YES;
-    }else ++_presented;
+    }else {
+        ++_presented;
+#ifdef ALPHA_PERF
+        onSubmit(self.window,*_browser,_scanning,_frame);
+#endif
+    }
 }
 - (void)setPhoto:(FramePtr)frame {
     if(_frame==frame)return;
@@ -289,6 +294,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(last){
         _scanning=NO;
         _browser->finishScan();
+#ifdef ALPHA_PERF
+        _surface.needsDisplay=YES;
+#endif
         if(!_browser->count() && !_message.length)_message=@"文件夹中没有可浏览的 RAW 或 JPEG";
     }
     if(first && _browser->count())[self changed];

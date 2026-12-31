@@ -86,6 +86,19 @@ jobs:
           path: ${{ runner.temp }}/AlphaRawViewer-macOS-${{ inputs.arch }}-preview.zip
           if-no-files-found: error
           retention-days: 14
+      - name: Benchmark navigation and large folders
+        if: ${{ !inputs.cross && contains(github.event.head_commit.message, '[perf]') }}
+        run: |
+          cmake --build build/mac --target viewer_perf --parallel 3
+          python3 macos/perf/run.py "$RUNNER_TEMP/samples" results mac build/mac/viewer_perf
+      - name: Save measurements
+        if: ${{ always() && !inputs.cross && contains(github.event.head_commit.message, '[perf]') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-${{ inputs.arch }}
+          path: results/
+          retention-days: 14
+          if-no-files-found: warn
       - name: Save test reports
         if: always() && !inputs.cross
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
