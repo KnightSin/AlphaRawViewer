@@ -35,6 +35,7 @@ void packets(){
     CHECK(readTags(clean)==Tags{} && clean.find("<r:Description a:Rating=\"1\"/>")!=base.npos);
     std::string head=R"(<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description xmlns:q="http://ns.adobe.com/xap/1.0/" xmlns:d="http://ns.adobe.com/xmp/1.0/DynamicMedia/")";
     auto body=head+R"( d:good="TRUE"><q:Rating>2</q:Rating><q:Label/></r:Description></r:RDF>)";
+    CHECK(readTags(head+R"( q:Rating="4.00"/></r:RDF>)").rating==4);
     CHECK(readTags(body)==Tags{2,1,""});
     CHECK(readTags(patchTags(body,{0,0,"purple"},Field::Color)).mark()==Mark{2,5,1});
     CHECK(readTags(patchTags({},Tags{5},Field::Stars)).rating==5);

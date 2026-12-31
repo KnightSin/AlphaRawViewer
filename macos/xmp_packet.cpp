@@ -178,10 +178,16 @@ Packet parse(std::string_view xml){
         auto& v=slots[key].value;
         auto begin=v.data(),end=begin+v.size();
         if(v.starts_with('+'))++begin;
-        double n=0;
+        int n=0;
         auto [p,ec]=std::from_chars(begin,end,n);
-        require(p==end && ec==std::errc{} && n>=-1 && n<=maximum && n==int(n));
-        return int(n);
+        require(ec==std::errc{} && n>=-1 && n<=maximum);
+        // Some editors emit an integral decimal such as 4.0.
+        if(p!=end && *p=='.'){
+            ++p;require(p!=end);
+            while(p!=end && *p=='0')++p;
+        }
+        require(p==end);
+        return n;
     };
     if(slots[Rating].found())packet.tags.rating=integer(Rating,5);
     packet.tags.label=slots[Label].value;

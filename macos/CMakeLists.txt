@@ -29,7 +29,7 @@ include(codecs.cmake)
 # Always use the macOS SDK's libxml2, including arm64 builds on Intel.
 execute_process(COMMAND xcrun --sdk macosx --show-sdk-path OUTPUT_VARIABLE sdk
                 OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-add_library(alpha_marks STATIC ratings.cpp xmp_packet.cpp xmp_file.cpp ../src/sidecar.cpp)
+add_library(alpha_marks STATIC ratings.cpp xmp_packet.cpp xmp_file.cpp)
 target_include_directories(alpha_marks SYSTEM PRIVATE "${sdk}/usr/include/libxml2")
 target_link_libraries(alpha_marks PUBLIC alpha_core PRIVATE xml2)
 add_library(alpha_browser STATIC browser.cpp review.cpp ../src/loader.cpp)
