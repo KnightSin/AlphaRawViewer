@@ -54,7 +54,7 @@ bool samePath(const fs::path& a,const fs::path& b) {
     return a==b;
 }
 bool isJpeg(const fs::path& p) {
-    const auto ext=lower(p.extension().wstring());
+    const auto ext=lower(pathText(p.extension()));
     return ext==L".jpg" || ext==L".jpeg";
 }
 

@@ -1,0 +1,13 @@
+#!/bin/bash
+# Fetch only the public originals exercised by the macOS CI tests.
+set -euo pipefail
+manifest="$(dirname "$0")/../tools/brand-samples.csv"
+dest="${1:?expected destination directory}"
+mkdir -p "$dest"
+for name in iss030e122639.NEF IMG_0483_craw.CR3; do
+    row=$(awk -F, -v name="$name" '$1 == name {sub(/\r$/, ""); print; exit}' "$manifest")
+    IFS=, read -r file hash url <<< "$row"
+    [[ "$file" == "$name" && "$url" == https://raw.githubusercontent.com/* ]]
+    curl --fail --show-error --silent --location --proto '=https' --retry 3 --max-time 120 "$url" -o "$dest/$file"
+    printf '%s  %s\n' "$hash" "$dest/$file" | shasum -a 256 -c -
+done

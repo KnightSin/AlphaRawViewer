@@ -1,4 +1,6 @@
 #include "cameras.hpp"
+#include <climits>
+#include <cstring>
 #include <deque>
 #include <set>
 
@@ -241,7 +243,7 @@ PhotoPtr inspect(const fs::path& path,bool catalogOnly) {
     auto photo=std::make_shared<Photo>();
     photo->path=path.is_absolute()?path.lexically_normal().make_preferred():absolutePath(path);
     auto& m=photo->meta;
-    m.format=rawFormat(path.extension().native());
+    m.format=rawFormat(pathText(path.extension()));
     m.raw=m.format!=RawFormat::Unknown;
     if(!m.raw && !isJpeg(path)) throw Problem("请选择支持的相机 RAW 或 JPEG");
     Input file(photo->path);

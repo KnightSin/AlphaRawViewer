@@ -43,6 +43,11 @@ std::string utf8(std::wstring_view s);
 std::wstring wide(std::string_view s);
 std::wstring lower(std::wstring s);
 bool samePath(const fs::path& a, const fs::path& b);
+#ifdef _WIN32
+inline const std::wstring& pathText(const fs::path& path) {return path.native();}
+#else
+inline std::wstring pathText(const fs::path& path) {return wide(path.native());}
+#endif
 enum class Brand { Sony, Nikon, Canon, Fujifilm, Panasonic, Ricoh, Leica, Hasselblad, PhaseOne, DJI, Insta360, Generic, Unknown };
 enum class RawFormat { Arw, Sr2, Srf, Nef, Nrw, Cr2, Cr3, Raf, Rw2, Rwl, Dng, ThreeFr, Fff, Iiq, Orf, Pef, Srw, Unknown };
 inline constexpr std::wstring_view rawExtensions[]{

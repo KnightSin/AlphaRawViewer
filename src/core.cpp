@@ -64,7 +64,7 @@ Brand brandFromMake(std::wstring_view make){
     return Brand::Generic;
 }
 bool rawExtension(std::wstring_view ext) {return rawFormat(ext)!=RawFormat::Unknown;}
-bool isRaw(const fs::path& p) { return rawExtension(p.extension().wstring()); }
+bool isRaw(const fs::path& p) { return rawExtension(pathText(p.extension())); }
 bool sonyCamera(std::wstring_view make,std::wstring_view model) {
     if(!sameMake(make,L"SONY") ||
        model.size()>48 || !std::ranges::all_of(model,[](wchar_t c){
@@ -322,7 +322,7 @@ Preview Meta::choose(int edge) const {
 }
 void Photo::prepare() {
     cache=file.cacheKey();
-    search=lower(path.wstring()+L" "+meta.when+L" "+meta.lens+L" "+meta.focalText()+L" "+meta.model+
+    search=lower(pathText(path)+L" "+meta.when+L" "+meta.lens+L" "+meta.focalText()+L" "+meta.model+
                  L" "+meta.cameraName()+L" ISO"+meta.isoText()+L" "+meta.make);
     if(extendedFormat(meta.format)){
         auto compact=lower(meta.model);

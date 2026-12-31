@@ -3,6 +3,14 @@
 #include <libraw/libraw.h>
 
 namespace c2 {
+inline int openRawFile(libraw_data_t* raw,const fs::path& path) {
+#ifdef _WIN32
+    return libraw_open_wfile(raw,extendedPath(path).c_str());
+#else
+    return libraw_open_file(raw,path.c_str());
+#endif
+}
+
 // Sony keeps the dedicated bounded TIFF reader. Other containers are opened
 // by LibRaw for metadata only. JPEG pixels still go through the shared decoder.
 void readCamera(const fs::path& path,const Input& file,Meta& meta);

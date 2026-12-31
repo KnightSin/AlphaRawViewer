@@ -1,4 +1,5 @@
 #include "cameras.hpp"
+#include <cstring>
 
 namespace c2 {
 namespace {
@@ -360,7 +361,7 @@ void readCamera(const fs::path& path,const Input& file,Meta& m) {
     if(nik || canonRaw)libraw_set_makernotes_handler(&r,nik?nikonTags:canonTags,&t);
     if(m.format==RawFormat::Raf)libraw_set_makernotes_handler(&r,fujiTags,&t);
     if(m.format==RawFormat::Dng)libraw_set_makernotes_handler(&r,dngTags,&t);
-    int err=libraw_open_wfile(&r,extendedPath(path).c_str());
+    int err=openRawFile(&r,path);
     if(err!=LIBRAW_SUCCESS)throw Problem(std::string("无法读取 RAW · ")+libraw_strerror(err));
     m.make=extended?field(r.idata.make):nik?L"NIKON":L"CANON";
     m.model=field(r.idata.model);

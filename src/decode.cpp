@@ -1,4 +1,6 @@
 #include "cameras.hpp"
+#include <climits>
+#include <cstring>
 #include <turbojpeg.h>
 #include <lcms2.h>
 #include <libraw/libraw.h>
@@ -218,7 +220,7 @@ void readRawSize(const fs::path& path,Meta& meta) {
     std::unique_ptr<libraw_data_t,decltype(&libraw_close)> raw(libraw_init(0),libraw_close);
     if(!raw)throw Problem("无法启动 RAW 读取");
     raw->rawparams.max_raw_memory_mb=1024;
-    if(libraw_open_wfile(raw.get(),extendedPath(path).c_str())!=LIBRAW_SUCCESS)
+    if(openRawFile(raw.get(),path)!=LIBRAW_SUCCESS)
         throw Problem("无法读取 Sony RAW 的像素尺寸");
     validateSensor(*raw,meta);
     meta.width=raw->sizes.width;meta.height=raw->sizes.height;
