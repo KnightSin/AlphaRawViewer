@@ -43,7 +43,12 @@ struct Workspace {
     } marks;
     struct Item {PhotoPtr photo;std::wstring_view companion;};
     FramePtr frame,otherFrame;
-    std::wstring issue,otherIssue,notice,failure;
+    std::wstring issue,otherIssue,notice,failure,warning;
+    struct Recent {fs::path path;};
+    std::vector<Recent> recent;
+    const auto& recentFolders() const{return recent;}
+    bool interrupted=false;
+    bool canToggleSubfolders() const{return false;}
     int skipped=0;
     size_t pending=0;
     bool scanning=false,metal=true,fullScreen=false,inspecting=false;
@@ -78,7 +83,7 @@ struct Workspace {
     std::optional<Item> item(int i) const;
     FramePtr thumb(int pos){return browser.images.get(browser.at(pos),Quality::Thumb).frame;}
     const Meta& displayMeta(bool& fromRaw) const;
-    std::optional<Box> focus() const;
+    std::optional<Box> focus(bool other=false) const;
     const fs::path& currentFolder() const{return browse.location;}
     std::wstring modeLabel() const;
     bool canUndo() const{return browser.canUndo(false);}
@@ -119,6 +124,10 @@ class PhotoView {
     void toggleSwitch(Box,Action,std::wstring_view,bool,bool=true,std::wstring_view={},Align=Align::Middle);
     void header();
     void regionControls();
+    void empty();
+    void welcomeActions(Box);
+    Box focusFrame(bool) const;
+    void drawFocus(Box,Box,const PhotoPtr&);
     void splitOverlay();
     void tile(int,Box,bool);
     void filmstrip(bool);
@@ -149,5 +158,6 @@ public:
     const Hit* at(float x,float y) const;
     void icon(Icon,float,float,float,Ink,float=1,bool=false);
     void arrow(Graphics&,Box,bool left,bool hot);
+    void focusOverlay(Graphics&,Box image,Box area,bool peer);
 };
 } // namespace desktop

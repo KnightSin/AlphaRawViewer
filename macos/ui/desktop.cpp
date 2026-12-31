@@ -48,9 +48,10 @@ const Meta& Workspace::displayMeta(bool& fromRaw) const{
     fromRaw=p && pairedView() && p->meta.model.empty();
     return fromRaw?primary()->meta:p?p->meta:empty;
 }
-std::optional<Box> Workspace::focus() const{
-    if(!raw() || pairedView())return {};
-    auto& info=primary()->meta;
+std::optional<Box> Workspace::focus(bool other) const{
+    auto p=other?otherPhoto():primary();
+    if(!p || !p->meta.raw || pairedView())return {};
+    auto& info=p->meta;
     return info.focus.normalized(info.orientation,info.width,info.height);
 }
 bool Workspace::developing(const PhotoPtr& p) const{
@@ -112,6 +113,7 @@ void PhotoView::draw(Graphics& graphics,const Histogram* stats,Box dirty){
     hits_.clear();
     auto needs=[&](Box r){return intersection(r,dirty).valid();};
     if(needs(layout.bar))header();
+    if(!m.selected() && needs(layout.canvas))empty();
     if(m.split() && (needs(layout.tools)||needs(layout.canvas)))splitOverlay();
     else if(m.selected() && needs(layout.tools))regionControls();
     if(needs(layout.filters))filterBar();
@@ -154,6 +156,7 @@ void PhotoView::menu(Command page){
 bool PhotoView::available(Action a) const{
     switch(a.id){
     case Command::Area:case Command::Survey:return false;
+    case Command::Look:return m.raw() && !m.pairedView();
     case Command::Strip:return !m.state.grid && layout.all.h>=610 && m.total()>0;
     case Command::Sidebar:return layout.all.w>=820;
     case Command::Sort:return m.total()>0 && !m.scanning;
@@ -236,6 +239,21 @@ void PhotoView::status(Box r,float edge){
     right+=m.metal?L"Metal / sRGB":L"软件绘制";
     right+=m.pending?std::format(L"   ·   待保存 {} 份 XMP",m.pending):b.locked?L"   ·   防误标":L"   ·   原片只读";
     g().text(right,{r.w*.66f,r.y,r.w*.34f-12,r.h},11,b.locked?amber:mid,Align::Right);
+}
+void PhotoView::welcomeActions(Box r){
+    if(m.scanning)button(r,{Command::Stop},L"停止扫描",Icon::Close,false,true,L"停止查找照片");
+    else button(r,{Command::Help},L"快捷键与操作",Icon::Help,false,true,L"快捷键与操作   F1");
+}
+void PhotoView::focusOverlay(Graphics& graphics,Box image,Box area,bool peer){
+    painter_=&graphics;
+    (peer?layout.otherImage:layout.image)=image;
+    auto photo=peer?m.otherPhoto():m.primary();
+    if(photo){
+        g().clip(area);
+        drawFocus(focusFrame(peer),area,photo);
+        g().unclip();
+    }
+    painter_=nullptr;
 }
 void PhotoView::arrow(Graphics& graphics,Box box,bool left,bool over){
     painter_=&graphics;

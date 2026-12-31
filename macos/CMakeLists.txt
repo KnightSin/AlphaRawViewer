@@ -75,7 +75,7 @@ find_program(PYTHON3 python3 REQUIRED)
 # Build v3.2.0's C++ controls against a platform adapter. All generated
 # materials stay under the build root. No source checkout is ever rewritten.
 set(shared_ui "${CMAKE_CURRENT_BINARY_DIR}/shared-ui")
-set(stock_inputs ui.hpp view.cpp icons.cpp region_ui.cpp collection.cpp
+set(stock_inputs version_badge.hpp ui.hpp view.cpp icons.cpp region_ui.cpp collection.cpp
     sidebar.cpp graphics.hpp workspace.hpp color.hpp color.cpp)
 list(TRANSFORM stock_inputs PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../src/")
 set(import_ui "${CMAKE_CURRENT_SOURCE_DIR}/ui/share.py")

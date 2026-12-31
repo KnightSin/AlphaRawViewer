@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # SHA-256 of LF-normalized release sources. Reject drift instead of silently
 # extracting a different region after a Windows source change.
 RELEASE = {
+    "version_badge.hpp": "3974ecd1ceecf3a5a7f285f227cd636c90ebd0076f39b9c91848d157d752d466",
     "ui.hpp": "0ca3ead9d90a9f635d72ee28a5e5ee0149c0461f171da97b299e33856a8595dc",
     "view.cpp": "7ea85ee071e53eefad8e53dc5dd310c1b7c13cd58a7acee8253528d6e45971f4",
     "workspace.hpp": "70e4372053ddb4df5845d6bc8917c00ea88479b520aab980fe5f94b7c525916e",
@@ -74,6 +75,14 @@ def extract():
     hud = splice(hud, "    auto& option=", "    auto p=m.display();",
                  "    bool stacked=false;\n    float end=previewTools(r);\n")
     draw.append(hud)
+    draw.append(section("version_badge.hpp", "inline constexpr float versionWidth", "} // namespace"))
+    welcome = method("view.cpp", "void PhotoView::empty(")
+    welcome = splice(welcome, "    button({x,y,w,36},{m.scanning?", "    y+=47;\n    if(recent)",
+                     "    welcomeActions({x,y,w,36});\n")
+    draw.append(welcome.replace("path.native()", "pathText(path)"))
+    draw.extend([method("view.cpp", "Box Layout::region("),
+                 method("view.cpp", "Box PhotoView::focusFrame("),
+                 method("view.cpp", "void PhotoView::drawFocus(")])
     split = method("view.cpp", "void PhotoView::splitOverlay(")
     draw.append(change(split, "        if(picture)drawFocus(focusFrame(other),r,p);",
                        "        // The Metal surface owns the photograph and its overlays."))
@@ -91,7 +100,7 @@ def extract():
     bar = method("collection.cpp", "void PhotoView::filterBar(")
     bar = splice(bar, "        auto label=w<80?", "    }\n    if(m.state.grid",
                  "        pauseButton({end,y,w-3,23});\n")
-    bar = splice(bar, "    if(editing)g().editText", "    x+=tw+9;",
+    bar = splice(bar, "    auto input=Box", "    if(!f.query.empty()){",
                  "    // The native field owns editing, IME, selection and clear.\n")
     draw.append(bar)
     # Retain the stock undo group. The save/scan status must describe the real
@@ -113,6 +122,7 @@ def extract():
     if ".native()" in body:
         raise ValueError("unhandled platform-specific string")
     colors = change(stock["color.cpp"], "path.extension().native()", "pathText(path.extension())")
+    colors = '#include "ui/decimal.hpp"\n' + change(colors, "std::from_chars(", "desktop::parseNumber(")
     return {"release_types.inc": types, "release_draw.inc": body, "release_color.cpp": colors}
 
 

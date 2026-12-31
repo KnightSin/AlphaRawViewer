@@ -1,4 +1,5 @@
 #include "desktop.hpp"
+#include "decimal.hpp"
 #include "../../tests/check.hpp"
 #include <fstream>
 
@@ -59,6 +60,18 @@ PhotoPtr photo(int n){
     return p;
 }
 void exercise(){
+    for(std::string_view sample:{"0","-2.125","3.12e-1","0.00001",".25","1."}){
+        float value=0;
+        auto end=sample.data()+sample.size();
+        auto r=parseNumber(sample.data(),end,value);
+        CHECK(r.ec==std::errc{} && r.ptr==end && std::isfinite(value));
+    }
+    for(std::string_view bad:{"0x10","1,2"," +3","-","2e","1e1000","nan","inf","1.0x"}){
+        float value=0;
+        auto end=bad.data()+bad.size();
+        auto r=parseNumber(bad.data(),end,value);
+        CHECK(r.ec!=std::errc{} || r.ptr!=end || !std::isfinite(value));
+    }
     alpha::Browser b([]{});
     PhotoView view(b);
     audit(view,1366,768);
