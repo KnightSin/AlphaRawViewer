@@ -680,7 +680,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         NSString* hint=b.inGrid()?@"⌘ 增减    Shift 连选    P 留用    U 无旗标    X 排除    C 对比":
             b.split()?@"联动缩放    Tab 换边    ↑ 晋升    ↓ 交换    G 网格":@"G 网格    C 对比    P 留用    X 排除    1–5 评分";
         auto& entry=b.review(p);
-        if(!entry.problem.empty())hint=string(wide(entry.problem));
+        if(!entry.problem.empty())hint=string(c2::wide(entry.problem));
         if(_notice.length)hint=_notice;
         if(_saveError.length)hint=_saveError;
         text(hint,rect(200,y,width-379,26),11,_saveError.length||!entry.problem.empty()?0xffbd5b:
@@ -828,7 +828,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
                 auto& problem=(*results)[i].problem;
                 if(problem.empty())continue;
                 if(++failed==1)viewer->_saveError=[NSString stringWithFormat:@"%@ · %@",
-                    nameOf(action->edits[i].photo->path),string(wide(problem))];
+                    nameOf(action->edits[i].photo->path),string(c2::wide(problem))];
             }
             if(failed){
                 viewer->_saveError=[NSString stringWithFormat:@"%zu 张未保存 · %@",failed,viewer->_saveError];
@@ -850,7 +850,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(_scanning){[self notify:@"正在读取选片标记，请稍后重试"];return;}
     if(!b.canEdit()){
         auto& error=b.review(b.current()).problem;
-        [self notify:error.empty()?@"仅 RAW 支持选片标记":string(wide(error))];return;
+        [self notify:error.empty()?@"仅 RAW 支持选片标记":string(c2::wide(error))];return;
     }
     if(!_frame && !b.batch()){[self notify:@"请等待当前照片显示"];return;}
     bool advance=bool(mods&NSEventModifierFlagShift)!=bool(mods&NSEventModifierFlagCapsLock);
@@ -921,7 +921,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 - (void)searchSubmitted:(id)sender {
     auto f=_browser->filter();
-    auto query=lower(wide(_controls->search.stringValue.UTF8String ?: ""));
+    auto query=lower(c2::wide(_controls->search.stringValue.UTF8String ?: ""));
     if(query==f.query)return;
     f.query=std::move(query);
     _browser->filter(std::move(f));
