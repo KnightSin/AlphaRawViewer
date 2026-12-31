@@ -121,10 +121,24 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     PROBE_TIME(encoding);
 #ifdef ALPHA_TRACE
     if(drawable){
-        ++probe::issued;
-        [cmd addScheduledHandler:^(id<MTLCommandBuffer>){++probe::scheduled;}];
-        [cmd addCompletedHandler:^(id<MTLCommandBuffer>){++probe::completed;}];
-        [drawable addPresentedHandler:^(id<MTLDrawable>){++probe::presented;}];
+        auto i=probe::issued++;
+        auto stamp=c2::Clock::now();
+        if(size_t(i)<probe::commands.size()){
+            probe::commands[i].submit=stamp;
+            [cmd addScheduledHandler:^(id<MTLCommandBuffer>){
+                probe::commands[i].scheduled=probe::duration(stamp,c2::Clock::now());
+            }];
+        }
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> finished){
+            if(size_t(i)<probe::commands.size()){
+                auto& sample=probe::commands[i];
+                sample.completed=probe::duration(stamp,c2::Clock::now());
+                auto start=finished.GPUStartTime,end=finished.GPUEndTime;
+                if(start>0 && end>=start)sample.gpu=1000.*(end-start);
+                sample.success=(finished.status==MTLCommandBufferStatusCompleted);
+            }
+            ++probe::completed;
+        }];
     }
 #endif
     if(drawable)[cmd presentDrawable:drawable];

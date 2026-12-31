@@ -3,6 +3,7 @@ import csv
 import os
 from pathlib import Path
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -14,8 +15,8 @@ from run import navigation_roll, summarize
 def capture(exe, roll, scratch):
     result = subprocess.run([exe, "nav", roll, scratch], stdout=subprocess.PIPE,
                             text=True, timeout=90, check=True)
-    metrics, trace = {}, []
-    adapter = None
+    metrics, trace, buffers = {}, [], []
+    adapter, phases = None, None
     for line in result.stdout.splitlines():
         if line.startswith("Adapter "):
             adapter = line
@@ -25,6 +26,14 @@ def capture(exe, roll, scratch):
             if len(series) != int(index):
                 raise ValueError(line)
             series.append(float(value))
+        elif line.startswith("Longest key "):
+            # Capture the shipping driver's phase totals without adding any
+            # callbacks or logging to the timed loop.
+            phases = re.fullmatch(r"Longest key (\d+): queue ([\d.]+), input ([\d.]+), "
+                                  r"waiting ([\d.]+), draw ([\d.]+) ms", line)
+            print(line)
+        elif line.startswith("BUFFER "):
+            buffers.append(line.split()[1:])
         elif line.startswith("TRACE "):
             trace.append(line.split()[1:])
         else:
@@ -35,9 +44,42 @@ def capture(exe, roll, scratch):
     summary = summarize(metrics)
     if summary["submissions"] < 141 or summary["initial_ms"] <= 0 or summary["elapsed_ms"] < sum(keys)-0.001:
         raise ValueError("inconsistent timing or missing frame")
+    if phases is None or not 1 <= int(phases[1]) <= len(keys):
+        raise ValueError("missing longest-key phases")
     summary.update(slowest=keys.index(max(keys))+1, first10=max(keys[:10]),
-                   over250=sum(k > 250 for k in keys))
-    return adapter, summary, keys, trace
+                   second=keys[1], third=keys[2], key23=max(keys[1:3]),
+                   over250=sum(k > 250 for k in keys), over500=sum(k > 500 for k in keys),
+                   phase_key=int(phases[1]), queue_ms=float(phases[2]), input_ms=float(phases[3]),
+                   waiting_ms=float(phases[4]), draw_ms=float(phases[5]))
+    return adapter, summary, keys, trace, buffers
+
+
+def report_pair(rows, base):
+    """Keep a single long hitch visible even when it is outside P99."""
+    before, after = rows["baseline"], rows["optimized"]
+    if len(before) != len(after) or not before:
+        raise ValueError("unpaired benchmark")
+    head = os.environ.get("GITHUB_SHA", "local")
+    table = ["### Apple Silicon navigation", "",
+             f"Reference `{base[:12] or 'local'}` · current `{head[:12]}` · {len(before)} pairs, 140 keys per process",
+             "", "| Median in ms | Reference | Current | Change | Lower in pairs |",
+             "| --- | ---: | ---: | ---: | ---: |"]
+    for key, title in [("initial_ms", "Initial submission"), ("second", "Key 2"), ("third", "Key 3"),
+                       ("key23", "Slower of keys 2 and 3"), ("key_p50", "P50"), ("key_p95", "P95"),
+                       ("key_p99", "P99"), ("key_p100", "Slowest key"), ("first10", "Slowest in first ten"),
+                       ("elapsed_ms", "140 keys")]:
+        a, b = [statistics.median(r[key] for r in group) for group in (before, after)]
+        count = sum(y[key] < x[key] for x, y in zip(before, after))
+        table.append(f"| {title} | {a:.2f} | {b:.2f} | {(b/a - 1):+.1%} | {count}/{len(before)} |")
+    table.append("")
+    for label, group in [("Reference", before), ("Current", after)]:
+        table.append(f"- {label} · worst {max(r['key_p100'] for r in group):.2f} ms · "
+                     f"{sum(r['over250'] for r in group)} keys >250 ms · "
+                     f"{sum(r['over500'] for r in group)} keys >500 ms")
+    table.extend(["", "Key latency ends at submission of the correct image. "
+                  "P99 is the 139th ordered key in each process. "
+                  "See `burst-arm64` for all raw measurements."])
+    return "\n".join(table) + "\n"
 
 
 def main():
@@ -47,9 +89,9 @@ def main():
     probes = len(sys.argv) == 4
     variants = [("trace", current)] if probes else [("baseline", Path(sys.argv[4])), ("optimized", current)]
     if probes:
-        variants = [(case, current) for case in
-                    ('trace', 'no-text', 'no-thumb', 'no-shapes', 'no-path', 'no-filter', 'no-panel', 'bitmap')]
-    rounds = 4 if probes else 6
+        variants = [(case,current) for case in ["trace","no-ink","device-rgb","no-aa","no-rounded","no-fill","no-stroke","no-line","no-circle","only-fill","only-stroke","only-lines","no-shapes"]]
+    base = os.environ.get("ALPHA_BURST_BASE", "")
+    rounds = 3 if probes else 12 if not probes and base == "88d86b531e79f43648cdf871559d2a29859131db" else 6
     dest.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="burst-", dir=os.environ.get("RUNNER_TEMP")))
     roll, _ = navigation_roll(scratch, samples)
@@ -65,7 +107,7 @@ def main():
             for label, exe in (variants if n % 2 == 0 else reversed(variants)):
                 if probes:
                     os.environ['ALPHA_METAL_CASE'] = label
-                adapter, summary, keys, trace = capture(exe, roll, scratch)
+                adapter, summary, keys, trace, buffers = capture(exe, roll, scratch)
                 adapters.add(adapter)
                 if writer is None:
                     writer = csv.DictWriter(g, fieldnames=["variant", "round", *summary])
@@ -75,6 +117,11 @@ def main():
                         raise ValueError("incomplete trace")
                     with (dest/f"{label}-{n+1}.csv").open("w", newline="") as t:
                         csv.writer(t).writerows(trace)
+                    if buffers:
+                        if len(buffers) != 17 or any(line[-1] != "1" for line in buffers[1:]):
+                            raise ValueError("incomplete startup command or GPU error")
+                        with (dest/f"{label}-buffers-{n+1}.csv").open("w", newline="") as t:
+                            csv.writer(t).writerows(buffers)
                     print("Worst phases", dict(zip(trace[0], trace[summary["slowest"]])))
                 print(label, n+1, {k: round(v, 2) for k, v in summary.items()}, flush=True)
                 results[label].append(summary)
@@ -84,10 +131,19 @@ def main():
                 g.flush()
     if len(adapters) != 1:
         raise ValueError("different adapters or window sizes")
-    (dest/"host.txt").write_text("\n".join([host, *adapters, os.environ.get("GITHUB_SHA", "local")])+"\n")
+    environment = [host, *adapters, os.environ.get("GITHUB_SHA", "local")]
+    if base and not probes:
+        environment.append("baseline " + base)
+    (dest/"host.txt").write_text("\n".join(environment)+"\n")
+    if not probes:
+        report = report_pair(results, base)
+        (dest/"summary.md").write_text(report, encoding="utf-8")
+        if "GITHUB_STEP_SUMMARY" in os.environ:
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                out.write(report)
     for label, rows in results.items():
         print("MEDIAN", label, {k: round(statistics.median(r[k] for r in rows), 2)
-              for k in ("initial_ms", "key_p50", "key_p95", "key_p99", "key_p100", "first10", "elapsed_ms")})
+              for k in ("initial_ms", "key_p50", "key_p95", "key_p99", "key_p100", "first10", "key23", "elapsed_ms")})
 
 
 if __name__ == "__main__":

@@ -441,14 +441,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto& frame=peer?_peerFrame:_frame;
     if(!renderer || !frame || (peer && !_browser->split()))return;
 #ifdef ALPHA_TRACE
-    probe::stage.before=probe::counts();
+    probe::stage.submitted=probe::issued;
+    probe::stage.finished=probe::completed.load();
 #endif
     auto drawable=view.currentDrawable;
-#ifdef ALPHA_TRACE
-    probe::stage.after=probe::counts();
-    if(!drawable)++probe::missed;
-#endif
     PROBE_TIME(drawable);
+#ifdef ALPHA_TRACE
+    probe::stage.after=probe::completed.load();
+#endif
     if(!drawable)return;
     if(!renderer->draw(frame,[self drawableRect:peer],drawable.texture,drawable,_desktop->m.grade(peer))){
         renderer.reset();view.hidden=YES;
@@ -467,9 +467,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _frame=std::move(frame);
     _desktop->m.frame=_frame;
     _fallback=_renderer?nil:image(_frame,_desktop->m.grade());
-#ifdef ALPHA_TRACE
-    if(!_frame)++probe::blanks;
-#endif
     _surface.hidden=!_frame || !_renderer || _browser->inGrid();
     if(!_frame && _renderer)_renderer->clear();
     _surface.needsDisplay=YES;
@@ -814,37 +811,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto point=_checking?NSMakePoint(-1,-1):[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     _desktop->pointer(point.x,point.y,!_checking && (NSEvent.pressedMouseButtons&1));
     _desktop->setDragging(_dragGrid);
-#ifdef ALPHA_TRACE
-    if(probe::experiment=="bitmap"){
-        auto w=(size_t)NSWidth(self.bounds),h=(size_t)NSHeight(self.bounds);
-        auto cs=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        auto ctx=CGBitmapContextCreate(nullptr,w,h,8,0,cs,
-            CGBitmapInfo(kCGImageAlphaNoneSkipFirst)|CGBitmapInfo(kCGBitmapByteOrder32Little));
-        CGColorSpaceRelease(cs);
-        if(!ctx)throw Problem("bitmap context");
-        CGContextTranslateCTM(ctx,0,h);CGContextScaleCTM(ctx,1,-1);
-        [NSGraphicsContext saveGraphicsState];
-        NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES];
-        fill(self.bounds,desktop::theme::canvas);
-        ui::Painter temp;
-        _desktop->draw(temp,&_histogram,box(self.bounds));
-        [NSGraphicsContext restoreGraphicsState];
-        auto snapshot=CGBitmapContextCreateImage(ctx);
-        auto dst=NSGraphicsContext.currentContext.CGContext;
-        CGContextSaveGState(dst);
-        CGContextTranslateCTM(dst,0,h);CGContextScaleCTM(dst,1,-1);
-        CGContextDrawImage(dst,self.bounds,snapshot);
-        CGContextRestoreGState(dst);
-        CGImageRelease(snapshot);CGContextRelease(ctx);
-        return;
-    }
-    if(probe::experiment=="no-filter" || probe::experiment=="no-panel"){
-        auto hidden=probe::experiment=="no-filter"?l.filters:l.panel;
-        auto ctx=NSGraphicsContext.currentContext.CGContext;
-        CGContextBeginPath(ctx);CGContextAddRect(ctx,self.bounds);CGContextAddRect(ctx,hidden);
-        CGContextEOClip(ctx);
-    }
-#endif
     ui::Painter painter;
     _desktop->draw(painter,&_histogram,box(dirty));
 }

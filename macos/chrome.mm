@@ -68,11 +68,22 @@ void label(NSString* value,NSRect r,double size,unsigned rgb,NSTextAlignment ali
                                          NSParagraphStyleAttributeName:styles[pos]}];
 }
 void paintColor(CGContextRef ctx,unsigned rgb,float a,bool stroke){
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="no-ink")return;
+    if(probe::experiment=="device-rgb"){
+        if(stroke)CGContextSetRGBStrokeColor(ctx,((rgb>>16)&255)/255.,((rgb>>8)&255)/255.,(rgb&255)/255.,a);
+        else CGContextSetRGBFillColor(ctx,((rgb>>16)&255)/255.,((rgb>>8)&255)/255.,(rgb&255)/255.,a);
+        return;
+    }
+#endif
     auto c=color(rgb,a);
     if(stroke)CGContextSetStrokeColorWithColor(ctx,c.CGColor);
     else CGContextSetFillColorWithColor(ctx,c.CGColor);
 }
 void rounded(CGContextRef ctx,Box b,float radius){
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="no-rounded")radius=0;
+#endif
     if(radius<=0){CGContextAddRect(ctx,rect(b));return;}
     radius=std::min({radius,b.w*.5f,b.h*.5f});
     auto path=CGPathCreateWithRoundedRect(rect(b),radius,radius,nullptr);
@@ -115,7 +126,8 @@ void Painter::clip(Box b){
 void Painter::unclip(){CGContextRestoreGState(context_);}
 void Painter::fill(Box b,unsigned c,float radius,float alpha){
 #ifdef ALPHA_TRACE
-    if(probe::experiment=="no-shapes")return;
+    if(probe::experiment=="no-shapes" || probe::experiment=="no-fill" || probe::experiment=="only-stroke" || probe::experiment=="only-lines")return;
+    if(probe::experiment=="no-aa")CGContextSetShouldAntialias(context_,false);
 #endif
     if(!b.valid())return;
     paintColor(context_,c,alpha,false);
@@ -124,7 +136,8 @@ void Painter::fill(Box b,unsigned c,float radius,float alpha){
 }
 void Painter::stroke(Box b,unsigned c,float width,float radius,float alpha){
 #ifdef ALPHA_TRACE
-    if(probe::experiment=="no-shapes")return;
+    if(probe::experiment=="no-shapes" || probe::experiment=="no-stroke" || probe::experiment=="only-fill" || probe::experiment=="only-lines")return;
+    if(probe::experiment=="no-aa")CGContextSetShouldAntialias(context_,false);
 #endif
     if(!b.valid())return;
     paintColor(context_,c,alpha,true);
@@ -134,7 +147,8 @@ void Painter::stroke(Box b,unsigned c,float width,float radius,float alpha){
 }
 void Painter::line(float x,float y,float x2,float y2,unsigned c,float width,float alpha){
 #ifdef ALPHA_TRACE
-    if(probe::experiment=="no-shapes")return;
+    if(probe::experiment=="no-shapes" || probe::experiment=="no-line" || probe::experiment=="only-fill" || probe::experiment=="only-stroke")return;
+    if(probe::experiment=="no-aa")CGContextSetShouldAntialias(context_,false);
 #endif
     paintColor(context_,c,alpha,true);
     CGContextSetLineWidth(context_,width);
@@ -144,7 +158,8 @@ void Painter::line(float x,float y,float x2,float y2,unsigned c,float width,floa
 }
 void Painter::circle(float x,float y,float radius,unsigned c,float width,float alpha){
 #ifdef ALPHA_TRACE
-    if(probe::experiment=="no-shapes")return;
+    if(probe::experiment=="no-shapes" || probe::experiment=="no-circle" || probe::experiment=="only-fill" || probe::experiment=="only-stroke")return;
+    if(probe::experiment=="no-aa")CGContextSetShouldAntialias(context_,false);
 #endif
     auto b=rect(x-radius,y-radius,radius*2,radius*2);
     paintColor(context_,c,alpha,width>0);
@@ -155,7 +170,8 @@ void Painter::circle(float x,float y,float radius,unsigned c,float width,float a
 }
 void Painter::path(std::span<const desktop::Vec> points,unsigned c,float width,float alpha,bool closed){
 #ifdef ALPHA_TRACE
-    if(probe::experiment=="no-shapes" || probe::experiment=="no-path")return;
+    if(probe::experiment=="no-shapes" || probe::experiment=="no-path" || probe::experiment=="only-fill" || probe::experiment=="only-stroke")return;
+    if(probe::experiment=="no-aa")CGContextSetShouldAntialias(context_,false);
 #endif
     if(points.size()<2)return;
     paintColor(context_,c,alpha,width>0);
@@ -168,17 +184,11 @@ void Painter::path(std::span<const desktop::Vec> points,unsigned c,float width,f
     }else CGContextFillPath(context_);
 }
 void Painter::text(std::wstring_view value,Box b,float size,unsigned ink,desktop::Align a,bool bold,float alpha){
-#ifdef ALPHA_TRACE
-    if(probe::experiment=="no-text")return;
-#endif
     auto alignment=a==desktop::Align::Middle?NSTextAlignmentCenter:
                    a==desktop::Align::Right?NSTextAlignmentRight:NSTextAlignmentLeft;
     label(string(value),rect(b),size,ink,alignment,bold,alpha);
 }
 void Painter::thumb(const FramePtr& picture,Box dest,float alpha){
-#ifdef ALPHA_TRACE
-    if(probe::experiment=="no-thumb")return;
-#endif
     [thumbnail(picture) drawInRect:rect(dest) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
         fraction:alpha respectFlipped:YES hints:nil];
 }

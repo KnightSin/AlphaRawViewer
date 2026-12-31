@@ -2,22 +2,26 @@
 #ifdef ALPHA_TRACE
 #include "core.hpp"
 #include <iostream>
-// Main-thread only. These probes are compiled only into the diagnostic driver.
+#include <atomic>
+// The diagnostic executable records input and encoding on the main thread.
+// Driver callbacks only publish timing values into fixed, process-lifetime cells.
 namespace probe {
 using namespace c2;
 using Time=Clock::time_point;
 inline std::string_view experiment;
-inline std::atomic<int> completed{0},presented{0},scheduled{0};
-inline int issued=0,blanks=0,missed=0;
-struct Counts {
-    int issued,scheduled,completed,presented,blanks,missed;
+// Track the first 16 submissions including the first image before any input.
+// Keep only scalars here, never references to command buffers or drawables.
+struct Command {
+    Time submit{};
+    std::atomic<double> scheduled{-1},completed{-1},gpu{-1};
+    std::atomic<int> success{-1};
 };
-inline Counts counts(){
-    return {issued,scheduled.load(),completed.load(),presented.load(),blanks,missed};
-}
+inline std::array<Command,16> commands{};
+inline int issued=0;
+inline std::atomic<int> completed{0};
 struct Stages {
     Time begin{},drawable{},allocation{},upload{},mipmaps{},encoding{},present{},commit{};
-    Counts before{},after{};
+    int submitted=0,finished=0,after=0;
 };
 inline Stages stage;
 struct Sample {
@@ -30,7 +34,7 @@ inline double duration(Time a,Time b){
     return std::chrono::duration<double,std::milli>(b-a).count();
 }
 inline void report(Time launch){
-    std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit issued scheduled completed shown blanks missed scheduled_after completed_after shown_after\n";
+    std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit submitted completed completed_after\n";
     for(auto& s:samples){
         if(!s.index)continue;
         auto& d=s.draw;
@@ -42,10 +46,15 @@ inline void report(Time launch){
             std::cout<<" "<<duration(start,end);
             start=end;
         }
-        auto a=d.before,b=d.after;
-        for(int n:{a.issued,a.scheduled,a.completed,a.presented,a.blanks,a.missed,b.scheduled,b.completed,b.presented})
-            std::cout<<" "<<n;
-        std::cout<<"\n";
+        std::cout<<" "<<d.submitted<<" "<<d.finished<<" "<<d.after<<"\n";
+    }
+    std::cout<<"BUFFER ordinal from_launch scheduled_ms completed_ms gpu_ms ok\n";
+    int ordinal=0;
+    for(auto& c:commands){
+        if(!c.submit.time_since_epoch().count())break;
+        std::cout<<"BUFFER "<<++ordinal<<" "<<duration(launch,c.submit)
+                 <<" "<<c.scheduled.load()<<" "<<c.completed.load()<<" "<<c.gpu.load()
+                 <<" "<<c.success.load()<<"\n";
     }
 }
 } // namespace probe
