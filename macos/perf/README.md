@@ -16,11 +16,13 @@
 - `[trace]` 对当前版本单独运行六次，增加分段诊断。各阶段时间戳先记在内存中，最后一次按键后再写出。每轮单独保存一份按键序号与各阶段耗时的 CSV。诊断代码只在 `viewer_trace` 目标中启用。
 - `[arm15]` 可搭配上述任一标记，在 macOS 15 上原生构建和测试。默认沿用 `macos-latest`。不同主机的成绩分开解读。
 
-`nav.csv` 保存每轮全部 140 个延迟。每轮 `key_p99` 为按耗时排序后第 139 个值，一次极端停顿可能不会改变它。`trials.csv` 保留 `second`、`third` 和两者较大值 `key23`，另有超过 500 毫秒的按键数 `over500`。每轮先取较大值，再计算跨轮中位数。`summary.md` 给出新旧版本的中位数、变化比例和逐对下降的轮数。同时查看 `first10`（前十次中最慢）、`key_p100`（整轮最慢）、`slowest`（从 1 开始的按键序号）、`over250`（超过 250 ms 的次数）及 `elapsed_ms`（第一次发送到第 140 次提交，包括按键之间的间隔）。`initial_ms` 从创建 AppKit 应用前计至扫描已结束且首张主图提交，排除测试准备与构建样片的时间。所有时间均为毫秒。
+`nav.csv` 保存每轮全部 140 个延迟。每轮 `key_p99` 为按耗时排序后第 139 个值，一次极端停顿可能不会改变它。`trials.csv` 保留 `second`、`third` 和两者较大值 `key23`，另有超过 500 毫秒的按键数 `over500`。每轮先取较大值，再计算跨轮中位数。`summary.md` 给出新旧版本的中位数、变化比例和逐对下降的轮数，并单列全部轮次中最慢一次所在的轮次与按键序号、第二或第三次超过 250 毫秒的轮数。同时查看 `first10`（前十次中最慢）、`key_p100`（整轮最慢）、`slowest`（从 1 开始的按键序号）、`over250`（超过 250 ms 的次数）及 `elapsed_ms`（第一次发送到第 140 次提交，包括按键之间的间隔）。`initial_ms` 从创建 AppKit 应用前计至扫描已结束且首张主图提交，排除测试准备与构建样片的时间。`initial_plus_burst_ms` 为首张提交与整轮用时之和，未计二者之间的一个发键间隔。所有时间均为毫秒。
 
-诊断 CSV 中的 `from_launch` 是按键发送时刻相对于 AppKit 初始化起点的毫秒数。后续各列依次记录主线程排队、按键处理、等待绘制、获取 drawable、准备命令和纹理、上传像素、编码缩略层、编码渲染、安排呈现和提交命令的 CPU 耗时。未上传新纹理时相应分段为零。`submitted`、`completed` 和 `completed_after` 分别给出调用前已提交的命令数、调用前与返回时已收到的完成回调数。`updates` 和 `copies` 记录当前绘制前自绘图层的累计更新次数和其中回退到一次性位图的次数。`phase_key` 和四个阶段的毫秒数取自原有主线程诊断，与工作线程统计的最慢按键各用自己的计时点。
+Apple Silicon 版在窗口初始化时异步提交一次小纹理离屏清屏，与应用其他初始化工作重叠。首张提交计时包含这次准备工作的提交开销。它不申请窗口 drawable，不进入屏幕提交数、按键序号和前 16 个屏幕绘制命令。独立诊断的 `trials.csv` 中，`warmup_start_ms` 表示从初始化 AppKit 到准备提交离屏命令的时间，`warmup_done_ms` 表示此后到命令成功完成回调的时间。准备工作失败时查看器仍能正常尝试绘制，诊断任务会报错。
 
-使用 `[metal] [burst]` 时，所有正式对照结束后才在 `trace/` 另跑六轮诊断。每轮的 `buffers-N.csv` 记录前 16 个屏幕绘制命令，包含首张和可能重复提交的首图。命令序号与方向键序号分别计数。`scheduled_ms` 和 `completed_ms` 分别从安排呈现前计到调度回调和完成回调。这两个数包含回调本身的调度等待。`gpu_ms` 为驱动报告的 [GPUEndTime](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpuendtime?language=objc) 与 [GPUStartTime](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpustarttime?language=objc) 之差。`presented_ms` 取自系统的 [presentedTime](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime?language=objc)，相对于同一帧安排呈现前的主机时间，0 表示未呈现或被丢弃。`callback_ms` 记录收到呈现回调的时刻相对提交前的耗时。没有获得对应时间时记为 −1。虚拟显示的回调无法代替实体屏幕测量。正式对照完全关闭这些探针。
+逐键诊断 CSV 中的 `from_launch` 是按键发送时刻相对于 AppKit 初始化起点的毫秒数。后续各列依次记录主线程排队、按键处理、等待绘制、获取 drawable、准备命令和纹理、上传像素、编码缩略层、编码渲染、安排呈现和提交命令的 CPU 耗时。未上传新纹理时相应分段为零。`submitted`、`completed` 和 `completed_after` 分别给出调用前已提交的命令数、调用前与返回时已收到的完成回调数。`updates` 和 `copies` 记录当前绘制前自绘图层的累计更新次数和其中回退到一次性位图的次数。`phase_key` 和四个阶段的毫秒数取自原有主线程诊断，与工作线程统计的最慢按键各用自己的计时点。
+
+使用 `[metal] [burst]` 时，所有正式对照结束后才在 `trace/` 另跑六轮诊断。每轮的 `buffers-N.csv` 记录前 16 个屏幕绘制命令，包含首张和可能重复提交的首图。命令序号与方向键序号分别计数。`scheduled_ms` 和 `completed_ms` 分别从安排呈现前计到调度回调和完成回调。这两个数包含回调本身的调度等待。`gpu_ms` 为驱动报告的 [GPUEndTime](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpuendtime?language=objc) 与 [GPUStartTime](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpustarttime?language=objc) 之差。`presented_ms` 取自系统的 [presentedTime](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime?language=objc)，相对于同一帧安排呈现前的主机时间，0 表示系统没有给出有效的呈现时刻，无法由此判断实体屏幕上的丢帧情况。`callback_ms` 记录收到呈现回调的时刻相对提交前的耗时。没有获得对应时间时记为 −1。虚拟显示的回调无法代替实体屏幕测量。正式对照完全关闭这些探针。
 
 ## 工作负载
 

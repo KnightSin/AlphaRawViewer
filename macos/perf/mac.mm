@@ -157,9 +157,6 @@ int main(int argc,char** argv)try {
         }
         trial=std::make_unique<perf::Navigation>(argv[2]);
         if(mode=="decode"){trial->decodeOnly();return 0;}
-#ifdef ALPHA_TRACE
-        if(auto p=std::getenv("ALPHA_METAL_CASE"))probe::experiment=p;
-#endif
         launch=c2::Clock::now();
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];

@@ -1,5 +1,6 @@
 #include "renderer.hpp"
 #include "perf/trace.hpp"
+#import <dispatch/dispatch.h>
 #ifdef ALPHA_TRACE
 #import <QuartzCore/CABase.h>
 #endif
@@ -32,57 +33,42 @@ fragment float4 gradePixel(Varying in [[stage_in]],texture2d<float> image [[text
 void require(id object,NSError* error) {
     if(!object)throw Problem(error?error.localizedDescription.UTF8String:"无法初始化 Metal");
 }
-#ifdef ALPHA_TRACE
-void startQueue(id<MTLDevice> device,id<MTLCommandQueue> queue,bool early){
-    const auto mode=probe::experiment;
-    if(mode=="trace" || mode.starts_with("early")!=early)return;
-    id<MTLCommandBuffer> command=[queue commandBuffer];
+#if defined(__arm64__)
+// Start the first render pass while AppKit builds the window. The private
+// target never consumes a drawable or changes the selected photo. Resource
+// pressure can skip this pass without disabling the normal renderer.
+void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue){
+    auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:1 height:1 mipmapped:NO];
+    desc.storageMode=MTLStorageModePrivate;
+    desc.usage=MTLTextureUsageRenderTarget;
+    auto target=[device newTextureWithDescriptor:desc];
+    if(!target)return;
+    auto command=[queue commandBuffer];
     if(!command)return;
-    if(mode=="mipmap" || mode=="combined"){
-        auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-            width:16 height:16 mipmapped:YES];
-        desc.storageMode=MTLStorageModeShared;
-        desc.usage=MTLTextureUsageShaderRead;
-        auto src=[device newTextureWithDescriptor:desc];
-        uint32_t bytes[16*16]{};
-        [src replaceRegion:MTLRegionMake2D(0,0,16,16) mipmapLevel:0 withBytes:bytes bytesPerRow:16*4];
-        auto pass=[command blitCommandEncoder];
-        [pass generateMipmapsForTexture:src];
-        [pass endEncoding];
-    }
-    if(mode!="mipmap"){
-        const NSUInteger side=mode.ends_with("1")?1:16;
-        auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-            width:side height:side mipmapped:NO];
-        desc.storageMode=MTLStorageModePrivate;
-        desc.usage=MTLTextureUsageRenderTarget;
-        auto target=[device newTextureWithDescriptor:desc];
-        if(!target)return;
-        auto p=[MTLRenderPassDescriptor renderPassDescriptor];
-        auto color=p.colorAttachments[0];
-        color.texture=target;
-        color.loadAction=MTLLoadActionClear;
-        color.storeAction=mode=="discard"?MTLStoreActionDontCare:MTLStoreActionStore;
-        color.clearColor=MTLClearColorMake(9./255,11./255,14./255,1);
-        auto encoder=[command renderCommandEncoderWithDescriptor:p];
-        if(!encoder)return;
-        [encoder endEncoding];
-    }
+    auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
+    auto color=pass.colorAttachments[0];
+    color.texture=target;
+    color.loadAction=MTLLoadActionClear;
+    color.storeAction=MTLStoreActionStore;
+    color.clearColor=MTLClearColorMake(9./255,11./255,14./255,1);
+    auto encoder=[command renderCommandEncoderWithDescriptor:pass];
+    if(!encoder)return;
+    [encoder endEncoding];
+#ifdef ALPHA_TRACE
     auto start=c2::Clock::now();
-    probe::primerStart=start;
-    [command addCompletedHandler:^(id<MTLCommandBuffer> c){
-        probe::primerGPU=1000.*(c.GPUEndTime-c.GPUStartTime);
-        probe::primerFinished=probe::duration(start,c2::Clock::now());
+    probe::warmupStart=start;
+    [command addCompletedHandler:^(id<MTLCommandBuffer> buffer){
+        if(buffer.status==MTLCommandBufferStatusCompleted)
+            probe::warmupDone=probe::duration(start,c2::Clock::now());
     }];
+#endif
     [command commit];
 }
 #endif
 }
 Renderer::Renderer(id<MTLDevice> device):device_(device),queue_([device newCommandQueue]) {
     require(queue_,nil);
-#ifdef ALPHA_TRACE
-    startQueue(device_,queue_,true);
-#endif
     NSError* err=nil;
     auto library=[device newLibraryWithSource:[NSString stringWithUTF8String:shader] options:nil error:&err];
     require(library,err);
@@ -93,8 +79,11 @@ Renderer::Renderer(id<MTLDevice> device):device_(device),queue_([device newComma
     desc.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;
     pipeline_=[device newRenderPipelineStateWithDescriptor:desc error:&err];
     require(pipeline_,err);
-#ifdef ALPHA_TRACE
-    startQueue(device_,queue_,false);
+#if defined(__arm64__)
+    // The comparison pane creates its own renderer later. Only the first
+    // queue in the process needs the offscreen pass.
+    static dispatch_once_t prepared;
+    dispatch_once(&prepared,^{prepareQueue(device_,queue_);});
 #endif
 }
 
