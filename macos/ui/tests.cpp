@@ -96,6 +96,14 @@ void exercise(){
     CHECK(view.layout.captionH==57 && !view.layout.film.valid());
     CHECK(get(view,Command::GridLarger)->box.y>view.layout.canvas.h);
     CHECK(get(view,Command::Select,0) && get(view,Command::Select,5));
+    CHECK(get(view,Command::Strip)->enabled);
+    view.m.state.gridStrip=true;
+    audit(view,1366,768);
+    CHECK(view.layout.film.valid() && b.slots()>0 && b.inGrid());
+    CHECK(std::count_if(view.hits().begin(),view.hits().end(),[](const Hit& h){
+        return h.action.id==Command::Select && h.action.value==0;
+    })==2);
+    view.m.state.gridStrip=false;
     CHECK(b.mode(alpha::Mode::Single));
     audit(view,1366,768);
     CHECK(get(view,Command::MarkScope,0) && get(view,Command::MarkScope,1));

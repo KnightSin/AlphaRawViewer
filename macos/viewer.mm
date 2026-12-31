@@ -682,7 +682,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     });
 }
 - (void)showIndex:(int)pos {
-    if(_browser->select(pos))[self changed];
+    if(_browser->navigate(pos))[self changed];
 }
 - (void)acceptBatch:(std::shared_ptr<Scan>)batch last:(BOOL)last {
     _skipped+=batch->errors;
@@ -832,16 +832,16 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     [self arrange];
     [self changed];
 }
-- (void)moveTo:(int)target direction:(int)direction extend:(BOOL)extend {
+- (void)moveTo:(int)target direction:(int)direction extend:(BOOL)extend repeat:(BOOL)repeat {
     auto& b=*_browser;
     auto next=b.stepTo(target,direction);
     if(extend && !b.split() && next>=0){
         b.pick(alpha::Pick::Extend,next);
         [self changed];
-    }else [self showIndex:next];
+    }else if(b.navigate(next,repeat))[self changed];
 }
 - (void)step:(int)steps {
-    [self moveTo:_browser->index()+steps direction:steps extend:NO];
+    [self moveTo:_browser->index()+steps direction:steps extend:NO repeat:NO];
 }
 - (void)stopScan {
     if(!_scanning)return;
@@ -888,7 +888,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             add(@"单张视图    E",@selector(invokeTool:),Single,b.count(),!b.inGrid()&&!b.split());
             add(@"双图对比    C",@selector(invokeTool:),Compare,b.count()>=2,b.split());
             add(@"保留缩放和位置    K",@selector(invokeTool:),Pin,b.count()&&!b.inGrid(),b.keepZoom);
-            add(@"胶片带    F6",@selector(invokeTool:),Film,_buttons[Film].enabled&&!b.inGrid(),_layout.slots>0);
+            add(@"胶片带    F6",@selector(invokeTool:),Film,b.count() && NSHeight(self.bounds)>=610,_layout.slots>0);
             add(@"信息面板    F8",@selector(invokeTool:),Side,NSWidth(self.bounds)>=820,NSWidth(_layout.panel)>0);
             [menu addItem:NSMenuItem.separatorItem];
             add(@"筛选栏    \\",@selector(performReview:),FilterBar,true,_filterBar);
@@ -915,7 +915,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         @"J 查看焦点或切换网格样式    ⇧空格 切换同拍文件\n\n"
         @"P 留用    U 无旗标    X 排除    0–5 星级\n"
         @"6–9、V 颜色标签    ⌥⌘L 防误标\n"
-        @"⌘F 搜索    ⌘L 暂停或恢复筛选    ⌘Z 撤销标记\n"
+        @"⌘F 搜索    ⌘L 暂停或恢复筛选    ⌘Z 后退    ⇧⌘Z 前进\n"
         @"F6 胶片带    F8 信息面板    \\ 筛选栏";
     [alert beginSheetModalForWindow:self.window completionHandler:nil];
 }
@@ -1043,7 +1043,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             if(t==ShowJpeg && b.inGrid() && b.paired(p))[self changeMode:alpha::Mode::Single];
             if((t==ShowJpeg)!=b.showingJpeg() && b.toggleCompanion())[self changed];
             return;
-        case Film:_film=!_film;[self arrange];break;
+        case Film:
+            if(b.inGrid())_desktop->m.state.gridStrip=!_desktop->m.state.gridStrip;
+            else _film=!_film;
+            [self arrange];break;
         case Full:[self.window toggleFullScreen:nil];return;
         case Grid:[self changeMode:alpha::Mode::Grid];return;
         case Single:[self changeMode:alpha::Mode::Single];return;
@@ -1088,7 +1091,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     // A narrow header may collapse a tool, but its shortcut still works.
     if(t==File || t==Folder || t==Full || (t==Pin && !_browser->inGrid()) ||
        ((t==Minus || t==Plus) && _browser->current()) ||
-       (t==Film && !_browser->inGrid() && NSHeight(self.bounds)>=610) ||
+       (t==Film && _browser->count() && NSHeight(self.bounds)>=610) ||
        (t==FocusTool && _desktop->m.focus() && !_browser->inGrid()) ||
        (_buttons[t].enabled && !_buttons[t].hidden))[self performTool:_buttons[t]];
 }
@@ -1201,8 +1204,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)undoMark:(id)sender {[self markHistory:NO];}
 - (void)redoMark:(id)sender {[self markHistory:YES];}
 - (void)markHistory:(BOOL)redo {
+    if(_browser->navigationStep(redo)){
+        bool restored=_browser->replayNavigation(redo);
+        if(restored)[self reviewChanged];else [self updateButtons];
+        [self notify:restored?(redo?@"前进   ·   浏览照片":@"后退   ·   浏览照片"):@"照片已不在当前结果中，已跳过此步"];
+        return;
+    }
     if(!_browser->canUndo(redo)){
-        [self notify:_browser->locked?@"防误标已开启":redo?@"没有可重做的标记":@"没有可撤销的标记"];
+        [self notify:_browser->locked?@"防误标已开启":redo?@"没有可前进的步骤":@"没有可后退的步骤"];
         return;
     }
     [self submit:_browser->history(redo) description:redo?@"已重做":@"已撤销"];
@@ -1351,7 +1360,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             else if(b.inGrid() && (key==NSUpArrowFunctionKey || key==NSDownArrowFunctionKey))step=b.grid.columns;
             int target=key==NSHomeFunctionKey?0:key==NSEndFunctionKey?b.count()-1:
                        (shift?b.cursor():b.index())+direction*step;
-            [self moveTo:target direction:direction extend:shift];return YES;
+            [self moveTo:target direction:direction extend:shift repeat:event.isARepeat];return YES;
         }
         case '+':case '=':[self use:Plus];return YES;
         case '-':[self use:Minus];return YES;
@@ -1614,7 +1623,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(!strip && !NSPointInRect(p,_layout.canvas))return;
     auto dy=event.scrollingDeltaY,dx=event.scrollingDeltaX;
     bool horizontal=std::abs(dx)>std::abs(dy);
-    if(_browser->inGrid()){
+    if(!strip && _browser->inGrid()){
         auto& g=_browser->grid;
         if(event.modifierFlags&(NSEventModifierFlagControl|NSEventModifierFlagCommand)){
             if(event.momentumPhase!=NSEventPhaseNone)return;
@@ -1919,7 +1928,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         key('d');key('g');key(NSHomeFunctionKey);wait(gridReady);
         tool(Protect);key('x');check(0,{});tool(Protect);
         key('[');idle();
-        if(b.canUndo(false) || fs::exists(gallery/"Nikon-01.xmp"))throw Problem("unrated decrement wrote XMP");
+        if((b.canUndo(false) && !b.navigationStep(false)) || fs::exists(gallery/"Nikon-01.xmp"))
+            throw Problem("unrated decrement wrote XMP");
         tool(WithJpeg);
         if(b.count()!=1 || b.total()!=24 || b.current()->path!=rawPath)throw Problem("filter paired original");
         key(' ',NSEventModifierFlagShift);ready();
@@ -2011,6 +2021,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         key(NSF5FunctionKey);
         wait([&]{return !_scanning && b.count()==4 && _frame;});
         if(b.current()->path!=anchor || !b.filter().selected(1))throw Problem("lost filter or anchor on refresh");
+        if(b.canUndo(false) || _controls->buttons[UndoMark].enabled || _controls->buttons[RedoMark].enabled)
+            throw Problem("history survived folder reload");
         tool(ResetFilters);key(NSHomeFunctionKey);wait(gridReady);
         check(0,{5,3,1});check(1,{2,1,-1});
         for(int i=2;i<=4;++i)check(i,{4,3,1});
@@ -2026,8 +2038,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             [server.window setContentSize:NSMakeSize(w,510)];[server arrange];
             checkControls();
         }
-        if(b.canUndo(false) || _controls->buttons[UndoMark].enabled || _controls->buttons[RedoMark].enabled)
-            throw Problem("history survived folder reload");
         for(int i=0;i<5;++i)if(!fs::is_regular_file(fs::path(b.at(i)->path).replace_extension(".xmp")))
             throw Problem("missing XMP after reopen");
         if(Input(rawPath).version()!=rawVersion || Input(jpgPath).version()!=jpegVersion)
@@ -2065,7 +2075,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(b.inGrid() || b.split())[self changeMode:alpha::Mode::Single];
         [self openURL:[NSURL fileURLWithFileSystemRepresentation:roll.c_str() isDirectory:YES relativeToURL:nil]];
         wait([&]{return !_scanning && b.count()==6 && _frame && !b.images.queued();});
-        key(NSHomeFunctionKey);
+        // Start both hosts with the same explicit Canon -> Nikon visit,
+        // independent of which directory entry finished loading first.
+        [self showIndex:3];key(NSHomeFunctionKey);
+        if(!b.navigationStep(false))throw Problem("missing navigation history");
+        tool(UndoMark);
+        if(b.index()!=3 || _saving)throw Problem("navigation back modified a sidecar");
+        tool(RedoMark);
+        if(b.index()!=0 || _saving || b.canUndo(true))throw Problem("navigation forward");
         auto scene=[&](const char* name,int w=1366,int h=768){
             [server.window setContentSize:NSMakeSize(w,h)];[server arrange];
             idle();
@@ -2156,6 +2173,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         clickCommand(Cmd::Grid);wait(gridReady);
         if(b.grid.style!=2)clickCommand(Cmd::GridDetails);
         scene("grid");
+        clickCommand(Cmd::Strip);
+        wait(gridReady);
+        if(!_layout.slots || !_desktop->layout.film.valid())throw Problem("grid filmstrip toggle");
+        auto tile=NSMakePoint(_layout.pad+_layout.pitch*1.5,NSMidY(_layout.strip));
+        [self mouseDown:mouse(NSEventTypeLeftMouseDown,tile,1)];
+        if(!b.inGrid() || b.index()!=1)throw Problem("grid filmstrip click");
+        key(NSHomeFunctionKey);key(NSF6FunctionKey);
+        if(_layout.slots || b.index() || !_film)throw Problem("independent grid filmstrip");
         clickCommand(Cmd::GridLarger);clickCommand(Cmd::GridSmaller);
         if(b.grid.size!=194 || !b.mode(alpha::Mode::Pair,3))throw Problem("parity pair setup");
         [self arrange];[self changed];scene("compare");

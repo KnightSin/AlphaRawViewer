@@ -123,17 +123,18 @@ void PhotoView::draw(Graphics& graphics,const Histogram* stats,Box dirty){
     if(needs(layout.filters))filterBar();
     if(stats){
         auto& b=m.browser;
-        if(!partial || (b.inGrid()?needs(layout.canvas):needs(layout.film)))m.pendingCells.clear();
+        if(!b.inGrid())m.pendingCells[0].clear();
+        if(!layout.film.valid())m.pendingCells[1].clear();
         if(b.inGrid() && needs(layout.canvas)){
             layout.first=b.grid.first();layout.last=b.grid.end()-1;
             gridScroll_=float(b.grid.scroll);
-            filmstrip(true);
+            m.beginCells(false);filmstrip(true);
         }
         if(needs(layout.film)){
             layout.filmFirst=b.first();
             // Include the partially visible last cell, exactly as on Windows.
             layout.filmLast=std::min(b.count()-1,b.first()+b.slots());
-            filmstrip(false);
+            m.beginCells(true);filmstrip(false);
         }
     }
     if(!m.state.grid && !m.split() && m.selected() && needs(layout.canvas)){
@@ -169,7 +170,7 @@ bool PhotoView::available(Action a) const{
     switch(a.id){
     case Command::Area:case Command::Survey:return false;
     case Command::Look:return m.raw() && !m.pairedView();
-    case Command::Strip:return !m.state.grid && layout.all.h>=610 && m.total()>0;
+    case Command::Strip:return layout.all.h>=610 && m.total()>0;
     case Command::Sidebar:return layout.all.w>=820;
     case Command::Sort:return m.total()>0 && !m.scanning;
     case Command::GridLarger:return !m.state.grid || m.browser.grid.size<372;

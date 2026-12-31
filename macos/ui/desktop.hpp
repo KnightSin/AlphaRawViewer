@@ -83,14 +83,16 @@ struct Workspace {
     std::optional<Item> item(int i) const;
     // Remember only the missing cells of the last visible page. Background
     // prefetches for other photographs have no effect on the drawn UI.
-    std::vector<int> pendingCells;
+    std::array<std::vector<int>,2> pendingCells;
+    bool paintingStrip=false;
+    void beginCells(bool strip){paintingStrip=strip;pendingCells[strip].clear();}
     FramePtr thumb(int pos){
         auto t=browser.images.get(browser.at(pos),Quality::Thumb).frame;
-        if(!t)pendingCells.push_back(pos);
+        if(!t)pendingCells[paintingStrip].push_back(pos);
         return t;
     }
     bool thumbnailReady(){
-        for(int pos:pendingCells)
+        for(auto& list:pendingCells)for(int pos:list)
             if(browser.images.get(browser.at(pos),Quality::Thumb).frame)return true;
         return false;
     }
@@ -100,7 +102,11 @@ struct Workspace {
     std::wstring modeLabel() const;
     bool canUndo() const{return browser.canUndo(false);}
     bool canRedo() const{return browser.canUndo(true);}
-    const wchar_t* historyHint(bool redo) const{return redo?L"重做选片标记   ⇧⌘Z":L"撤销选片标记   ⌘Z";}
+    const wchar_t* historyHint(bool redo) const{
+        if(browser.navigationStep(redo))return redo?L"前进到下一张访问的照片   ⇧⌘Z":L"返回之前浏览的照片   ⌘Z";
+        if(!browser.canUndo(redo))return redo?L"前进   ⇧⌘Z":L"后退   ⌘Z";
+        return redo?L"重做选片标记   ⇧⌘Z":L"撤销选片标记   ⌘Z";
+    }
     bool adjusted() const{return state.hasGrade();}
     std::wstring gradeLabel() const;
     CubePtr grade(bool peer=false) const;

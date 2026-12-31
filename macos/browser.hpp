@@ -47,7 +47,21 @@ class Browser {
     PhotoPtr jpeg_;
     fs::path refreshPath_;
     bool refreshJpeg_=false;
-    std::deque<Changes> undo_,redo_;
+    // Browser-only steps retain a photo identity, not a potentially stale
+    // sorted index. They never enter the XMP writer.
+    struct Position {
+        PhotoPtr photo,peer;
+        Mode mode;
+        bool left,jpeg;
+        double zoom,cx,cy;
+    };
+    struct Step {
+        Changes mark;
+        Position before{},after{};
+    };
+    std::deque<Step> undo_,redo_;
+    Position position() const;
+    void remember(Step step);
     std::optional<Filter> paused_;
     Filter filter_;
     bool filmBatch_=false,reverse_=false;
@@ -92,7 +106,13 @@ public:
     void pauseFilter();
     void reverse();
     Changes edit(Field field,int value,bool step=false,bool advance=false);
-    bool canUndo(bool redo) const {return !locked && !(redo?redo_:undo_).empty();}
+    bool navigate(int index,bool repeat=false);
+    bool navigationStep(bool redo) const;
+    bool replayNavigation(bool redo);
+    bool canUndo(bool redo) const {
+        const auto& stack=redo?redo_:undo_;
+        return !stack.empty() && (!locked || !stack.back().mark);
+    }
     Changes history(bool redo);
     void complete(const Action& action,const std::vector<Outcome>& results);
 

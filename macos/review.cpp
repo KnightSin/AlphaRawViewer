@@ -105,6 +105,62 @@ Mark Browser::commonMark() const {
     common_=result.value_or(Mark{});
     return *common_;
 }
+Browser::Position Browser::position() const{
+    return {current(),at(other_),mode_,activeLeft_,bool(jpeg_),view.zoom,view.cx,view.cy};
+}
+void Browser::remember(Step step){
+    redo_.clear();
+    bool mark=bool(step.mark);
+    undo_.push_back(std::move(step));
+    if(undo_.size()>2048)undo_.pop_front();
+    if(!mark)return;
+    // Keep the original sidecar memory bounds even for a mixed history.
+    size_t edits=0,marks=0;
+    for(auto& item:undo_)if(item.mark){edits+=item.mark->edits.size();++marks;}
+    while(marks>1 && (marks>80 || edits>50000)){
+        if(auto& old=undo_.front().mark){edits-=old->edits.size();--marks;}
+        undo_.pop_front();
+    }
+}
+bool Browser::navigate(int index,bool repeat){
+    auto before=position();
+    if(!select(index))return false;
+    if(!before.photo || before.photo==current())return true;
+    if(repeat && redo_.empty() && navigationStep(false) && undo_.back().after.photo==before.photo &&
+       undo_.back().after.mode==before.mode && undo_.back().after.peer==before.peer){
+        undo_.back().after=position();
+        if(undo_.back().before.photo==current())undo_.pop_back();
+    }else remember({{},std::move(before),position()});
+    return true;
+}
+bool Browser::navigationStep(bool redo) const{
+    const auto& stack=redo?redo_:undo_;
+    return !stack.empty() && !stack.back().mark;
+}
+bool Browser::replayNavigation(bool redo){
+    if(!navigationStep(redo))return false;
+    auto& from=redo?redo_:undo_;
+    auto step=std::move(from.back());from.pop_back();
+    auto& target=redo?step.after:step.before;
+    auto find=[&](const PhotoPtr& p){
+        if(!p)return -1;
+        auto at=std::find(items_.begin(),items_.end(),p);
+        return at==items_.end()?-1:int(at-items_.begin());
+    };
+    int index=find(target.photo),peer=find(target.peer);
+    // Preserve the current filter. A hidden or removed target cannot fall
+    // through into an older edit or be replaced by its former neighbour.
+    if(index<0 || (target.peer && peer<0))return false;
+    other_=-1;
+    mode_=target.mode;
+    activate(index);
+    other_=peer;activeLeft_=target.left;
+    jpeg_=target.jpeg && paired(target.photo)?companions_.at(target.photo.get()):PhotoPtr{};
+    view.zoom=target.zoom;view.cx=target.cx;view.cy=target.cy;
+    refresh();
+    (redo?undo_:redo_).push_back(std::move(step));
+    return true;
+}
 void Browser::autoStep(){
     if(current())select(stepTo(index_+1,1));
 }
@@ -144,19 +200,14 @@ Changes Browser::edit(Field field,int value,bool step,bool advance){
         return action;
     }
     apply(*action,advance);
-    redo_.clear();undo_.push_back(action);
-    size_t edits=0;
-    for(auto& old:undo_)edits+=old->edits.size();
-    while(undo_.size()>1 && (undo_.size()>80 || edits>50000)){
-        edits-=undo_.front()->edits.size();undo_.pop_front();
-    }
+    remember({action});
     return action;
 }
 Changes Browser::history(bool redo){
-    if(!canUndo(redo))return {};
+    if(!canUndo(redo) || navigationStep(redo))return {};
     auto& from=redo?redo_:undo_;
-    auto original=from.back();from.pop_back();
-    (redo?undo_:redo_).push_back(original);
+    auto original=from.back().mark;
+    (redo?undo_:redo_).push_back(std::move(from.back()));from.pop_back();
     Changes changes=original;
     if(!redo){
         auto inverse=std::make_shared<Action>(*original);

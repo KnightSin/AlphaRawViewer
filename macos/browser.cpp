@@ -300,7 +300,7 @@ void Browser::scrollGrid(double offset){
     if(grid.first()!=start || grid.end()!=end)demand();
 }
 void Browser::reveal() {
-    if(inGrid()){grid.reveal(cursor());return;}
+    if(inGrid())grid.reveal(cursor());
     if(cursor()<first_ || cursor()>=first_+slots_)first_=cursor()-slots_/2;
     first_=std::clamp(first_,0,std::max(0,count()-slots_));
 }
@@ -336,8 +336,17 @@ void Browser::demand() {
             for(int i=begin;i<end;++i)if(i!=index_)thumbs.push_back({items_[i],Quality::Thumb});
         };
         add(grid.first(),grid.end());
-        add(grid.end(),std::min(count(),grid.end()+grid.columns));
-        add(std::max(0,grid.first()-grid.columns),grid.first());
+        int start=std::max(0,grid.first()-grid.columns);
+        int end=std::min(count(),grid.end()+grid.columns);
+        if(slots_){
+            // The grid and filmstrip share one cache. Never duplicate
+            // requests for cells already inside the grid's prefetch range.
+            int last=std::min(count(),first_+slots_+1);
+            add(first_,std::min(start,last));
+            add(std::max(end,first_),last);
+        }
+        add(grid.end(),end);
+        add(start,grid.first());
         images.demand(thumbs);
         return;
     }

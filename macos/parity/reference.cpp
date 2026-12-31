@@ -46,7 +46,12 @@ void run(const fs::path& src,const fs::path& out){
     };
     m.open({gallery,Source::Folder,{},false,false});settle();
     CHECK(m.count()==6 && m.state.classic);
-    m.select(0);settle();
+    // The first file to be scanned can differ by filesystem. Reproduce
+    // the same visit and back/forward stack before checking availability.
+    m.select(3);m.select(0);
+    ui.action({Command::Undo});CHECK(m.index()==3);
+    ui.action({Command::Redo});CHECK(m.index()==0 && !m.canRedo());
+    settle();
     CHECK(m.primary()->path.filename()==L"Nikon-01.NEF");
     captureScene("single");
     captureScene("compact",900,650);

@@ -1,4 +1,5 @@
 #include "viewer.hpp"
+#include "chrome.hpp"
 #include <cstring>
 
 // Only --check-ui may extend beyond the runner's virtual screen. AppKit
@@ -23,11 +24,18 @@
 - (void)createWindow {
     auto style=NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable|NSWindowStyleMaskMiniaturizable;
     auto screen=NSScreen.mainScreen.visibleFrame;
-    NSRect r=NSMakeRect(0,0,MIN(1400,screen.size.width*.93),MIN(900,screen.size.height*.89));
+    // Allow the standard strip to fit on small desktops when the screen
+    // has enough usable space. Leave smaller windows freely resizable.
+    auto room=[NSWindow contentRectForFrameRect:screen styleMask:style];
+    auto height=MIN(NSHeight(room),std::clamp(NSHeight(screen)*.89,610.,900.));
+    NSRect r=NSMakeRect(0,0,MIN(1400,screen.size.width*.93),height);
     Class windowType=_checkSamples?ARCaptureWindow.class:NSWindow.class;
     _window=[[windowType alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
     _window.releasedWhenClosed=NO;
     _window.title=@"Alpha RAW Viewer";
+    _window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    _window.titlebarAppearsTransparent=YES;
+    _window.backgroundColor=ui::color(desktop::theme::top);
     _window.contentMinSize=NSMakeSize(720,470);
     _window.delegate=self;
     _viewer=[[ARViewer alloc] initWithFrame:r];
@@ -56,8 +64,8 @@
     }
     [fileMenu addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"w"];
     auto edit=submenu(@"编辑");
-    [edit addItemWithTitle:@"撤销选片标记" action:@selector(undoMark:) keyEquivalent:@""].target=_viewer;
-    [edit addItemWithTitle:@"重做选片标记" action:@selector(redoMark:) keyEquivalent:@""].target=_viewer;
+    [edit addItemWithTitle:@"后退" action:@selector(undoMark:) keyEquivalent:@""].target=_viewer;
+    [edit addItemWithTitle:@"前进" action:@selector(redoMark:) keyEquivalent:@""].target=_viewer;
     [edit addItem:NSMenuItem.separatorItem];
     [edit addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
     [edit addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];

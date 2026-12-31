@@ -152,6 +152,43 @@ void pairedReview(){
     b.reset();b.append({raw,photo("Other/A.jpg",false)});b.finishScan();
     CHECK(b.count()==2 && !b.paired(raw));
 }
+void navigationHistory(){
+    auto a=photo("A.NEF"),b=photo("B.NEF"),c=photo("C.NEF"),d=photo("D.NEF");
+    Browser v([]{});
+    v.append({a,b,c,d});v.finishScan();
+    CHECK(!v.canUndo(false));
+    v.view.zoom=1;v.view.cx=.4;
+    CHECK(v.navigate(1) && v.navigate(2,true) && v.navigate(3,true));
+    CHECK(v.current()==d && v.navigationStep(false));
+    v.reverse();
+    v.locked=true;
+    CHECK(v.canUndo(false) && v.replayNavigation(false) && v.current()==a && v.index()==3);
+    CHECK(v.view.zoom==1 && v.view.cx==.4 && !v.canUndo(false));
+    CHECK(v.replayNavigation(true) && v.current()==d);
+    v.locked=false;
+    done(v,v.edit(Field::Stars,3));
+    CHECK(!v.navigationStep(false) && v.review(d).tags.rating==3);
+    CHECK(v.navigate(1) && v.current()==c);
+    CHECK(!v.history(false) && v.replayNavigation(false) && v.current()==d);
+    CHECK(v.review(d).tags.rating==3);
+    v.locked=true;
+    CHECK(!v.canUndo(false) && !v.history(false));
+    v.locked=false;
+    done(v,v.history(false));
+    CHECK(v.review(d).tags==Tags{} && v.navigationStep(false));
+    done(v,v.history(true));CHECK(v.review(d).tags.rating==3);
+    CHECK(v.replayNavigation(true) && v.current()==c);
+    CHECK(v.mode(Mode::Pair,3) && v.current()==a);
+    CHECK(v.navigate(0) && v.current()==d && v.at(v.other())==c);
+    CHECK(v.mode(Mode::Single) && v.replayNavigation(false));
+    CHECK(v.split() && v.current()==a && v.at(v.other())==c);
+    CHECK(v.mode(Mode::Grid) && v.navigate(2) && !v.canUndo(true));
+    Filter f;f.query=L"b.nef";v.filter(f);
+    CHECK(v.count()==1 && v.current()==b && !v.replayNavigation(false));
+    CHECK(v.current()==b && !v.review(b).pending && v.review(d).tags.rating==3);
+    v.reset(true);
+    CHECK(!v.canUndo(false) && !v.canUndo(true));
+}
 void exercise(){
     auto a=photo("A.NEF"),b=photo("B.NEF"),c=photo("C.CR3"),d=photo("D.ARW"),jpg=photo("E.jpg",false);
     Browser view([]{});
@@ -229,5 +266,5 @@ void exercise(){
 }
 }
 int main()try{
-    exercise();ratingBounds();customLabels();pairedReview();largeSelection();std::cout<<"PASS "<<passes<<" marker, scope, history and filter checks\n";
+    exercise();navigationHistory();ratingBounds();customLabels();pairedReview();largeSelection();std::cout<<"PASS "<<passes<<" marker, scope, history and filter checks\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}

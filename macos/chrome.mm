@@ -168,7 +168,9 @@ void Painter::thumb(const FramePtr& picture,Box dest,float alpha){
 }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
-    if(_tracking)[self removeTrackingArea:_tracking];
+    // NSTrackingInVisibleRect follows resizes and scrolling automatically.
+    // Don't replace every tracking area when a neighbouring button moves.
+    if(_tracking)return;
     _tracking=[[NSTrackingArea alloc] initWithRect:NSZeroRect
         options:NSTrackingMouseEnteredAndExited|NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect
         owner:self userInfo:nil];
