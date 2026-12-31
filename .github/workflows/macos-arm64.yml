@@ -14,9 +14,11 @@ jobs:
   apple-silicon:
     # [ui] groups both native runs with the reference so a single comparison
     # can depend on all three artifacts without racing a separate workflow.
-    if: ${{ !contains(github.event.head_commit.message, '[ui]') }}
+    # For a full Metal regression run, macOS builds the selected version
+    # and compares the screenshots. This workflow tests the other arm64 OS.
+    if: ${{ !contains(github.event.head_commit.message, '[ui]') || (contains(github.event.head_commit.message, '[metal]') && contains(github.event.head_commit.message, '[burst]')) }}
     name: Apple Silicon native tests
     uses: ./.github/workflows/macos-target.yml
     with:
-      runner: ${{ contains(github.event.head_commit.message, '[arm15]') && 'macos-15' || 'macos-latest' }}
+      runner: ${{ (contains(github.event.head_commit.message, '[arm15]') != contains(github.event.head_commit.message, '[ui]')) && 'macos-15' || 'macos-latest' }}
       arch: arm64

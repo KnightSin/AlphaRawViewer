@@ -10,18 +10,21 @@
 
 单独使用以下标记，常规的原生窗口测试和交叉编译照常执行。仅原生 arm64 任务启动额外测量，下载该任务的 `burst-arm64` 制品可取得逐次数据。
 
+- `[ui] [metal] [burst] [arm15]` 针对共享自绘界面出现的第二、第三次翻片停顿。以[共享自绘 UI 版本 88d86b5](https://github.com/KnightSin/AlphaRawViewer/commit/88d86b531e79f43648cdf871559d2a29859131db)为基线。两台原生 Apple Silicon 主机分别运行 macOS 15 和 `macos-latest`，各自在同一个任务内重新构建两版，交替先后各跑 12 轮。常规窗口操作、Intel 原生测试、交叉编译和七组界面检查仍执行。两个 Actions 运行分别提供自己的 `burst-arm64` 制品。去掉 `[ui]` 可单独测试一个系统。
 - `[ui] [burst]` 用[界面改造前的版本](https://github.com/KnightSin/AlphaRawViewer/commit/2e4c824a820c4fa6b1dada6361e85327c505b874)作为同机对照，同时运行[跨平台界面检查](../ui/README.md)。制品中的 `baseline` 是对照版本，`optimized` 是当前提交，标签只区分版本，具体快慢以数据为准。
 - 单独使用 `[burst]` 时同机对比当前代码和[出现首次连翻停顿的 05f4871](https://github.com/KnightSin/AlphaRawViewer/commit/05f487123b062128e1638b25c53e088d8ce76050)。使用相同编译参数、进程名、样片和按键代码。各运行六次，每轮交换先后顺序。两版均保留胶片带、信息栏、纹理缩略层和默认的 Metal 同步设置。无需创建两个万张目录。
 - `[trace]` 对当前版本单独运行六次，增加分段诊断。各阶段时间戳先记在内存中，最后一次按键后再写出。每轮单独保存一份按键序号与各阶段耗时的 CSV。诊断代码只在 `viewer_trace` 目标中启用。
 - `[arm15]` 可搭配上述任一标记，在 macOS 15 上原生构建和测试。默认沿用 `macos-latest`。不同主机的成绩分开解读。
 
-`nav.csv` 保存每轮全部 140 个延迟。每轮 `key_p99` 为按耗时排序后第 139 个值，一次极端停顿可能不会改变它。同时查看 `first10`（前十次中最慢）、`key_p100`（整轮最慢）、`slowest`（从 1 开始的按键序号）、`over250`（超过 250 ms 的次数）及 `elapsed_ms`（第一次发送到第 140 次提交，包括按键之间的间隔）。`initial_ms` 从创建 AppKit 应用前计至扫描已结束且首张主图提交，排除测试准备与构建样片的时间。所有时间均为毫秒。
+`nav.csv` 保存每轮全部 140 个延迟。每轮 `key_p99` 为按耗时排序后第 139 个值，一次极端停顿可能不会改变它。`trials.csv` 保留 `second`、`third` 和两者较大值 `key23`，另有超过 500 毫秒的按键数 `over500`。每轮先取较大值，再计算跨轮中位数。`summary.md` 给出新旧版本的中位数、变化比例和逐对下降的轮数。同时查看 `first10`（前十次中最慢）、`key_p100`（整轮最慢）、`slowest`（从 1 开始的按键序号）、`over250`（超过 250 ms 的次数）及 `elapsed_ms`（第一次发送到第 140 次提交，包括按键之间的间隔）。`initial_ms` 从创建 AppKit 应用前计至扫描已结束且首张主图提交，排除测试准备与构建样片的时间。所有时间均为毫秒。
 
-诊断 CSV 中的 `from_launch` 是按键发送时刻相对于 AppKit 初始化起点的毫秒数。后续各列依次记录主线程排队、按键处理、等待绘制、获取 drawable、准备命令和纹理、上传像素、编码缩略层、编码渲染、安排呈现和提交命令的 CPU 耗时。未上传新纹理时相应分段为零。这些观测无法直接测量 GPU 执行时间。
+诊断 CSV 中的 `from_launch` 是按键发送时刻相对于 AppKit 初始化起点的毫秒数。后续各列依次记录主线程排队、按键处理、等待绘制、获取 drawable、准备命令和纹理、上传像素、编码缩略层、编码渲染、安排呈现和提交命令的 CPU 耗时。未上传新纹理时相应分段为零。`submitted`、`completed` 和 `completed_after` 分别给出调用前已提交的命令数、调用前与返回时已收到的完成回调数。`phase_key` 和四个阶段的毫秒数取自原有主线程诊断，与工作线程统计的最慢按键各用自己的计时点。
+
+使用 `[metal] [burst]` 时，所有正式对照结束后才在 `trace/` 另跑六轮诊断。每轮的 `buffers-N.csv` 记录前 16 个屏幕绘制命令，包含首张和可能重复提交的首图。命令序号与方向键序号分别计数。`scheduled_ms` 和 `completed_ms` 分别从安排呈现前计到调度回调和完成回调。这两个数包含回调本身的调度等待。`gpu_ms` 为驱动报告的 [GPUEndTime](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpuendtime?language=objc) 与 [GPUStartTime](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpustarttime?language=objc) 之差。`presented_ms` 取自系统的 [presentedTime](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime?language=objc)，相对于同一帧安排呈现前的主机时间，0 表示未呈现或被丢弃。`callback_ms` 记录收到呈现回调的时刻相对提交前的耗时。没有获得对应时间时记为 −1。虚拟显示的回调无法代替实体屏幕测量。正式对照完全关闭这些探针。
 
 ## 工作负载
 
-`run.py` 从项目清单验证 Nikon D3S NEF、Canon EOS M50 CR3 的 SHA-256，准备图库后才开始计时。每轮新开进程，不清除系统文件缓存。先后顺序逐轮交换，避免某一版总是先跑。单个二进制每项运行六次。
+`run.py` 从项目清单验证 Nikon D3S NEF、Canon EOS M50 CR3 的 SHA-256，准备图库后才开始计时。每轮新开进程，不清除系统文件缓存。先后顺序逐轮交换，避免某一版总是先跑。常规 `[perf]` 每版每项运行六次。
 
 | 项目 | 输入与计时边界 |
 | --- | --- |
@@ -32,7 +35,7 @@
 
 两个平铺目录各加 1,000 个无关文件和 4 个损坏文件。首次返回有效照片和完成最终排序分别计时。Windows 用 Folder / Jpeg 的 `scan` 路径，Mac 调用查看器的扫描函数并按同一排序规则整理。都不含用户界面绘制，也不使用持久化图片库。逐项核对路径集合、文件 ID 数和拒绝数。Mac 另测从单张照片进入含硬链接的目录和中途取消。RSS 为该测试进程的峰值，Windows 使用峰值工作集，含验证开销。这个指标不等于显存。
 
-测量起点是向主线程发送方向键，终点是正确主图提交渲染。Windows 使用隐藏测试窗口的 `Launch::presented`，Mac 使用窗口实际提交 Metal 命令后的回调。结果包含调度等待，未测 GPU 执行完毕、显示器刷新或完整交互帧率。两端窗口目标尺寸为 1366 × 768，界面部件、图像面积和图形后端存在差异。软件、虚拟和实体 GPU 的数字应分开解读。
+测量起点是向主线程发送方向键，终点是正确主图提交渲染。Windows 使用隐藏测试窗口的 `Launch::presented`，Mac 使用窗口实际提交 Metal 命令后的回调。正式计时包含调度等待，终点早于 GPU 完成与显示器刷新。两端窗口目标尺寸为 1366 × 768，界面部件、图像面积和图形后端存在差异。软件、虚拟和实体 GPU 的数字应分开解读。
 
 ## 核验与汇总
 

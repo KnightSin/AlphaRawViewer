@@ -100,8 +100,15 @@ add_custom_command(OUTPUT "${icon}"
           "${CMAKE_CURRENT_SOURCE_DIR}/../src/app.ico" "${icon}"
   DEPENDS icon.py ../src/app.ico VERBATIM)
 set_source_files_properties("${icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+add_library(alpha_backing STATIC backing.mm)
+target_link_libraries(alpha_backing PUBLIC "-framework AppKit" "-framework CoreGraphics"
+  "-framework IOSurface" "-framework QuartzCore")
+add_executable(backing_tests backing_tests.mm)
+target_link_libraries(backing_tests PRIVATE alpha_backing)
+add_test(NAME window_backing COMMAND backing_tests)
+
 add_executable(AlphaRawViewer MACOSX_BUNDLE main.mm viewer.mm chrome.mm review_controls.mm "${icon}")
-target_link_libraries(AlphaRawViewer PRIVATE alpha_desktop alpha_metal
+target_link_libraries(AlphaRawViewer PRIVATE alpha_desktop alpha_metal alpha_backing
   "-framework AppKit" "-framework MetalKit" "-framework UniformTypeIdentifiers" "-framework CoreGraphics")
 set_target_properties(AlphaRawViewer PROPERTIES
   OUTPUT_NAME "Alpha RAW Viewer"
@@ -122,6 +129,10 @@ function(add_viewer_benchmark target root)
   set(gui "${root}/macos")
   add_executable(${target} EXCLUDE_FROM_ALL perf/mac.mm "${gui}/chrome.mm"
     "${gui}/renderer.mm" "${gui}/browser.cpp" "${root}/src/loader.cpp")
+  if(EXISTS "${gui}/backing.mm")
+    target_sources(${target} PRIVATE "${gui}/backing.mm")
+    target_link_libraries(${target} PRIVATE "-framework IOSurface")
+  endif()
   if(EXISTS "${gui}/ui/desktop.cpp")
     target_link_libraries(${target} PRIVATE alpha_desktop)
   endif()
@@ -143,5 +154,4 @@ if(ALPHA_REFERENCE AND EXISTS "${ALPHA_REFERENCE}/macos/viewer.mm")
 endif()
 
 add_viewer_benchmark(viewer_trace "${CMAKE_CURRENT_SOURCE_DIR}/..")
-target_link_libraries(viewer_trace PRIVATE "-framework IOSurface")
 target_compile_definitions(viewer_trace PRIVATE ALPHA_TRACE=1)

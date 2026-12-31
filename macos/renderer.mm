@@ -1,7 +1,6 @@
 #include "renderer.hpp"
 #include "perf/trace.hpp"
 #ifdef ALPHA_TRACE
-#import <QuartzCore/CAMediaTimingFunction.h>
 #import <QuartzCore/CABase.h>
 #endif
 using namespace c2;
