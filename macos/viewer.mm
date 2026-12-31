@@ -90,7 +90,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     Token _cancel;
     dispatch_queue_t _scanner;
     dispatch_source_t _pressure;
-    NSUInteger _generation;
+    NSUInteger _generation,_presented;
     BOOL _sidebar,_film,_scanning,_pan,_closed,_snapshot;
     int _skipped;
     double _scroll;
@@ -160,6 +160,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (BOOL)acceptsFirstResponder {return YES;}
 - (BOOL)isOpaque {return YES;}
 - (void)shutdown {
+    if(_closed)return;
     _closed=YES;
     if(_cancel)*_cancel=true;
     if(_pressure)dispatch_source_cancel(_pressure);
@@ -189,6 +190,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _buttons[Prev].frame=rect(9,y,28,48);
     _buttons[Next].frame=rect(v.w-37,y,28,48);
     _buttons[Welcome].frame=rect(v.w/2-63,y+51,126,32);
+    [self updateButtons];
     self.needsDisplay=YES;
 }
 - (void)viewDidMoveToWindow {[super viewDidMoveToWindow];[self arrange];}
@@ -207,7 +209,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         _surface.hidden=YES;
         _fallback=image(_frame);
         self.needsDisplay=YES;
-    }
+    }else ++_presented;
 }
 - (void)setPhoto:(FramePtr)frame {
     if(_frame==frame)return;
@@ -258,7 +260,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 - (void)changed {
     _beforeFocus.reset();
-    _pan=NO;
+    if(_pan){_pan=NO;[NSCursor.arrowCursor set];}
     auto token=++_generation;
     [self updatePhoto];
     __weak ARViewer* weak=self;
@@ -278,7 +280,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 - (void)acceptBatch:(std::shared_ptr<Scan>)batch last:(BOOL)last {
     _skipped+=batch->errors;
-    if(!batch->problem.empty() && !_message.length)_message=string(wide(batch->problem));
+    if(!batch->problem.empty() && !_message.length)_message=string(c2::wide(batch->problem));
     bool first=!_browser->count();
     _browser->append(std::move(batch->photos));
     if(last){
@@ -295,6 +297,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto cancel=_cancel=std::make_shared<std::atomic_bool>(false);
     _url=url.URLByStandardizingPath;
     _scanning=YES;_skipped=0;_message=nil;_beforeFocus.reset();
+    if(_pan){_pan=NO;[NSCursor.arrowCursor set];}
+    _scroll=0;
     ++_generation;
     _browser->reset();
     auto path=fs::path(_url.fileSystemRepresentation);
@@ -421,7 +425,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 
 - (void)zoomChanged {
     _browser->detail(true);
-    [self updatePhoto];
+    auto result=_browser->visible();
+    if(result.frame!=_frame || !result.error.empty() || _problem.length)[self updatePhoto];
+    else {
+        [self updateButtons];
+        [self setNeedsDisplayInRect:_layout.tools];
+        if(!_renderer)[self setNeedsDisplayInRect:_layout.canvas];
+    }
     _surface.needsDisplay=YES;
 }
 - (void)performTool:(id)sender {
@@ -599,6 +609,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.012]];
         if(!predicate())throw Problem("window timed out waiting for the selected image");
     };
+    auto mouse=[&](NSEventType type,NSPoint p,int clicks){
+        return [NSEvent mouseEventWithType:type location:[server convertPoint:p toView:nil]
+            modifierFlags:0 timestamp:0 windowNumber:server.window.windowNumber
+            context:nil eventNumber:1 clickCount:clicks pressure:1];
+    };
     auto key=[&](unichar code){
         auto str=[NSString stringWithCharacters:&code length:1];
         auto event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
@@ -628,6 +643,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(b.current()->meta.brand()!=Brand::Nikon)throw Problem("wrong initial photo");
         [self.window displayIfNeeded];
         if(_surface && !_surface.hidden)[_surface draw];
+        if(MTLCreateSystemDefaultDevice() && (!_renderer || !_presented))
+            throw Problem("Metal window never submitted a drawable");
         key(NSHomeFunctionKey);
         for(int i=0;i<64;++i){
             key(i%2?NSLeftArrowFunctionKey:NSRightArrowFunctionKey);
@@ -635,6 +652,16 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             if(!_frame || _frame!=b.images.get(b.current(),Quality::Fast).frame)
                 throw Problem("stale visible image");
         }
+        auto point=NSMakePoint(NSMidX(_layout.canvas),NSMidY(_layout.canvas));
+        [self mouseDown:mouse(NSEventTypeLeftMouseDown,point,2)];
+        if(b.view.zoom!=1)throw Problem("double click");
+        auto before=b.view.rect();
+        [self mouseDown:mouse(NSEventTypeLeftMouseDown,point,1)];
+        point.x+=28;point.y-=15;
+        [self mouseDragged:mouse(NSEventTypeLeftMouseDragged,point,1)];
+        [self mouseUp:mouse(NSEventTypeLeftMouseUp,point,1)];
+        if(before==b.view.rect())throw Problem("drag did not pan");
+        key('z');if(b.view.zoom)throw Problem("Z toggle");
         key('z');key('k');key(NSRightArrowFunctionKey);
         if(b.view.zoom!=1 || b.index()!=1 || !b.keepZoom)throw Problem("pinned zoom");
         key('k');key(NSLeftArrowFunctionKey);
@@ -650,7 +677,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         save(720,510,@"compact.png");
         save(1920,1080,@"wide.png");
         std::cout<<"PASS AppKit open, 64 key events, fit, pin, zoom, strip, cancelled scan; renderer "
-                 <<(_renderer?"Metal":"Core Graphics")<<std::endl;
+                 <<(_renderer?"Metal":"Core Graphics")<<", drawable submissions "<<_presented<<std::endl;
         return YES;
     }catch(const std::exception& e){
         std::cerr<<e.what()<<" count="<<b.count()<<" skipped="<<_skipped<<std::endl;

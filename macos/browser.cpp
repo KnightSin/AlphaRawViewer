@@ -93,6 +93,7 @@ void Browser::scrollStrip(int steps) {
     demand();
 }
 void Browser::detail(bool value) {
+    if(detail_==value && requestedRaw_==wantsRaw())return;
     detail_=value;demand();
 }
 void Browser::setRaw(bool value) {
@@ -107,8 +108,9 @@ void Browser::demand() {
     auto p=current();
     if(!p)return;
     std::vector<Need> tasks{{p,Quality::Fast}};
-    if(wantsRaw())tasks.push_back({p,Quality::Develop});
-    if(hasFull(p) && !wantsRaw())tasks.push_back({p,Quality::Full,!detail_});
+    requestedRaw_=wantsRaw();
+    if(requestedRaw_)tasks.push_back({p,Quality::Develop});
+    else if(hasFull(p))tasks.push_back({p,Quality::Full,!detail_});
     for(int step=1;step<=10;++step){
         for(int sign:{1,-1}){
             auto neighbor=at(index_+sign*direction_*step);

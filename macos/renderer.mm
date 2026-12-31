@@ -40,6 +40,7 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     if(!cmd)return false;
     if(!frame)clear();
     else if(frame->serial!=serial_){
+        if(frame->w>16384 || frame->h>16384)return false;
         auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
             width:frame->w height:frame->h mipmapped:YES];
         desc.storageMode=[device_ supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;

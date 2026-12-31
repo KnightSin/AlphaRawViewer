@@ -22,7 +22,7 @@ struct Viewport {
 class Browser {
     std::vector<PhotoPtr> items_;
     int index_=-1,direction_=1,first_=0,slots_=0;
-    bool detail_=false;
+    bool detail_=false,requestedRaw_=false;
     void reveal();
     void demand();
 public:
