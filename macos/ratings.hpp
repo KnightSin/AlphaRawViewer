@@ -8,14 +8,27 @@ using namespace c2;
 
 enum class Field {Flag,Stars,Color};
 
+// Lightroom-labels.txt uses the five Windows colors in red-to-purple order.
+class ColorNames {
+    std::array<std::string,6> names_{"","红色","黄色","绿色","蓝色","紫色"};
+    std::array<std::wstring,6> keys_{};
+public:
+    ColorNames()=default;
+    explicit ColorNames(std::string_view config);
+    bool custom() const {return !keys_[1].empty();}
+    int index(const std::string& name) const;
+    const std::string& name(int color) const {return names_.at(color);}
+};
+inline const ColorNames stockColors;
+
 // Keep an absent rating distinct from zero, and preserve unknown Lightroom
 // labels during edits to other fields, including undo of a batch.
 struct Tags {
     int rating=-2, flag=0;
     std::string label;
     bool operator==(const Tags&) const = default;
-    Mark mark() const;
-    void change(Field field,int value);
+    Mark mark(const ColorNames& colors=stockColors) const;
+    void change(Field field,int value,const ColorNames& colors=stockColors);
     void copy(const Tags& from,Field field);
 };
 struct Review {

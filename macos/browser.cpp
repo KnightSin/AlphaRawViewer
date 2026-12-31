@@ -82,9 +82,12 @@ Box GridLayout::thumb() const {
     return {float(width-8),float(scroll/limit*(height-h)),5,float(h)};
 }
 
-void Browser::reset() {
-    undo_.clear();redo_.clear();reviews_.clear();companions_.clear();all_.clear();
-    common_.reset();filter_={};paused_.reset();filmBatch_=false;reverse_=false;
+void Browser::reset(bool refresh) {
+    refreshPath_=refresh && current()?current()->path:fs::path{};
+    refreshJpeg_=refresh && showingJpeg();
+    undo_.clear();redo_.clear();reviews_.clear();companions_.clear();jpeg_.reset();all_.clear();
+    common_.reset();filmBatch_=false;
+    if(!refresh){filter_={};paused_.reset();reverse_=false;}
     picks_.clear();items_.clear();index_=other_=rangeEnd_=-1;first_=0;direction_=1;
     if(split())mode_=Mode::Single;
     activeLeft_=false;
@@ -102,15 +105,57 @@ void Browser::append(std::vector<PhotoPtr> batch) {
     if(index_<0)select(0);
     else demand();
 }
-void Browser::finishScan() {
+void Browser::finishScan(bool preferJpeg) {
     if(all_.empty())return;
+    // Only collapse an unambiguous pair, using the same model and EXIF
+    // checks as the Windows viewer. Preserve independent JPEGs for browsing.
+    struct Candidate {PhotoPtr raw,jpeg;bool ambiguous=false;};
+    std::unordered_map<fs::path::string_type,Candidate> pairs;
+    auto key=[](const PhotoPtr& p){return fs::path(p->path).replace_extension().native();};
+    auto primary=current();
+    PhotoPtr target;
+    if(std::any_of(all_.begin(),all_.end(),[](auto& p){return p->meta.raw;})){
+        for(auto& p:all_)if(!p->meta.raw){
+            auto& pair=pairs[key(p)];
+            if(pair.jpeg)pair.ambiguous=true;
+            pair.jpeg=p;
+        }
+    }
+    if(!pairs.empty()){
+        for(auto& p:all_)if(p->meta.raw){
+            auto it=pairs.find(key(p));
+            if(it==pairs.end())continue;
+            if(it->second.raw)it->second.ambiguous=true;
+            it->second.raw=p;
+        }
+        std::erase_if(all_,[&](const PhotoPtr& p){
+            if(p->meta.raw)return false;
+            auto& pair=pairs.at(key(p));
+            if(pair.ambiguous || !pair.raw || !matchesPair(*pair.raw,*p))return false;
+            companions_[pair.raw.get()]=p;
+            if(p==primary)target=pair.raw;
+            if(picks_.erase(p.get()))picks_.insert(pair.raw.get());
+            return true;
+        });
+    }
     std::stable_sort(all_.begin(),all_.end(),earlier);
     if(reverse_)std::reverse(all_.begin(),all_.end());
-    std::unordered_set<std::wstring> jpeg;
-    for(auto& p:all_)if(!p->meta.raw)jpeg.insert(lower(pathText(p->path.stem())));
-    if(!jpeg.empty())for(auto& p:all_)if(p->meta.raw && jpeg.contains(lower(pathText(p->path.stem()))))
-        companions_.insert(p.get());
-    project();
+    if(!refreshPath_.empty()){
+        auto found=std::find_if(all_.begin(),all_.end(),[&](auto& p){return p->path==refreshPath_;});
+        if(found!=all_.end())target=*found;
+        preferJpeg=refreshJpeg_;
+        refreshPath_.clear();refreshJpeg_=false;
+    }
+    project(target);
+    if(preferJpeg && target && current()==target)toggleCompanion();
+}
+bool Browser::toggleCompanion(){
+    if(split() || inGrid())return false;
+    auto it=companions_.find(current().get());
+    if(it==companions_.end())return false;
+    jpeg_=jpeg_?PhotoPtr{}:it->second;
+    view.fit();refresh();
+    return true;
 }
 void Browser::dimensions(Viewport& v,const PhotoPtr& p){
     if(!p){v.pixelsW=v.pixelsH=0;return;}
@@ -128,13 +173,14 @@ void Browser::activate(int next) {
     if(!picked(next)){filmBatch_=false;picks_.clear();picks_.insert(items_[next].get());}
     rangeEnd_=-1;
     if(next==index_)return;
+    jpeg_.reset();
     if(next==other_){other_=index_;activeLeft_=!activeLeft_;}
     direction_=next>index_?1:-1;
     index_=next;
     if(!keepZoom && !split())view.fit();
 }
 void Browser::refresh(){
-    dimensions(view,current());
+    dimensions(view,display());
     detail_=view.zoom>0;
     reveal();demand();
 }
@@ -191,12 +237,13 @@ bool Browser::mode(Mode next,int pairWith) {
         }
         if(pairWith<0)pairWith=index_+1<count()?index_+1:index_-1;
         if(pairWith==index_ || !at(pairWith))return false;
+        jpeg_.reset();
         int fixed=index_;
         mode_=next;other_=-1;activate(pairWith);
         other_=fixed;activeLeft_=false;
     }else{
         mode_=next;other_=-1;activeLeft_=false;rangeEnd_=-1;
-        if(inGrid())view.fit();
+        if(inGrid()){jpeg_.reset();view.fit();}
         else if(picks_.empty())picks_.insert(current().get());
     }
     refresh();
@@ -276,10 +323,10 @@ void Browser::setRaw(bool value) {
 bool Browser::needsRaw(const PhotoPtr& p) const {
     return p && p->meta.raw && (raw || (view.zoom>0 && !p->meta.fullPreview));
 }
-bool Browser::wantsRaw() const {return needsRaw(current());}
+bool Browser::wantsRaw() const {return needsRaw(display());}
 static bool hasFull(const PhotoPtr& p){return !p->meta.raw || p->meta.fullPreview;}
 void Browser::demand() {
-    auto p=current();
+    auto p=display();
     if(!p)return;
     if(inGrid()){
         // No invisible full resolution or RAW work. Visible cells have
@@ -320,7 +367,7 @@ void Browser::demand() {
     images.demand(tasks);
 }
 Loaded Browser::visible(bool peer) {
-    auto p=peer?at(other_):current();
+    auto p=peer?at(other_):display();
     if(!p)return {};
     if(inGrid())return images.get(p,Quality::Thumb);
     Loaded result;

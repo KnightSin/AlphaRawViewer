@@ -49,11 +49,57 @@ void largeSelection(){
     b.pick(Pick::Flagged);CHECK(b.selectedCount()==3333);
     std::cout<<"PASS 10000 entries, 1666 filtered edits, undo and search, filter ms "<<elapsed<<std::endl;
 }
+void customLabels(){
+    const ColorNames preset("\xef\xbb\xbf复核\r\nTest\n留档\nSend & print\n精选\n");
+    CHECK(preset.custom() && preset.index("TEST")==2 && preset.index("精选")==5);
+    CHECK(preset.index("Red")==1 && preset.index("绿")==3 && preset.index("蓝色")==4);
+    for(auto bad:{"","1\n2\n3\n4","a\nA\nc\nd\ne","a\nb\n\t\nd\ne","a\nb\nc\n\nd\ne"})
+        rejected([&]{ColorNames names(bad);});
+    Browser b([]{});
+    b.colors=preset;
+    auto a=photo("A.NEF"),other=photo("B.NEF");
+    b.load(a,{{3,0,"test"}});b.append({a,other});b.finishScan();
+    CHECK(b.commonMark().color==2);
+    Filter f;f.color=2;b.filter(f);CHECK(b.count()==1 && b.current()==a);
+    done(b,b.edit(Field::Color,4));CHECK(b.count()==0 && b.review(a).tags.label=="Send & print");
+    done(b,b.history(false));CHECK(b.count()==1 && b.review(a).tags.label=="test");
+}
+void pairedReview(){
+    auto raw=photo("A.NEF"),jpg=photo("A.JPG",false);
+    Browser b([]{});
+    b.append({jpg,raw,photo("B.NEF")});
+    b.finishScan(true); // opening a matched JPEG directly
+    CHECK(b.total()==2 && b.current()==raw && b.showingJpeg() && b.display()==jpg);
+    auto edit=b.edit(Field::Stars,5);
+    CHECK(edit && edit->edits.size()==1 && edit->edits[0].photo==raw && edit->edits[0].sidecar=="A.xmp");
+    done(b,edit);
+    CHECK(b.review(jpg).tags==Tags{} && b.review(raw).tags.rating==5);
+    Filter f;f.paired=true;f.stars=5;b.filter(f);
+    CHECK(b.count()==1 && b.display()==jpg);
+    b.reverse();b.reset(true);
+    b.load(raw,{{5}});b.append({raw,jpg,photo("B.NEF")});b.finishScan();
+    CHECK(b.count()==1 && b.display()==jpg && b.current()==raw && b.reversed());
+    CHECK(!b.canUndo(false) && b.filter().paired && b.filter().stars==5);
+    b.reverse();b.filter({});b.select(1);
+    CHECK(!b.showingJpeg() && !b.toggleCompanion() && b.display()==b.current());
+    b.select(0);CHECK(b.toggleCompanion() && b.display()==jpg);
+    b.mode(Mode::Pair);CHECK(!b.showingJpeg() && !b.toggleCompanion());
+    b.reset();b.append({raw,jpg,photo("A.jpeg",false)});b.finishScan();
+    CHECK(b.count()==3 && !b.paired(raw));
+    b.reset();b.append({raw,jpg,photo("A.CR3")});b.finishScan();
+    CHECK(b.count()==3 && !b.paired(raw));
+    auto other=std::make_shared<Photo>(*jpg);
+    other->meta.model=L"Different camera";
+    b.reset();b.append({raw,other});b.finishScan();
+    CHECK(b.count()==2 && !b.paired(raw));
+    b.reset();b.append({raw,photo("Other/A.jpg",false)});b.finishScan();
+    CHECK(b.count()==2 && !b.paired(raw));
+}
 void exercise(){
-    auto a=photo("A.NEF"),b=photo("B.NEF"),c=photo("C.CR3"),d=photo("D.ARW"),jpg=photo("B.jpg",false);
+    auto a=photo("A.NEF"),b=photo("B.NEF"),c=photo("C.CR3"),d=photo("D.ARW"),jpg=photo("E.jpg",false);
     Browser view([]{});
     view.load(a,{{4,1,"Red"}});view.load(b,{{2,0,"蓝色"}});view.load(c,{{5,-1,"婚礼精选"}});
-    view.append({a,b,c,d,jpg});
+    view.append({a,b,c,d,jpg,photo("B.jpg",false)});
     view.finishScan();view.mode(Mode::Grid);
     CHECK(view.total()==5 && view.paired(b) && !view.paired(a));
     CHECK(view.commonMark()==Mark{4,1,1});
@@ -126,5 +172,5 @@ void exercise(){
 }
 }
 int main()try{
-    exercise();largeSelection();std::cout<<"PASS "<<passes<<" marker, scope, history and filter checks\n";
+    exercise();customLabels();pairedReview();largeSelection();std::cout<<"PASS "<<passes<<" marker, scope, history and filter checks\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}

@@ -39,7 +39,10 @@ enum class Pick {Toggle,Range,AddRange,Extend,All,None,Only,Flagged,KeepFlagged}
 class Browser {
     std::vector<PhotoPtr> all_,items_;
     std::unordered_map<const Photo*,Review> reviews_;
-    std::unordered_set<const Photo*> companions_;
+    std::unordered_map<const Photo*,PhotoPtr> companions_;
+    PhotoPtr jpeg_;
+    fs::path refreshPath_;
+    bool refreshJpeg_=false;
     std::deque<Changes> undo_,redo_;
     std::optional<Filter> paused_;
     Filter filter_;
@@ -64,6 +67,7 @@ class Browser {
     void demand();
 public:
     int total() const {return int(all_.size());}
+    ColorNames colors;
     bool locked=false;
     bool reversed() const {return reverse_;}
     const Filter& filter() const {return filter_;}
@@ -71,6 +75,9 @@ public:
     const Review& review(const PhotoPtr& p) const;
     void load(const PhotoPtr& p,Review entry);
     bool paired(const PhotoPtr& p) const {return companions_.contains(p.get());}
+    bool showingJpeg() const {return bool(jpeg_);}
+    PhotoPtr display() const {return jpeg_?jpeg_:current();}
+    bool toggleCompanion();
     Mark commonMark() const;
     bool batch() const {return !split() && selectedCount()>1 && (inGrid() || filmBatch_);}
     void scope(bool all){filmBatch_=all;common_.reset();}
@@ -112,9 +119,9 @@ public:
     int slots() const {return slots_;}
     PhotoPtr at(int i) const {return i>=0 && i<count()?items_[i]:PhotoPtr{};}
     PhotoPtr current() const {return at(index_);}
-    void reset();
+    void reset(bool refresh=false);
     void append(std::vector<PhotoPtr> batch);
-    void finishScan();
+    void finishScan(bool preferJpeg=false);
     bool select(int position);
     void strip(int slots);
     void scrollStrip(int steps);

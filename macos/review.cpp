@@ -15,7 +15,7 @@ bool Browser::accepts(const PhotoPtr& p) const {
     if(!filter_.active())return true;
     auto& r=review(p);
     if(filter_.byMark() && !r.problem.empty())return false;
-    return filter_.match(*p,filter_.byMark()?r.tags.mark():Mark{},paired(p));
+    return filter_.match(*p,filter_.byMark()?r.tags.mark(colors):Mark{},paired(p));
 }
 void Browser::project(PhotoPtr target,bool first){
     auto previous=current(),fixed=at(other_),tail=at(rangeEnd_);
@@ -55,6 +55,7 @@ void Browser::project(PhotoPtr target,bool first){
         picks_.clear();rangeEnd_=-1;
         if(selectFirst && current())picks_.insert(current().get());
     }
+    if(current()!=previous)jpeg_.reset();
     if(!current()){
         first_=0;view.fit();dimensions(view,{});images.demand({});
         return;
@@ -86,7 +87,7 @@ bool Browser::canEdit() const {
 }
 Mark Browser::commonMark() const {
     if(!current() || picks_.empty())return {};
-    if(!batch())return review(current()).tags.mark();
+    if(!batch())return review(current()).tags.mark(colors);
     if(common_)return *common_;
     std::optional<Mark> result;
     std::string label;
@@ -95,7 +96,7 @@ Mark Browser::commonMark() const {
         auto it=reviews_.find(p);
         if(it!=reviews_.end() && !it->second.problem.empty())continue;
         const auto& tags=it==reviews_.end()?review({}).tags:it->second.tags;
-        auto value=tags.mark();
+        auto value=tags.mark(colors);
         if(!result){result=value;label=tags.label;continue;}
         if(result->stars!=value.stars)result->stars=-1;
         if(result->flag!=value.flag)result->flag=-2;
@@ -129,7 +130,7 @@ Changes Browser::edit(Field field,int value,bool step,bool advance){
         auto desired=r.tags;
         int v=value;
         if(step)v+=field==Field::Stars?std::max(0,desired.rating):desired.flag;
-        desired.change(field,v);
+        desired.change(field,v,colors);
         if(desired==r.tags)return;
         auto path=r.sidecar.empty()?fs::path(p->path).replace_extension(".xmp"):r.sidecar;
         action->edits.push_back({p,std::move(path),r.tags,std::move(desired)});

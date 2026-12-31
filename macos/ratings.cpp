@@ -1,27 +1,44 @@
 #include "ratings.hpp"
 
 namespace alpha {
-namespace {
-// Match the stock Windows label set. Keep these small lookups independent
-// of the Windows crop / journal parser, which requires float from_chars.
-constexpr std::string_view names[]{"","红色","黄色","绿色","蓝色","紫色"};
-int labelIndex(const std::string& name){
+ColorNames::ColorNames(std::string_view rest){
+    for(int i=1;i<=5;++i){
+        auto end=rest.find('\n');
+        auto line=rest.substr(0,end);
+        if(line.starts_with("\xef\xbb\xbf"))line.remove_prefix(3);
+        if(line.ends_with('\r'))line.remove_suffix(1);
+        auto name=wide(line);
+        auto key=lower(name);
+        auto last=keys_.begin()+i;
+        if(name.empty() || name.size()>128 || utf8(name)!=line ||
+           std::any_of(name.begin(),name.end(),[](wchar_t c){return c<32;}) ||
+           std::find(keys_.begin()+1,last,key)!=last)
+            throw Problem("请按红黄绿蓝紫的顺序填写五个不同的 UTF-8 标签名");
+        keys_[i]=std::move(key);names_[i]=line;
+        rest=end==rest.npos?std::string_view{}:rest.substr(end+1);
+    }
+}
+int ColorNames::index(const std::string& name) const {
     if(name.empty())return 0;
-    for(int i=1;i<=5;++i)if(name==names[i] || name==names[i].substr(0,3))return i;
+    std::wstring key;
+    if(custom()){
+        key=lower(wide(name));
+        for(int i=1;i<=5;++i)if(key==keys_[i])return i;
+    }
+    for(int i=1;i<=5;++i)if(name==stockColors.name(i) || name==std::string_view(stockColors.name(i)).substr(0,3))return i;
     constexpr std::wstring_view english[]{L"",L"red",L"yellow",L"green",L"blue",L"purple"};
-    auto key=lower(wide(name));
+    if(!custom())key=lower(wide(name));
     for(int i=1;i<=5;++i)if(key==english[i])return i;
     return 0;
 }
+Mark Tags::mark(const ColorNames& colors) const {
+    return {std::max(0,rating),colors.index(label),flag};
 }
-Mark Tags::mark() const {
-    return {std::max(0,rating),labelIndex(label),flag};
-}
-void Tags::change(Field field,int v){
+void Tags::change(Field field,int v,const ColorNames& colors){
     switch(field){
     case Field::Flag:flag=std::clamp(v,-1,1);break;
     case Field::Stars:if(v!=std::max(0,rating))rating=std::clamp(v,0,5);break;
-    case Field::Color:label=names[std::clamp(v,0,5)];break;
+    case Field::Color:label=colors.name(std::clamp(v,0,5));break;
     }
 }
 void Tags::copy(const Tags& from,Field field){

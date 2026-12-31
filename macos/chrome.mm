@@ -129,7 +129,8 @@ void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogr
     auto& entry=b.review(p);
     NSString* heading=b.batch() && b.inGrid()?[NSString stringWithFormat:@"批量标记   ·   %d 张",b.selectedCount()]:
         scope?@"选片标记":b.locked?@"选片标记   ·   已锁定":!b.selectedCount()?@"选片标记   ·   未选择照片":
-        p && !p->meta.raw?@"选片标记   ·   JPEG 只读":[@"选片标记" stringByAppendingString:side];
+        p && !p->meta.raw?@"选片标记   ·   JPEG 只读":
+        b.showingJpeg()?@"选片标记   ·   对应 RAW":[@"选片标记" stringByAppendingString:side];
     title(heading,259);
     if(!scope && mark.flag==-2)text(@"旗标不一",rect(x+154,260,w-154,29),11,0xb4c0d3,NSTextAlignmentRight);
     else if(!scope && entry.pending)text(@"正在保存",rect(x+154,260,w-154,29),11,0x96c0ff,NSTextAlignmentRight);
@@ -184,7 +185,7 @@ static void tile(Browser& b,int pos,NSRect r,bool grid,const FramePtr& primary={
     bool extras=!grid || b.grid.style!=0;
     bool multi=b.selectedCount()>1 && b.picked(pos);
     auto& review=b.review(p);
-    auto mark=review.tags.mark();
+    auto mark=review.tags.mark(b.colors);
     if(multi){
         auto cell=NSInsetRect(r,-3,-3);
         if(grid)cell.size.height+=b.grid.caption;
@@ -214,8 +215,17 @@ static void tile(Browser& b,int pos,NSRect r,bool grid,const FramePtr& primary={
         label.size.width-=mark.stars*size;
         auto name=string(pathText(p->path.filename()));
         if(!grid && mark.stars){
+            // Keep the frame number visible with a five-star rating. Never
+            // cut a Unicode filename in the middle of a composed character.
             name=name.stringByDeletingPathExtension;
-            if(name.length>5)name=[name substringFromIndex:name.length-5];
+            auto font=[NSFont systemFontOfSize:10 weight:current?NSFontWeightSemibold:NSFontWeightRegular];
+            if([name sizeWithAttributes:@{NSFontAttributeName:font}].width>label.size.width){
+                auto tail=[NSMutableParagraphStyle new];
+                tail.lineBreakMode=NSLineBreakByTruncatingHead;
+                [name drawInRect:NSInsetRect(label,0,2) withAttributes:@{NSFontAttributeName:font,
+                    NSParagraphStyleAttributeName:tail,NSForegroundColorAttributeName:color(current?0xffffff:0xcfdaeb)}];
+                name=nil;
+            }
         }
         text(name,label,grid?12:10,current?0xffffff:0xcfdaeb,NSTextAlignmentLeft,current);
         stars(line,mark.stars,size);
@@ -287,7 +297,7 @@ void compareBar(const Layout& l,Browser& b,NSString* issue,NSString* peerIssue){
         auto p=b.at(left?b.left():b.right());
         auto problem=active?issue:peerIssue;
         double extra=end-x>=348?82:0;
-        auto mark=b.review(p).tags.mark();
+        auto mark=b.review(p).tags.mark(b.colors);
         auto right=end-extra;
         if(mark.stars){
             text([NSString stringWithFormat:@"%d ★",mark.stars],rect(right-34,40,32,34),11,0xfac154,NSTextAlignmentCenter,true);
