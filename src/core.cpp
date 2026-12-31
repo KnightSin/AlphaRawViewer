@@ -1,8 +1,11 @@
 #include "core.hpp"
+#ifdef _WIN32
 #include <shlobj.h>
+#endif
 #include <cwctype>
 
 namespace c2 {
+#ifdef _WIN32
 std::string utf8(std::wstring_view s) {
     if (s.empty()) return {};
     int n=WideCharToMultiByte(CP_UTF8,0,s.data(),int(s.size()),nullptr,0,nullptr,nullptr);
@@ -24,6 +27,14 @@ std::wstring lower(std::wstring s) {
 bool samePath(const fs::path& a,const fs::path& b) {
     return CompareStringOrdinal(a.c_str(),-1,b.c_str(),-1,TRUE)==CSTR_EQUAL;
 }
+static bool sameMake(std::wstring_view a,std::wstring_view b) {
+    return a.size()==b.size() && CompareStringOrdinal(a.data(),int(a.size()),b.data(),int(b.size()),TRUE)==CSTR_EQUAL;
+}
+#else
+static bool sameMake(std::wstring_view a,std::wstring_view b) {
+    return a.size()==b.size() && lower(std::wstring(a))==lower(std::wstring(b));
+}
+#endif
 RawFormat rawFormat(std::wstring_view ext) {
     if(ext.size()!=4 || ext[0]!=L'.')return RawFormat::Unknown;
     auto ascii=[](wchar_t ch){return ch>=L'A' && ch<=L'Z'?wchar_t(ch+32):ch;};
@@ -37,7 +48,7 @@ RawFormat rawFormat(std::wstring_view ext) {
 Brand brandFromMake(std::wstring_view make){
     // LibRaw normally returns a canonical name. Handle retained EXIF names too.
     auto is=[&](std::wstring_view name){
-        return make.size()==name.size() && CompareStringOrdinal(make.data(),int(make.size()),name.data(),int(name.size()),TRUE)==CSTR_EQUAL;
+        return sameMake(make,name);
     };
     if(is(L"Ricoh")||is(L"Ricoh Imaging Company, Ltd."))return Brand::Ricoh;
     if(is(L"Leica")||is(L"Leica Camera AG"))return Brand::Leica;
@@ -53,9 +64,9 @@ Brand brandFromMake(std::wstring_view make){
     return Brand::Generic;
 }
 bool rawExtension(std::wstring_view ext) {return rawFormat(ext)!=RawFormat::Unknown;}
-bool isRaw(const fs::path& p) { return rawExtension(p.extension().native()); }
+bool isRaw(const fs::path& p) { return rawExtension(p.extension().wstring()); }
 bool sonyCamera(std::wstring_view make,std::wstring_view model) {
-    if(make.size()!=4 || CompareStringOrdinal(make.data(),4,L"SONY",4,TRUE)!=CSTR_EQUAL ||
+    if(!sameMake(make,L"SONY") ||
        model.size()>48 || !std::ranges::all_of(model,[](wchar_t c){
            return (c>=L'A' && c<=L'Z') || (c>=L'0' && c<=L'9') || c==L'-';
        }))return false;
@@ -64,6 +75,7 @@ bool sonyCamera(std::wstring_view make,std::wstring_view model) {
         if(model.starts_with(family) && model.size()>family.size())return true;
     return false;
 }
+#ifdef _WIN32
 bool isJpeg(const fs::path& p) {
     auto e = p.extension();
     return !_wcsicmp(e.c_str(),L".jpg") || !_wcsicmp(e.c_str(),L".jpeg");
@@ -88,12 +100,14 @@ fs::path appData() {
     CoTaskMemFree(dir);
     return out/L"AlphaRawViewer";
 }
+#endif
 fs::path absolutePath(const fs::path& path) {
     std::error_code ec;
     auto full = fs::absolute(path,ec);
     if(ec) throw Problem("无效路径");
     return full.lexically_normal().make_preferred();
 }
+#ifdef _WIN32
 std::wstring extendedPath(const fs::path& p) {
     const auto& s=p.native();
     // Win32's extended path prefix disables the usual slash normalization.
@@ -142,6 +156,7 @@ bool Input::unchanged() const {
         version_.write==ticks(info.ftLastWriteTime) &&
         version_.size==((uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow);
 }
+#endif
 Box Box::clipped() const {
     const float a=std::clamp(x,0.f,1.f), b=std::clamp(y,0.f,1.f);
     return {a,b,std::clamp(x+w,a,1.f)-a,std::clamp(y+h,b,1.f)-b};
@@ -307,7 +322,7 @@ Preview Meta::choose(int edge) const {
 }
 void Photo::prepare() {
     cache=file.cacheKey();
-    search=lower(path.native()+L" "+meta.when+L" "+meta.lens+L" "+meta.focalText()+L" "+meta.model+
+    search=lower(path.wstring()+L" "+meta.when+L" "+meta.lens+L" "+meta.focalText()+L" "+meta.model+
                  L" "+meta.cameraName()+L" ISO"+meta.isoText()+L" "+meta.make);
     if(extendedFormat(meta.format)){
         auto compact=lower(meta.model);
@@ -350,6 +365,7 @@ bool earlier(const PhotoPtr& a,const PhotoPtr& b) {
     if(l.sequence!=r.sequence)return l.sequence<r.sequence;
     return a->path.native()<b->path.native();
 }
+#ifdef _WIN32
 int64_t Meta::captureTimeMs() const {
     if(when.size()<19)return -1;
     auto part=[&](size_t off,size_t n){
@@ -369,6 +385,7 @@ int64_t Meta::captureTimeMs() const {
     FILETIME ft{};
     return SystemTimeToFileTime(&st,&ft)?int64_t(ticks(ft)/10000):-1;
 }
+#endif
 namespace {
 // Ace Pro 2 can finish its same-shot JPEG two seconds after the DNG.
 // A matching stem alone is never evidence for this exception, especially

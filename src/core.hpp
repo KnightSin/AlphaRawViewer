@@ -1,5 +1,7 @@
 #pragma once
+#ifdef _WIN32
 #include <windows.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -80,11 +82,12 @@ inline bool validRawResolution(RawFormat format,int w,int h) {
 }
 bool isRaw(const fs::path& path);
 bool isJpeg(const fs::path& path);
+fs::path absolutePath(const fs::path&);
+#ifdef _WIN32
 bool skipAttributes(DWORD attr);
 uint64_t ticks(FILETIME ft);
 std::wstring errorText(DWORD e);
 fs::path appData();
-fs::path absolutePath(const fs::path&);
 std::wstring extendedPath(const fs::path&);
 
 class Handle {
@@ -103,21 +106,35 @@ public:
     HANDLE get() const { return handle_; }
 };
 
+#endif
+
 struct FileVersion {
     uint64_t size = 0, write = 0, created = 0;
     std::string id;
     bool operator==(const FileVersion&) const = default;
     std::string cacheKey() const { return std::format("{}-{:x}-{:x}", id, size, write); }
 };
+#ifdef _WIN32
 FileVersion fileVersion(const BY_HANDLE_FILE_INFORMATION& info,const fs::path& path);
+#endif
 
 class Input {
+#ifdef _WIN32
     Handle h;
+#else
+    int fd_ = -1;
+#endif
     FileVersion version_;
 public:
     explicit Input(const fs::path& path);
     const FileVersion& version() const { return version_; }
+#ifdef _WIN32
     HANDLE handle() const { return h.get(); }
+#else
+    ~Input();
+    Input(const Input&) = delete;
+    Input& operator=(const Input&) = delete;
+#endif
     Bytes read(uint64_t offset, size_t count) const;
     bool unchanged() const;
 };
