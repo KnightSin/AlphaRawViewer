@@ -46,6 +46,13 @@
         entry.tag=i;entry.target=_viewer;
     }
     [fileMenu addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"w"];
+    auto edit=submenu(@"编辑");
+    [edit addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [edit addItem:NSMenuItem.separatorItem];
+    [edit addItemWithTitle:@"搜索照片…" action:@selector(findPhotos:) keyEquivalent:@"f"].target=_viewer;
     auto windowMenu=submenu(@"窗口");
     [windowMenu addItemWithTitle:@"最小化" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
     [windowMenu addItemWithTitle:@"缩放窗口" action:@selector(performZoom:) keyEquivalent:@""];
@@ -74,6 +81,10 @@
     if(_viewer && _initialURL)[_viewer openURL:_initialURL];
 }
 - (void)windowDidEnterFullScreen:(NSNotification*)notification {[_viewer setNeedsDisplay:YES];}
+- (BOOL)windowShouldClose:(NSWindow*)window {return [_viewer mayLeave];}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
+    return [_viewer mayLeave]?NSTerminateNow:NSTerminateCancel;
+}
 - (void)windowWillClose:(NSNotification*)notification {[_viewer shutdown];}
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender {return YES;}
 - (void)applicationWillTerminate:(NSNotification*)notification {[_viewer shutdown];}

@@ -78,7 +78,7 @@ add_custom_command(OUTPUT "${icon}"
           "${CMAKE_CURRENT_SOURCE_DIR}/../src/app.ico" "${icon}"
   DEPENDS icon.py ../src/app.ico VERBATIM)
 set_source_files_properties("${icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-add_executable(AlphaRawViewer MACOSX_BUNDLE main.mm viewer.mm chrome.mm "${icon}")
+add_executable(AlphaRawViewer MACOSX_BUNDLE main.mm viewer.mm chrome.mm review_controls.mm "${icon}")
 target_link_libraries(AlphaRawViewer PRIVATE alpha_browser alpha_metal
   "-framework AppKit" "-framework MetalKit" "-framework UniformTypeIdentifiers" "-framework CoreGraphics")
 set_target_properties(AlphaRawViewer PROPERTIES
@@ -101,7 +101,7 @@ function(add_viewer_benchmark target root)
   add_executable(${target} EXCLUDE_FROM_ALL perf/mac.mm "${gui}/chrome.mm"
     "${gui}/renderer.mm" "${gui}/browser.cpp" "${root}/src/loader.cpp")
   if(EXISTS "${gui}/review.cpp")
-    target_sources(${target} PRIVATE "${gui}/review.cpp")
+    target_sources(${target} PRIVATE "${gui}/review.cpp" "${gui}/review_controls.mm")
     target_link_libraries(${target} PRIVATE alpha_marks)
   endif()
   target_include_directories(${target} PRIVATE "${gui}" "${root}/src")

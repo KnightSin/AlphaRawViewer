@@ -1,4 +1,4 @@
-#include "chrome.hpp"
+#include "review_controls.hpp"
 namespace ui {
 NSColor* color(unsigned rgb,double alpha){
     return [NSColor colorWithSRGBRed:((rgb>>16)&255)/255. green:((rgb>>8)&255)/255.
@@ -52,13 +52,15 @@ NSRect Layout::pane(bool left) const {
     const double half=std::floor(canvas.size.width/2);
     return rect(left?2:canvas.size.width-half+2,canvas.origin.y+2,half-4,canvas.size.height-4);
 }
-void Layout::arrange(NSSize size,bool sidebar,bool film,bool grid){
+void Layout::arrange(NSSize size,bool sidebar,bool film,bool grid,bool bar){
     double w=size.width,h=size.height,side=sidebar && w>=930?(w>=1240?284:258):0;
     double stripH=!grid && film && h>=510?(h>=720?96:82):0;
     header=rect(0,0,w,40);
-    tools=rect(0,grid?h-60:40,w-side,34);
-    canvas=rect(0,grid?40:74,w-side,h-74-26-stripH);
-    strip=rect(0,NSMaxY(canvas),w-side,stripH);
+    tools=rect(0,40,w-side,grid?0:34);
+    double filterH=bar?34:0;
+    canvas=rect(0,NSMaxY(tools),w-side,h-NSMaxY(tools)-26-stripH-filterH);
+    filters=rect(0,NSMaxY(canvas),w-side,filterH);
+    strip=rect(0,NSMaxY(filters),w-side,stripH);
     panel=rect(w-side,40,side,h-66);
     footer=rect(0,h-26,w,26);
     pitch=stripH>90?128:107;
@@ -121,9 +123,26 @@ void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogr
         text(values[i],rect(left,205,width,19),12,0xe6eaf0,NSTextAlignmentCenter,true);
         text(labels[i],rect(left,224,width,18),10,0x9faabd,NSTextAlignmentCenter);
     }
-    title(@"拍摄与对焦信息",259);
-    int y=291;
+    auto& b=browser;
+    auto mark=b.commonMark();
+    bool scope=b.selectedCount()>1 && !b.split() && !b.inGrid();
+    auto& entry=b.review(p);
+    NSString* heading=b.batch() && b.inGrid()?[NSString stringWithFormat:@"批量标记   ·   %d 张",b.selectedCount()]:
+        scope?@"选片标记":b.locked?@"选片标记   ·   已锁定":!b.selectedCount()?@"选片标记   ·   未选择照片":
+        p && !p->meta.raw?@"选片标记   ·   JPEG 只读":[@"选片标记" stringByAppendingString:side];
+    title(heading,259);
+    if(!scope && mark.flag==-2)text(@"旗标不一",rect(x+154,260,w-154,29),11,0xb4c0d3,NSTextAlignmentRight);
+    else if(!scope && entry.pending)text(@"正在保存",rect(x+154,260,w-154,29),11,0x96c0ff,NSTextAlignmentRight);
+    else if(!scope && !entry.problem.empty())text(@"XMP 异常",rect(x+154,260,w-154,29),11,0xffbd5b,NSTextAlignmentRight);
+    fill(rect(x,289,w,33),0x0c0f14,5);
+    text(mark.stars<0?@"星级不一":@"星级评定",rect(x,324,70,24),11,0xacb8c9);
+    bool custom=!mark.color && !entry.tags.label.empty() && b.selectedCount();
+    text(mark.color<0?@"颜色不一":custom?@"自定义标签":@"颜色标签",rect(x,350,70,24),11,custom?0xffbd5b:0xacb8c9);
+    if(NSMaxY(l.panel)<435){[NSGraphicsContext restoreGraphicsState];return;}
+    title(@"拍摄与对焦信息",384);
+    int y=416;
     auto row=[&](NSString* label,NSString* value){
+        if(y+22>NSMaxY(l.panel))return;
         text(label,rect(x,y,63,23),11,0x9faabd);
         text(value.length?value:@"—",rect(x+65,y,w-65,23),12);
         y+=24;
@@ -164,6 +183,8 @@ static void tile(Browser& b,int pos,NSRect r,bool grid,const FramePtr& primary={
     bool pair=b.split() && (current || b.other()==pos);
     bool extras=!grid || b.grid.style!=0;
     bool multi=b.selectedCount()>1 && b.picked(pos);
+    auto& review=b.review(p);
+    auto mark=review.tags.mark();
     if(multi){
         auto cell=NSInsetRect(r,-3,-3);
         if(grid)cell.size.height+=b.grid.caption;
@@ -177,8 +198,8 @@ static void tile(Browser& b,int pos,NSRect r,bool grid,const FramePtr& primary={
     if(auto f=mainCell?primary:thumb.frame){
         double k=std::min((r.size.width-2)/f->w,(r.size.height-2)/f->h);
         auto dest=rect(NSMidX(r)-k*f->w/2,NSMidY(r)-k*f->h/2,k*f->w,k*f->h);
-        [thumbnail(f) drawInRect:dest fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1
-                 respectFlipped:YES hints:nil];
+        [thumbnail(f) drawInRect:dest fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                 fraction:mark.flag<0?.44:1 respectFlipped:YES hints:nil];
     }else text((mainCell?failed:thumb.ready())?@"无缩略图":@"正在读取…",r,11,0x9faabd,NSTextAlignmentCenter);
     double x=NSMinX(r),y=NSMinY(r),w=r.size.width;
     if(extras){
@@ -187,8 +208,28 @@ static void tile(Browser& b,int pos,NSRect r,bool grid,const FramePtr& primary={
         fill(badge,pair?(current?0x96c0ff:0xe6eaf0):0x090b0e,3,pair?1:.84);
         text(number,badge,10,pair?0x090b0e:0xffffff,NSTextAlignmentCenter,true);
         if(!grid)fill(rect(x+1,NSMaxY(r)-19,w-2,18),0x090b0e,0,.83);
-        auto label=rect(x+5,NSMaxY(r)+(grid?2:-19),w-10,18);
-        text(string(pathText(p->path.filename())),label,grid?12:10,current?0xffffff:0xcfdaeb,NSTextAlignmentLeft,current);
+        auto line=rect(x+5,NSMaxY(r)+(grid?2:-19),w-10,18);
+        auto label=line;
+        double size=grid?12:10;
+        label.size.width-=mark.stars*size;
+        auto name=string(pathText(p->path.filename()));
+        if(!grid && mark.stars){
+            name=name.stringByDeletingPathExtension;
+            if(name.length>5)name=[name substringFromIndex:name.length-5];
+        }
+        text(name,label,grid?12:10,current?0xffffff:0xcfdaeb,NSTextAlignmentLeft,current);
+        stars(line,mark.stars,size);
+        auto right=NSMaxX(r)-5;
+        auto badgeRight=[&](NSString* title,unsigned tint,double width){
+            if(right-width<NSMaxX(badge)+2)return;
+            auto box=rect(right-width,y+5,width,16);
+            fill(box,0x080b10,3,.88);text(title,box,width<20?12:10,tint,NSTextAlignmentCenter,true);
+            right-=width+3;
+        };
+        if(mark.flag)badgeRight(mark.flag>0?@"✓":@"×",mark.flag>0?flagInk[0]:flagInk[2],18);
+        if(!review.problem.empty())badgeRight(@"!",0xffbd5b,18);
+        if(grid && multi && current)badgeRight(@"主",0x96c0ff,19);
+        if(b.paired(p))badgeRight(@"JPG",0xd5e0ef,29);
     }
     if(grid && b.grid.style==2){
         const auto& m=p->meta;
@@ -208,11 +249,7 @@ static void tile(Browser& b,int pos,NSRect r,bool grid,const FramePtr& primary={
             line([NSString stringWithFormat:@"%@   %@",exposure,iso],0xb4c0d3);
         }
     }
-    if(multi && current){
-        auto mark=rect(NSMaxX(r)-25,y+5,20,17);
-        fill(mark,0x3768a6,3);
-        text(@"主",mark,11,0xffffff,NSTextAlignmentCenter,true);
-    }
+    if(mark.color)fill(rect(x+3,y+2,w-6,3),swatches[mark.color],1);
     stroke(r,current?0xe7f1ff:pair?0xe6eaf0:multi?0x7298ca:0x2a303b,3,current?1.6:1);
     if(current)stroke(NSInsetRect(r,-2,-2),0x5798ff,4,1.5);
 }
@@ -249,8 +286,19 @@ void compareBar(const Layout& l,Browser& b,NSString* issue,NSString* peerIssue){
         text(active?@"当前":@"固定",rect(x+31,40,35,34),11,active?0x96c0ff:0x9faabd,NSTextAlignmentLeft,true);
         auto p=b.at(left?b.left():b.right());
         auto problem=active?issue:peerIssue;
-        double extra=end-x>=348?92:0;
-        text(string(pathText(p->path.filename())),rect(x+66,40,end-x-66-extra,34),12,
+        double extra=end-x>=348?82:0;
+        auto mark=b.review(p).tags.mark();
+        auto right=end-extra;
+        if(mark.stars){
+            text([NSString stringWithFormat:@"%d ★",mark.stars],rect(right-34,40,32,34),11,0xfac154,NSTextAlignmentCenter,true);
+            right-=35;
+        }
+        if(mark.color){fill(rect(right-14,52,10,10),swatches[mark.color],5);right-=18;}
+        if(mark.flag){
+            text(mark.flag>0?@"✓":@"×",rect(right-18,40,17,34),13,mark.flag>0?flagInk[0]:flagInk[2],NSTextAlignmentCenter,true);
+            right-=18;
+        }
+        text(string(pathText(p->path.filename())),rect(x+66,40,right-x-69,34),12,
              active?0xe6eaf0:0xb4c0d3,NSTextAlignmentLeft,active);
         if(extra){
             NSString* mode=problem.length?@"读取失败":!p->meta.raw?@"JPEG":

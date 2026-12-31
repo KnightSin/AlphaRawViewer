@@ -13,10 +13,10 @@ void fill(NSRect r,unsigned rgb,double radius=0,double alpha=1);
 void text(NSString* value,NSRect r,double size=12,unsigned rgb=0xe6eaf0,
           NSTextAlignment alignment=NSTextAlignmentLeft,bool strong=false);
 struct Layout {
-    NSRect header{},tools{},canvas{},strip{},panel{},footer{};
+    NSRect header{},tools{},canvas{},filters{},strip{},panel{},footer{};
     double pitch=128;
     int slots=0;
-    void arrange(NSSize size,bool sidebar,bool film,bool grid);
+    void arrange(NSSize size,bool sidebar,bool film,bool grid,bool bar);
     NSRect pane(bool left) const;
 };
 struct Histogram {

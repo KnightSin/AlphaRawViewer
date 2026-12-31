@@ -1,5 +1,5 @@
 #include "viewer.hpp"
-#include "chrome.hpp"
+#include "review_controls.hpp"
 #include "renderer.hpp"
 #include "perf/trace.hpp"
 #import <MetalKit/MetalKit.h>
@@ -32,14 +32,25 @@ struct Scan {
     std::vector<PhotoPtr> photos;
     int errors=0;
     std::string problem;
+    std::vector<std::pair<PhotoPtr,alpha::Review>> records;
+    void add(PhotoPtr photo,alpha::Review rating){
+        if(!rating.sidecar.empty() || !rating.problem.empty())records.emplace_back(photo,std::move(rating));
+        photos.push_back(std::move(photo));
+    }
 };
 void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&,bool)>& emit){
     Scan batch;
     std::error_code ec;
     bool folder=fs::is_directory(requested,ec);
     auto dir=folder?requested:requested.parent_path();
+    alpha::Sidecars sidecars;
+    PhotoPtr direct;
     auto inspectOne=[&](const fs::path& path){
-        try{batch.photos.push_back(inspect(path));}
+        try{
+            auto photo=inspect(path);
+            if(!folder){direct=photo;batch.photos.push_back(photo);}
+            else batch.add(photo,sidecars.read(*photo));
+        }
         catch(const std::exception& e){
             ++batch.errors;
             if(batch.problem.empty())batch.problem=e.what();
@@ -66,15 +77,23 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             break;
         }
         std::string_view name(entry->d_name);
-        if(name.starts_with('.') || !supported(name))continue;
+        if(name.starts_with('.'))continue;
+        auto suffix=name.substr(name.size()>4?name.size()-4:0);
+        if(suffix.size()==4 && suffix[0]=='.' && (suffix[1]=='x'||suffix[1]=='X') &&
+           (suffix[2]=='m'||suffix[2]=='M') && (suffix[3]=='p'||suffix[3]=='P')){
+            sidecars.add(entry->d_name,true);continue;
+        }
+        if(!supported(name))continue;
         if(entry->d_type==DT_UNKNOWN){
             std::error_code status;
             if(!fs::is_regular_file(fs::symlink_status(dir/entry->d_name,status)))continue;
         }else if(entry->d_type!=DT_REG)continue;
+        if(!isJpeg(entry->d_name))sidecars.add(entry->d_name,false);
         if(!folder && name==seed){foundSeed=true;continue;}
         names.emplace_back(name);
     }
     entries.reset();
+    if(direct)batch.records.emplace_back(direct,sidecars.read(*direct));
     // Keep other hard links to the seed. Only resolve an alias when the
     // requested spelling differs from the directory entry.
     if(!foundSeed){
@@ -102,12 +121,16 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         size_t count=std::min<size_t>(128,names.size()-start);
         std::vector<PhotoPtr> results(count);
         std::vector<std::string> errors(count);
+        std::vector<alpha::Review> ratings(count);
         std::atomic_size_t next=0;
         auto readBatch=[&]{
             while(!*cancel){
                 auto i=next.fetch_add(1,std::memory_order_relaxed);
                 if(i>=count)return;
-                try{results[i]=inspect(dir/names[start+i]);}
+                try{
+                    results[i]=inspect(dir/names[start+i]);
+                    ratings[i]=sidecars.read(*results[i]);
+                }
                 catch(const std::exception& e){errors[i]=e.what();}
             }
         };
@@ -116,7 +139,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(*cancel)return;
         batch.photos.reserve(count);
         for(size_t i=0;i<count;++i){
-            if(results[i])batch.photos.push_back(std::move(results[i]));
+            if(results[i])batch.add(std::move(results[i]),std::move(ratings[i]));
             else {
                 ++batch.errors;
                 if(batch.problem.empty())batch.problem=std::move(errors[i]);
@@ -135,11 +158,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (NSView*)hitTest:(NSPoint)point {return nil;}
 @end
 
-@interface ARViewer () <MTKViewDelegate,NSDraggingDestination>
+@interface ARViewer () <MTKViewDelegate,NSDraggingDestination,NSSearchFieldDelegate>
 - (void)arrange;
 - (void)updatePhoto;
 - (void)updateButtons;
 - (void)trim;
+- (void)changed;
+- (void)performReview:(id)sender;
+- (void)notify:(NSString*)notice;
 @end
 
 @implementation ARViewer {
@@ -157,6 +183,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     double _grab,_magnification;
     int _simpleGridStyle;
     ARButton* _buttons[ToolCount];
+    ARReviewControls* _controls;
+    dispatch_queue_t _writer;
+    NSUInteger _saving,_noticeVersion;
+    NSString* _notice;
+    NSString* _saveError;
+    BOOL _filterBar,_checking;
     ui::Layout _layout;
     Histogram _histogram;
     // Bounded by entry count, with no ownership of the decoded photos.
@@ -196,7 +228,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (instancetype)initWithFrame:(NSRect)frame {
     self=[super initWithFrame:frame];
     if(!self)return nil;
-    _sidebar=_film=YES;_simpleGridStyle=1;
+    _sidebar=_film=_filterBar=YES;_simpleGridStyle=1;
+    _writer=dispatch_queue_create("cn.letmeseesee.alpha.xmp",DISPATCH_QUEUE_SERIAL);
     _scanner=dispatch_queue_create("cn.letmeseesee.alpha.scan",DISPATCH_QUEUE_SERIAL);
     __weak ARViewer* weak=self;
     auto pending=std::make_shared<std::atomic_bool>(false);
@@ -246,6 +279,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         _buttons[i]=button;
         [self addSubview:button];
     }
+    _controls=[[ARReviewControls alloc] initWithHost:self action:@selector(performReview:)];
+    _controls->search.target=self;_controls->search.action=@selector(searchSubmitted:);
+    _browser->locked=[NSUserDefaults.standardUserDefaults boolForKey:@"ProtectMarks"];
     [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     [self arrange];
     [self updatePhoto];
@@ -261,6 +297,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(_pressure)dispatch_source_cancel(_pressure);
     _surface.delegate=nil;_peerSurface.delegate=nil;
     _browser->images.stop();
+    if(_saving)dispatch_sync(_writer,^{});
 }
 - (void)trim {if(!_closed)_browser->images.trimIdle();}
 
@@ -282,21 +319,28 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     else _peerSurface.hidden=YES;
 }
 - (void)arrange {
-    if(!_browser)return;
+    if(!_browser || !_controls)return;
     const auto size=self.bounds.size;
     auto& b=*_browser;
-    _layout.arrange(size,_sidebar,_film,b.inGrid());
+    _layout.arrange(size,_sidebar,_film,b.inGrid(),_filterBar);
     b.sizeGrid(_layout.canvas.size.width,_layout.canvas.size.height);
     b.strip(_layout.slots);
     [self placeSurfaces];
     _surface.needsDisplay=YES;_peerSurface.needsDisplay=YES;
-    CGFloat x=size.width<910?12:182;
+    bool compact=size.width<822;
+    for(int i:{Embedded,Raw}){
+        NSString* icon=compact?(i==Embedded?@"photo.on.rectangle":@"camera.aperture"):@"";
+        if(![_buttons[i].glyph isEqualToString:icon]){_buttons[i].glyph=icon;_buttons[i].needsDisplay=YES;}
+    }
+    CGFloat x=size.width<1020?10:182;
     for(int i=0;i<=Full;++i){
         if(i==Film)x=std::max(x,size.width-108);
-        if(i==Grid || i==Embedded || i==Fit || i==Minus || i==Pin)x+=6;
-        _buttons[i].frame=rect(x,7,sizes[i],26);
-        x+=sizes[i]+3;
+        if(i==Grid || i==Embedded || i==Fit || i==Minus || i==Pin)x+=compact?2:6;
+        auto w=compact && (i==Raw || i==Embedded)?28:sizes[i];
+        _buttons[i].frame=rect(x,7,w,26);
+        x+=w+3;
     }
+    [_controls arrange:_layout browser:b right:NSMinX(_buttons[Film].frame)];
     auto mid=std::floor(NSMidX(_layout.tools));
     auto details=rect(NSMinX(_buttons[Embedded].frame),7,136,26);
     _buttons[Details].frame=details;
@@ -393,7 +437,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         case Full:active=bool(self.window.styleMask&NSWindowStyleMaskFullScreen);break;
         case Prev:hidden=b.inGrid() || b.split() || b.index()<=0;break;
         case Next:hidden=b.inGrid() || b.split() || b.index()+1>=b.count();break;
-        case Welcome:hidden=bool(p)||_scanning;active=YES;break;
+        case Welcome:hidden=b.total()>0||_scanning;active=YES;break;
         }
         if(b.inGrid()){
             if((i>=Embedded && i<=Actual) || i==Pin || i==FocusTool)hidden=true;
@@ -404,6 +448,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(a.enabled!=enabled)a.enabled=enabled;
         if(a.active!=active){a.active=active;a.needsDisplay=YES;}
     }
+    [_controls sync:b busy:_scanning || (!_frame && !b.batch())];
 }
 - (void)updatePhoto {
     if(_closed)return;
@@ -456,6 +501,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _skipped+=batch->errors;
     if(!batch->problem.empty() && !_message.length)_message=string(c2::wide(batch->problem));
     bool first=!_browser->count();
+    for(auto& [photo,entry]:batch->records)_browser->load(photo,std::move(entry));
     _browser->append(std::move(batch->photos));
     if(last){
         _scanning=NO;
@@ -463,13 +509,15 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #ifdef ALPHA_PERF
         _surface.needsDisplay=YES;
 #endif
-        if(!_browser->count() && !_message.length)_message=@"文件夹中没有可浏览的 RAW 或 JPEG";
+        if(!_browser->total() && !_message.length)_message=@"文件夹中没有可浏览的 RAW 或 JPEG";
     }
     if(first && _browser->count())[self changed];
     else [self updatePhoto];
 }
 - (void)openURL:(NSURL*)url {
-    if(!url.isFileURL || _closed)return;
+    if(!url.isFileURL || _closed || ![self mayLeave])return;
+    _controls->search.stringValue=@"";
+    _notice=nil;self.toolTip=nil;++_noticeVersion;
     if(_cancel)*_cancel=true;
     auto cancel=_cancel=std::make_shared<std::atomic_bool>(false);
     _url=url.URLByStandardizingPath;
@@ -536,13 +584,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     fill(self.bounds,0x090b0e);
     if(NSIntersectsRect(dirty,l.header)){
         fill(l.header,0x12151a);
-        if(width>=910){
+        if(width>=1020){
             [NSApp.applicationIconImage drawInRect:rect(10,10,20,20) fromRect:NSZeroRect
                     operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
             text(@"Alpha RAW Viewer",rect(37,0,143,40),14,0xe6eaf0,NSTextAlignmentLeft,true);
         }
         auto start=NSMaxX(_buttons[b.inGrid()?Plus:FocusTool].frame)+16;
-        auto end=NSMinX(_buttons[Film].frame)-14;
+        auto end=_controls->folderEnd;
         if(end-start>80)text(_folder ?: @"",rect(start,0,end-start,40),12,0x9faabd,NSTextAlignmentRight);
     }
     if(NSIntersectsRect(dirty,l.tools)){
@@ -550,12 +598,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         fill(l.tools,0x0e1116);
         fill(rect(0,NSMinY(l.tools),w,1),0x2a303b);
         fill(rect(0,NSMaxY(l.tools)-1,w,1),0x232a34);
-        if(b.inGrid()){
-            auto y=NSMinY(l.tools);
-            text(p?nameOf(p->path):@"网格浏览",rect(12,y,w-320,34),12,0xe6eaf0,NSTextAlignmentLeft,true);
-            text([NSString stringWithFormat:@"已选 %d 张     ·     %d / %d     ·     每行 %d 张",
-                b.selectedCount(),b.index()+1,b.count(),b.grid.columns],rect(w-318,y,306,34),12,0xb4c0d3,NSTextAlignmentRight);
-        }else if(b.split()){
+        if(b.split()){
             ui::compareBar(l,b,_problem,_peerProblem);
         }else if(p){
             auto nameWidth=std::min(w*.40,320.);
@@ -615,28 +658,38 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             [NSGraphicsContext restoreGraphicsState];
         }else if(!_frame){
             double y=NSMidY(l.canvas),w=l.canvas.size.width;
-            NSString* message=p?_problem:_message;
+            NSString* message=p?_problem:b.total() && b.filter().active()?@"没有符合筛选条件的照片":_message;
             if(!message.length)message=_scanning?@"正在读取照片…":p?@"正在加载预览…":@"打开照片或文件夹";
             text(message,rect(48,y-45,w-96,28),16,0xe6eaf0,NSTextAlignmentCenter,true);
-            if(!p && !_scanning)text(@"将 RAW、JPEG 或文件夹拖到此处",rect(40,y-14,w-80,24),12,0x9faabd,NSTextAlignmentCenter);
+            if(!p && !_scanning)text(b.total()?@"点击「全部」清除筛选，或按 ⌘L 暂停筛选":@"将 RAW、JPEG 或文件夹拖到此处",rect(40,y-14,w-80,24),12,0x9faabd,NSTextAlignmentCenter);
         }
     }
     if(NSIntersectsRect(dirty,l.panel)){
         ui::panel(l,p,_frame,_histogram,b);
     }
+    if(NSIntersectsRect(dirty,l.filters))[_controls drawStrip:l browser:b];
     if(NSIntersectsRect(dirty,l.strip))ui::film(l,b);
     if(NSIntersectsRect(dirty,l.footer)){
         auto y=l.footer.origin.y;
         fill(l.footer,0x12151a);fill(rect(0,y,width,1),0x2a303b);
-        NSString* source=_scanning?@"正在扫描…":[NSString stringWithFormat:@"%d 张照片",b.count()];
-        if(_skipped)source=[source stringByAppendingFormat:@"    已跳过 %d 张",_skipped];
-        text(source,rect(12,y,205,26),11,_skipped?0xf4bb52:0xacb8c9);
-        NSString* hint=b.inGrid()?@"⌘ 增减    Shift 连选    E 单张    C 对比    J 样式":
-            b.split()?@"联动缩放    Tab 换边    ↑ 晋升    ↓ 交换    G 网格":@"G 网格    E 单张    C 对比    Z 适应 / 100%    K 固定";
-        text(hint,rect(203,y,width-372,26),11,0x9faabd,NSTextAlignmentCenter);
-        text(b.inGrid()?@"网格    ·    只读浏览":(_renderer && (!b.split() || _peerRenderer))?
-            @"Metal    ·    只读浏览":@"软件绘制    ·    只读浏览",
-             rect(width-169,y,157,26),11,0xaeb9cc,NSTextAlignmentRight);
+        NSString* source=_scanning?@"正在扫描…":[NSString stringWithFormat:@"%d 张照片",b.total()];
+        if(b.filter().active())source=[NSString stringWithFormat:@"筛选  %d / %d 张",b.count(),b.total()];
+        if(b.selectedCount()>1)source=[source stringByAppendingFormat:@"    已选 %d 张",b.selectedCount()];
+        else if(_skipped)source=[source stringByAppendingFormat:@"    已跳过 %d 张",_skipped];
+        text(source,rect(12,y,188,26),11,_skipped?0xf4bb52:0xacb8c9);
+        NSString* hint=b.inGrid()?@"⌘ 增减    Shift 连选    P 留用    U 无旗标    X 排除    C 对比":
+            b.split()?@"联动缩放    Tab 换边    ↑ 晋升    ↓ 交换    G 网格":@"G 网格    C 对比    P 留用    X 排除    1–5 评分";
+        auto& entry=b.review(p);
+        if(!entry.problem.empty())hint=string(wide(entry.problem));
+        if(_notice.length)hint=_notice;
+        if(_saveError.length)hint=_saveError;
+        text(hint,rect(200,y,width-379,26),11,_saveError.length||!entry.problem.empty()?0xffbd5b:
+            _notice.length?0x96c0ff:0x9faabd,NSTextAlignmentCenter);
+        NSString* mode=b.inGrid()?@"网格":(_renderer && (!b.split() || _peerRenderer))?@"Metal":@"软件绘制";
+        NSString* status=_saving?[NSString stringWithFormat:@"正在写入 %lu 份 XMP",(unsigned long)_saving]:
+            b.locked?@"防误标":b.paused()?@"筛选暂停":p && p->meta.raw?@"XMP 标记":@"原片只读";
+        text([NSString stringWithFormat:@"%@    ·    %@",mode,status],
+             rect(width-176,y,164,26),11,b.locked?0xffbd5b:0xaeb9cc,NSTextAlignmentRight);
     }
 }
 
@@ -720,6 +773,170 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)use:(Tool)t {
     if(_buttons[t].enabled && !_buttons[t].hidden)[self performTool:_buttons[t]];
 }
+- (void)notify:(NSString*)notice {
+    _notice=notice;
+    auto version=++_noticeVersion;
+    [self setNeedsDisplayInRect:_layout.footer];
+    __weak ARViewer* weak=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        ARViewer* viewer=weak;
+        if(!viewer || viewer->_closed || viewer->_noticeVersion!=version)return;
+        viewer->_notice=nil;
+        [viewer setNeedsDisplayInRect:viewer->_layout.footer];
+    });
+}
+- (BOOL)mayLeave {
+    if(_closed)return YES;
+    if(_saving){[self notify:@"正在写入 XMP，请等待保存完成后重试"];return NO;}
+    if(!_saveError.length)return YES;
+    NSAlert* alert=[NSAlert new];
+    alert.messageText=@"部分标记没有保存";
+    alert.informativeText=_saveError;
+    [alert addButtonWithTitle:@"留在当前文件夹"];
+    [alert addButtonWithTitle:@"继续"];
+    if([alert runModal]!=NSAlertSecondButtonReturn)return NO;
+    _saveError=nil;return YES;
+}
+- (void)reviewChanged {
+    [self arrange];
+    [self changed];
+}
+- (void)submit:(alpha::Changes)action description:(NSString*)description {
+    if(!action)return;
+    [self reviewChanged];
+    if(action->edits.empty()){[self notify:@"标记未变"];return;}
+    _saving+=action->edits.size();
+    auto results=std::make_shared<std::vector<alpha::Outcome>>();
+    __weak ARViewer* weak=self;
+    // Serialize sidecar merges and acknowledgements in keystroke order.
+    // The immutable action owns the selected files even after filtering.
+    dispatch_async(_writer,^{
+        results->reserve(action->edits.size());
+        for(const auto& edit:action->edits){
+            @autoreleasepool {results->push_back(alpha::saveTags(edit,action->field));}
+        }
+        dispatch_async(dispatch_get_main_queue(),^{
+            ARViewer* viewer=weak;
+            if(!viewer || viewer->_closed)return;
+            auto& browser=*viewer->_browser;
+            auto previous=browser.current();
+            bool pair=browser.split();
+            browser.complete(*action,*results);
+            viewer->_saving-=action->edits.size();
+            size_t failed=0;
+            for(size_t i=0;i<results->size();++i){
+                auto& problem=(*results)[i].problem;
+                if(problem.empty())continue;
+                if(++failed==1)viewer->_saveError=[NSString stringWithFormat:@"%@ · %@",
+                    nameOf(action->edits[i].photo->path),string(wide(problem))];
+            }
+            if(failed){
+                viewer->_saveError=[NSString stringWithFormat:@"%zu 张未保存 · %@",failed,viewer->_saveError];
+                viewer.toolTip=viewer->_saveError;
+            }else if(!viewer->_saving){
+                NSString* suffix=action->skipped?[NSString stringWithFormat:@"   ·   跳过 %d 张只读照片",action->skipped]:@"";
+                [viewer notify:[NSString stringWithFormat:@"%@   ·   已保存 %zu 张%@",
+                    description,action->edits.size(),suffix]];
+            }
+            if(previous!=browser.current() || pair!=browser.split())[viewer reviewChanged];
+            else [viewer updatePhoto];
+        });
+    });
+}
+- (void)mark:(alpha::Field)field value:(int)value step:(BOOL)step flags:(NSEventModifierFlags)mods {
+    auto& b=*_browser;
+    if(b.locked){[self notify:@"防误标已开启，按 ⌥⌘L 解锁"];return;}
+    if(!b.selectedCount()){[self notify:@"请先选择照片"];return;}
+    if(_scanning){[self notify:@"正在读取选片标记，请稍后重试"];return;}
+    if(!b.canEdit()){
+        auto& error=b.review(b.current()).problem;
+        [self notify:error.empty()?@"仅 RAW 支持选片标记":string(wide(error))];return;
+    }
+    if(!_frame && !b.batch()){[self notify:@"请等待当前照片显示"];return;}
+    bool advance=bool(mods&NSEventModifierFlagShift)!=bool(mods&NSEventModifierFlagCapsLock);
+    if(field==alpha::Field::Color && b.commonMark().color==value)value=0;
+    auto description=field==alpha::Field::Flag?@"旗标":field==alpha::Field::Stars?@"星级":@"颜色标签";
+    [self submit:b.edit(field,value,step,advance) description:description];
+}
+- (void)markHistory:(BOOL)redo {
+    if(!_browser->canUndo(redo)){
+        [self notify:_browser->locked?@"防误标已开启":redo?@"没有可重做的标记":@"没有可撤销的标记"];
+        return;
+    }
+    [self submit:_browser->history(redo) description:redo?@"已重做":@"已撤销"];
+}
+- (void)showMarkMenu {
+    auto menu=[NSMenu new];menu.autoenablesItems=NO;
+    for(int i=Keep;i<=Selected;++i){
+        if(i>=OnlyThis && (_browser->selectedCount()<=1 || _browser->split() || _browser->inGrid()))break;
+        if(i==Stars0 || i==Color0 || i==OnlyThis)[menu addItem:NSMenuItem.separatorItem];
+        auto button=_controls->buttons[i];
+        auto title=i==Stars0?@"清除星级":i==Selected?@"全部所选":button.title;
+        auto item=[menu addItemWithTitle:title action:@selector(performReview:) keyEquivalent:@""];
+        item.target=self;item.tag=i;item.enabled=button.enabled;
+        item.state=button.active?NSControlStateValueOn:NSControlStateValueOff;
+    }
+    auto a=_controls->buttons[QuickMark];
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(a.frame),NSMaxY(a.frame)+3) inView:self];
+}
+- (void)performReview:(id)sender {
+    [self.window makeFirstResponder:self];
+    int i=int([sender tag]);
+    auto& b=*_browser;
+    auto mods=NSApp.currentEvent.modifierFlags;
+    if(i<=Reject){[self mark:alpha::Field::Flag value:ui::flags[i] step:NO flags:mods];return;}
+    if(i<=Stars5){
+        int value=i-Stars0;
+        [self mark:alpha::Field::Stars value:b.commonMark().stars==value?0:value step:NO flags:mods];return;
+    }
+    if(i<=Color5){[self mark:alpha::Field::Color value:i-Color0 step:NO flags:mods];return;}
+    if(i==OnlyThis || i==Selected){b.scope(i==Selected);[self updatePhoto];return;}
+    if(i==QuickMark){[self showMarkMenu];return;}
+    if(i==Protect){
+        b.locked=!b.locked;
+        if(!_checking)[NSUserDefaults.standardUserDefaults setBool:b.locked forKey:@"ProtectMarks"];
+        [self notify:b.locked?@"防误标已开启":@"防误标已解除"];[self updatePhoto];return;
+    }
+    if(i==FilterBar){_filterBar=!_filterBar;[self arrange];return;}
+    if(i==ReverseOrder){b.reverse();[self reviewChanged];return;}
+    if(i==PauseFilters){
+        if(!b.filter().active() && !b.paused()){[self notify:@"尚未设置筛选条件"];return;}
+        b.pauseFilter();
+        [self notify:b.paused()?@"已暂停筛选，按 ⌘L 恢复":@"已恢复筛选"];
+    }else{
+        auto f=b.filter();
+        if(i==ResetFilters)f={};
+        else if(i<=FlagReject)f.toggle(ui::flags[i-FlagKeep]);
+        else if(i<=AtLeast5){int v=i-AtLeast1+1;f.stars=f.stars==v?0:v;}
+        else if(i<=MatchPurple){int v=i-MatchRed+1;f.color=f.color==v?0:v;}
+        else if(i==WithJpeg)f.paired=!f.paired;
+        b.filter(std::move(f));
+    }
+    if(i==ResetFilters || i==PauseFilters)_controls->search.stringValue=string(b.filter().query);
+    [self reviewChanged];
+}
+- (void)controlTextDidChange:(NSNotification*)note {
+    if(note.object!=_controls->search)return;
+    [self searchSubmitted:note.object];
+}
+- (void)searchSubmitted:(id)sender {
+    auto f=_browser->filter();
+    auto query=lower(wide(_controls->search.stringValue.UTF8String ?: ""));
+    if(query==f.query)return;
+    f.query=std::move(query);
+    _browser->filter(std::move(f));
+    [self reviewChanged];
+}
+- (BOOL)control:(NSControl*)control textView:(NSTextView*)view doCommandBySelector:(SEL)command {
+    if(control!=_controls->search || (command!=@selector(insertNewline:) && command!=@selector(cancelOperation:)))return NO;
+    [self.window makeFirstResponder:self];return YES;
+}
+- (void)findPhotos:(id)sender {
+    if(!_filterBar){_filterBar=YES;[self arrange];}
+    [self.window makeFirstResponder:_controls->search];
+    [_controls->search selectText:self];
+}
+
 - (BOOL)handleKey:(NSEvent*)event {
     NSString* chars=event.charactersIgnoringModifiers.lowercaseString;
     if(!chars.length)return NO;
@@ -729,12 +946,25 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto& b=*_browser;
     auto key=[chars characterAtIndex:0];
     if(command){
+        bool option=flags&NSEventModifierFlagOption;
         switch(key){
+            case 'f':
+                if(flags&NSEventModifierFlagControl && flags&NSEventModifierFlagCommand)return NO;
+                [self findPhotos:self];return YES;
+            case 'l':
+                if(!event.isARepeat)[self performReview:_controls->buttons[option?Protect:PauseFilters]];
+                return YES;
+            case 'z':case 'y':
+                if(!event.isARepeat)[self markHistory:shift || key=='y'];
+                return YES;
+            case NSUpArrowFunctionKey:case NSDownArrowFunctionKey:
+                [self mark:alpha::Field::Flag value:key==NSUpArrowFunctionKey?1:-1 step:YES flags:0];return YES;
             case 'o':[self use:shift?File:Folder];return YES;
             case 'a':case 'd':
                 if(!b.current() || b.split())return NO;
-                b.pick(key=='a'?alpha::Pick::All:shift?alpha::Pick::Only:alpha::Pick::None);
-                [self updatePhoto];return YES;
+                if(option)b.pick(key=='a'?alpha::Pick::Flagged:alpha::Pick::KeepFlagged);
+                else b.pick(key=='a'?alpha::Pick::All:shift?alpha::Pick::Only:alpha::Pick::None);
+                [self changed];return YES;
             case 'h':
                 if(!b.inGrid() || !shift)return NO;
                 if(!event.isARepeat){
@@ -776,8 +1006,30 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         case '+':case '=':[self use:Plus];return YES;
         case '-':[self use:Minus];return YES;
     }
+    if(key=='[' || key==']'){
+        [self mark:alpha::Field::Stars value:key==']'?1:-1 step:YES flags:0];return YES;
+    }
     if(event.isARepeat)return YES;
+    if(shift){
+        NSString* shifted=@")!@#$%^&*(";
+        auto n=[shifted rangeOfString:chars].location;
+        if(n!=NSNotFound)key=unichar('0'+n);
+        else if(key=='~')key=96;
+        else if(key=='|')key='\\';
+    }
+    if(key>='0' && key<='5'){
+        [self mark:alpha::Field::Stars value:key-'0' step:NO flags:flags];return YES;
+    }
+    if((key>='6' && key<='9') || key=='v'){
+        [self mark:alpha::Field::Color value:key=='v'?5:key-'5' step:NO flags:flags];return YES;
+    }
     switch(key){
+        case 'p':case 'u':case 'x':case '\x60':{
+            int old=b.commonMark().flag;
+            int value=key=='p'?1:key=='x'?-1:key=='u'?0:old==1?-1:old==-1?0:1;
+            [self mark:alpha::Field::Flag value:value step:NO flags:flags];break;
+        }
+        case '\\':[self performReview:_controls->buttons[FilterBar]];break;
         case 'g':[self use:Grid];break;
         case 'e':[self use:Single];break;
         case 'c':[self use:Compare];break;
@@ -786,7 +1038,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             if(b.inGrid() || b.split()){[self use:Single];break;}
             [[fallthrough]];
         case 'z':[self use:Actual];break;
-        case '0':[self use:Fit];break;
         case 'k':[self use:Pin];break;
         case 'j':
             if(b.inGrid()){
@@ -828,6 +1079,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(![self handleKey:event])[super keyDown:event];
 }
 - (BOOL)performKeyEquivalent:(NSEvent*)event {
+    if(_controls && _controls->search.currentEditor)return [super performKeyEquivalent:event];
     if((event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl)) &&
        [self handleKey:event])return YES;
     return [super performKeyEquivalent:event];
@@ -1021,6 +1273,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (BOOL)performCheck:(NSURL*)samples output:(NSURL*)output {
     auto& b=*_browser;
     auto server=self;
+    _checking=YES;b.locked=false;
     auto wait=[&](auto predicate){
         auto end=Clock::now()+30s;
         while(!predicate() && Clock::now()<end)
@@ -1032,9 +1285,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             modifierFlags:0 timestamp:0 windowNumber:server.window.windowNumber
             context:nil eventNumber:1 clickCount:clicks pressure:1];
     };
-    auto key=[&](unichar code){
+    auto key=[&](unichar code,NSEventModifierFlags flags=0){
         auto str=[NSString stringWithCharacters:&code length:1];
-        auto event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+        auto event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags timestamp:0
                                 windowNumber:server.window.windowNumber context:nil characters:str
                                 charactersIgnoringModifiers:str isARepeat:NO keyCode:0];
         [server keyDown:event];
@@ -1154,7 +1407,17 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         key('e');if(b.split() || _peerFrame || b.index()!=0)throw Problem("exit comparison");
         key('c');key(27);
         if(b.split() || !b.inGrid() || _peerFrame)throw Problem("comparison escape");
-        [self openURL:[samples URLByAppendingPathComponent:@"gallery" isDirectory:YES]];
+        // Only mark new copies in an isolated directory, never files from
+        // the caller's samples folder. No RAWs are included in UI artifacts.
+        auto gallery=fs::temp_directory_path()/NSUUID.UUID.UUIDString.UTF8String;
+        if(!fs::create_directory(gallery))throw Problem("cannot create private test gallery");
+        for(int i=1;i<=12;++i){
+            auto dir=fs::path(samples.fileSystemRepresentation);
+            fs::copy_file(dir/"iss030e122639.NEF",gallery/std::format("Nikon-{:02}.NEF",i));
+            fs::copy_file(dir/"IMG_0483_craw.CR3",gallery/std::format("Canon-{:02}.CR3",i));
+        }
+        auto folderURL=[NSURL fileURLWithFileSystemRepresentation:gallery.c_str() isDirectory:YES relativeToURL:nil];
+        [self openURL:folderURL];
         wait([&]{return !_scanning && b.count()==24 && b.inGrid() && _frame && !b.images.queued();});
         key(NSHomeFunctionKey);clickTile(2,1,NSEventModifierFlagShift);
         if(b.index()!=0 || b.selectedCount()!=3)throw Problem("grid range");
@@ -1199,6 +1462,91 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         key('\r');if(b.split() || b.inGrid() || b.index()!=3)throw Problem("enter single");
         key('g');key('d');
         wait([&]{return !b.inGrid() && b.raw && _frame && _frame->quality==Quality::Develop;});
+        auto idle=[&]{
+            wait([&]{return !_saving;});
+            if(_saveError.length)throw Problem(_saveError.UTF8String);
+        };
+        auto tool=[&](int i){
+            auto a=_controls->buttons[i];
+            if(a.hidden || !a.enabled || ![a sendAction:a.action to:a.target])
+                throw Problem(std::format("review control {} unavailable",i));
+        };
+        auto check=[&](int i,Mark expected){
+            if(!b.at(i) || b.review(b.at(i)).tags.mark()!=expected)
+                throw Problem(std::format("wrong mark on visible photo {}",i));
+        };
+        auto ready=[&]{wait([&]{return _frame && _frame==b.visible().frame && !b.images.queued();});};
+        key('d');key('g');key(NSHomeFunctionKey);wait(gridReady);
+        tool(Protect);key('x');check(0,{});tool(Protect);
+        // Submit a rapid sequence without draining the writer between keys.
+        key('p');key('5');key('8');idle();check(0,{5,3,1});
+        clickTile(1,1,0);wait(gridReady);
+        tool(Reject);tool(Stars0+2);tool(Color0+1);idle();check(1,{2,1,-1});
+        clickTile(2,1,0);clickTile(4,1,NSEventModifierFlagShift);wait(gridReady);
+        if(b.selectedCount()!=3 || !b.batch())throw Problem("batch scope in grid");
+        key('p');tool(Stars0+4);key('v');key('v');key('8');idle();
+        for(int i=2;i<=4;++i)check(i,{4,3,1});
+        key('z',NSEventModifierFlagCommand);idle();
+        for(int i=2;i<=4;++i)check(i,{4,0,1});
+        key('z',NSEventModifierFlagCommand|NSEventModifierFlagShift);idle();
+        for(int i=2;i<=4;++i)check(i,{4,3,1});
+        key('e');ready();
+        if(b.batch())throw Problem("unexpected film batch");
+        tool(Selected);key('9');idle();check(2,{4,4,1});check(4,{4,4,1});
+        tool(OnlyThis);key('1');idle();check(2,{1,4,1});check(4,{4,4,1});
+        key('z',NSEventModifierFlagCommand);idle();
+        key('z',NSEventModifierFlagCommand);idle();check(2,{4,3,1});check(4,{4,3,1});
+        key('g');wait(gridReady);
+        save(1366,768,@"marks-grid.png");
+        clickTile(0,1,0);wait(gridReady);key('c');
+        wait([&]{return _frame && _peerFrame && !b.images.queued();});
+        key('3');idle();check(0,{5,3,1});check(1,{3,1,-1});
+        key('z',NSEventModifierFlagCommand);idle();check(1,{2,1,-1});
+        save(1366,768,@"marks-compare.png");
+        key('g');wait(gridReady);
+        tool(FlagKeep);if(b.count()!=4)throw Problem("keep only");
+        tool(FlagNone);if(b.count()!=23)throw Problem("inclusive flag mask");
+        tool(FlagNone);tool(AtLeast1+3);tool(MatchRed+2);
+        if(b.count()!=4 || b.total()!=24)throw Problem("combined filters");
+        wait(gridReady);save(1366,768,@"filtered.png");
+        key('f',NSEventModifierFlagCommand);
+        auto editor=[_controls->search currentEditor];
+        if(!editor)throw Problem("search focus");
+        [editor insertText:@"NiKoN-04"];
+        wait([&]{return b.count()==1 && b.current()->path.filename()=="Nikon-04.NEF";});
+        [self.window makeFirstResponder:self];
+        key('l',NSEventModifierFlagCommand);
+        if(b.count()!=24 || !b.paused())throw Problem("pause filters");
+        key('l',NSEventModifierFlagCommand);wait(gridReady);
+        if(b.count()!=1 || b.paused())throw Problem("restore filters");
+        key('x');idle();
+        if(b.count() || _frame || b.selectedCount())throw Problem("empty filtered selection");
+        save(720,510,@"empty-filter.png");
+        key('z',NSEventModifierFlagCommand);idle();wait(gridReady);
+        if(b.count()!=1)throw Problem("undo filtered out");
+        check(0,{4,3,1});
+        tool(ResetFilters);if(b.count()!=24 || _controls->search.stringValue.length)throw Problem("reset filters");
+        key(NSHomeFunctionKey);wait(gridReady);
+        if(_controls->buttons[QuickMark].hidden || !_controls->buttons[Keep].hidden)
+            throw Problem("compact marking menu");
+        save(720,510,@"marks-compact.png");
+        key('p',NSEventModifierFlagShift);
+        if(b.index()!=1)throw Problem("advance on unchanged flag");
+        key('u',NSEventModifierFlagShift);idle();
+        if(b.index()!=2)throw Problem("advance after marking");
+        key('z',NSEventModifierFlagCommand);idle();
+        tool(ReverseOrder);if(!b.reversed())throw Problem("reverse sequence");
+        tool(ReverseOrder);
+        key(NSF5FunctionKey);
+        wait([&]{return !_scanning && b.count()==24 && _frame;});
+        key(NSHomeFunctionKey);wait(gridReady);
+        check(0,{5,3,1});check(1,{2,1,-1});
+        for(int i=2;i<=4;++i)check(i,{4,3,1});
+        check(5,{});
+        if(b.canUndo(false))throw Problem("history survived folder reload");
+        for(int i=0;i<5;++i)if(!fs::is_regular_file(fs::path(b.at(i)->path).replace_extension(".xmp")))
+            throw Problem("missing XMP after reopen");
+        std::cout<<"PASS AppKit flags, stars, colors, grid/film/pair scope, filter/search, undo, XMP reopen"<<std::endl;
         std::cout<<"PASS grid, selection, scroll, dual Metal comparison, side activation, linked zoom and pan, promotion, exit"<<std::endl;
         std::cout<<"PASS AppKit open, 64 arrows, double click, pan, pin, zoom, film strip selection, cancelled scan, renderer "
                  <<(_renderer?"Metal":"Core Graphics")<<", drawable submissions "<<_presented<<std::endl;
