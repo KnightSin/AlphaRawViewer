@@ -1,0 +1,71 @@
+name: Build a macOS target
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      arch:
+        type: string
+        required: true
+      cross:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check host toolchain
+        run: |
+          echo "Host architecture: $(uname -m)"
+          if [[ "${{ inputs.cross }}" == false ]]; then
+            test "$(uname -m)" = "${{ inputs.arch }}"
+          fi
+          sw_vers
+          xcodebuild -version
+          cmake --version
+      - name: Install Intel JPEG assembler
+        if: inputs.arch == 'x86_64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install nasm
+      - name: Configure
+        run: |
+          cmake -S macos -B build/mac -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="${{ inputs.arch }}" -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DALPHA_SAMPLES="$RUNNER_TEMP/samples"
+      - name: Compile
+        run: cmake --build build/mac --parallel 3
+      - name: Verify linked architecture
+        run: |
+          for binary in selection_tests platform_tests jpeg_tests raw_tests libraw.dylib; do
+            file "build/mac/$binary"
+            lipo "build/mac/$binary" -verify_arch "${{ inputs.arch }}"
+          done
+      - name: Test selection, file access and JPEG
+        if: ${{ !inputs.cross }}
+        run: ctest --test-dir build/mac --no-tests=error --verbose -LE capture --output-junit unit.xml
+      - name: Verify public camera samples
+        if: ${{ !inputs.cross }}
+        run: bash macos/samples.sh "$RUNNER_TEMP/samples"
+      - name: Test RAW previews and development
+        if: ${{ !inputs.cross }}
+        run: ctest --test-dir build/mac --no-tests=error --verbose -L capture --output-junit capture.xml
+      - name: Save test reports
+        if: always() && !inputs.cross
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-tests-${{ inputs.arch }}
+          path: |
+            build/mac/unit.xml
+            build/mac/capture.xml
+          if-no-files-found: ignore
+          retention-days: 7

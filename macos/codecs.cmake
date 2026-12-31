@@ -13,6 +13,8 @@ FetchContent_MakeAvailable(libraw lcms)
 file(GLOB_RECURSE raw_sources "${libraw_SOURCE_DIR}/src/*.cpp")
 list(FILTER raw_sources EXCLUDE REGEX "_ph[.]cpp$")
 add_library(raw SHARED ${raw_sources})
+# Keep multiply/add rounding consistent with the Windows pixel references.
+target_compile_options(raw PRIVATE -ffp-contract=off)
 target_include_directories(raw SYSTEM PUBLIC "${libraw_SOURCE_DIR}")
 file(GLOB cms_sources "${lcms_SOURCE_DIR}/src/*.c")
 add_library(cms STATIC ${cms_sources})

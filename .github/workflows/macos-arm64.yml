@@ -1,0 +1,19 @@
+name: macOS Apple Silicon
+on:
+  push:
+    branches: [macos]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apple-silicon:
+    name: Apple Silicon native tests
+    uses: ./.github/workflows/macos-target.yml
+    with:
+      runner: macos-latest
+      arch: arm64
