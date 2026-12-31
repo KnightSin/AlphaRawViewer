@@ -45,6 +45,54 @@ Renderer::Renderer(id<MTLDevice> device):device_(device),queue_([device newComma
     desc.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;
     pipeline_=[device newRenderPipelineStateWithDescriptor:desc error:&err];
     require(pipeline_,err);
+#ifdef ALPHA_TRACE
+    auto mode=probe::experiment;
+    if(mode.starts_with("full-"))mode="full";
+    if(mode=="empty"){
+        [[queue_ commandBuffer] commit];
+        return;
+    }
+    if(mode=="clear" || mode=="blit" || mode=="picture" || mode=="full"){
+        auto command=[queue_ commandBuffer];
+        auto make=[&](bool source,bool mip){
+            auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                width:(source?64:16) height:(source?64:16) mipmapped:mip];
+            d.storageMode=source?MTLStorageModeShared:MTLStorageModePrivate;
+            d.usage=source?MTLTextureUsageShaderRead:MTLTextureUsageRenderTarget;
+            return [device newTextureWithDescriptor:d];
+        };
+        bool blit=mode=="blit" || mode=="full";
+        auto input=make(true,blit);
+        auto output=make(false,false);
+        std::array<uint32_t,64*64> zeros{};
+        [input replaceRegion:MTLRegionMake2D(0,0,64,64) mipmapLevel:0 withBytes:zeros.data() bytesPerRow:64*4];
+        if(blit){
+            auto pass=[command blitCommandEncoder];
+            [pass generateMipmapsForTexture:input];
+            [pass endEncoding];
+        }
+        if(mode!="blit"){
+            auto p=[MTLRenderPassDescriptor renderPassDescriptor];
+            auto a=p.colorAttachments[0];a.texture=output;
+            a.loadAction=MTLLoadActionClear;a.storeAction=MTLStoreActionStore;
+            auto pass=[command renderCommandEncoderWithDescriptor:p];
+            if(mode!="clear"){
+                float bounds[]={0,0,1,1};
+                [pass setRenderPipelineState:pipeline_];
+                [pass setVertexBytes:bounds length:sizeof(bounds) atIndex:0];
+                [pass setFragmentTexture:input atIndex:0];
+                [pass drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+            }
+            [pass endEncoding];
+        }
+        auto start=c2::Clock::now();
+        [command addCompletedHandler:^(id<MTLCommandBuffer> c){
+            probe::primerGPU=1000.*(c.GPUEndTime-c.GPUStartTime);
+            probe::primerFinished=probe::duration(start,c2::Clock::now());
+        }];
+        [command commit];
+    }
+#endif
 }
 
 bool Renderer::uploadGrade(const Cube& cube){

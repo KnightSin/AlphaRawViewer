@@ -8,6 +8,8 @@
 namespace probe {
 using namespace c2;
 using Time=Clock::time_point;
+inline std::string_view experiment;
+inline std::atomic<double> primerGPU{-1},primerFinished{-1};
 // Track the first 16 submissions including the first image before any input.
 // Keep only scalars here, never references to command buffers or drawables.
 struct Command {
@@ -34,6 +36,7 @@ inline double duration(Time a,Time b){
     return std::chrono::duration<double,std::milli>(b-a).count();
 }
 inline void report(Time launch){
+    std::cout<<"STARTUP "<<experiment<<" "<<primerGPU.load()<<" "<<primerFinished.load()<<" "<<fallback<<std::endl;
     std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit submitted completed completed_after updates copies\n";
     for(auto& s:samples){
         if(!s.index)continue;

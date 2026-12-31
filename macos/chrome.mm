@@ -1,4 +1,8 @@
 #include "chrome.hpp"
+#ifdef ALPHA_TRACE
+#include "backing.hpp"
+#include "perf/trace.hpp"
+#endif
 namespace ui {
 NSColor* color(unsigned rgb,double alpha){
     return [NSColor colorWithSRGBRed:((rgb>>16)&255)/255. green:((rgb>>8)&255)/255.
@@ -163,6 +167,9 @@ void Painter::thumb(const FramePtr& picture,Box dest,float alpha){
 } // namespace ui
 
 @implementation ARButton {
+#ifdef ALPHA_TRACE
+    ui::WindowBacking _arrowBacking;
+#endif
     BOOL _hover;
     NSTrackingArea* _tracking;
 }
@@ -196,7 +203,27 @@ void Painter::thumb(const FramePtr& picture,Box dest,float alpha){
         [self sendAction:self.action to:self.target];
     }
 }
+#ifdef ALPHA_TRACE
+- (BOOL)wantsUpdateLayer {
+    auto m=probe::experiment;
+    if(self.arrow && (m=="arrows" || m=="both" || m=="full-arrows"))return YES;
+    return [super wantsUpdateLayer];
+}
+- (void)updateLayer {
+    auto m=probe::experiment;
+    if(!self.arrow || (m!="arrows" && m!="both" && m!="full-arrows")){[super updateLayer];return;}
+    auto b=self.bounds;
+    _arrowBacking.update(self.layer,b.size,self.window.backingScaleFactor,^{
+        CGContextClearRect(NSGraphicsContext.currentContext.CGContext,b);
+        [self drawRect:b];
+    });
+}
+#endif
 - (void)drawRect:(NSRect)dirty {
+#ifdef ALPHA_TRACE
+    auto m=probe::experiment;
+    if(m=="no-arrow" || m=="no-native" || m=="full-none")return;
+#endif
     if(self.arrow && self.photoView){
         ui::Painter painter;
         self.photoView->arrow(painter,ui::box(self.bounds),self.arrow<0,_hover);

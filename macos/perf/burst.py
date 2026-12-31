@@ -88,8 +88,10 @@ def main():
     samples, dest, current = map(Path, sys.argv[1:4])
     probes = len(sys.argv) == 4
     variants = [("trace", current)] if probes else [("baseline", Path(sys.argv[4])), ("optimized", current)]
+    if probes:
+        variants = [(case,current) for case in ["trace","no-arrow","no-search","no-native","arrows","both","empty","clear","blit","picture","full","full-arrows","full-none"]]
     base = os.environ.get("ALPHA_BURST_BASE", "")
-    rounds = 12 if not probes and base == "88d86b531e79f43648cdf871559d2a29859131db" else 6
+    rounds = 4 if probes else 12 if not probes and base == "88d86b531e79f43648cdf871559d2a29859131db" else 6
     dest.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="burst-", dir=os.environ.get("RUNNER_TEMP")))
     roll, _ = navigation_roll(scratch, samples)
@@ -103,6 +105,8 @@ def main():
         writer = None
         for n in range(rounds):
             for label, exe in (variants if n % 2 == 0 else reversed(variants)):
+                if probes:
+                    os.environ['ALPHA_METAL_CASE'] = label
                 adapter, summary, keys, trace, buffers = capture(exe, roll, scratch)
                 adapters.add(adapter)
                 if writer is None:
@@ -116,7 +120,7 @@ def main():
                     if buffers:
                         if len(buffers) != 17 or any(line[-1] != "1" for line in buffers[1:]):
                             raise ValueError("incomplete startup command or GPU error")
-                        with (dest/f"buffers-{n+1}.csv").open("w", newline="") as t:
+                        with (dest/f"{label}-buffers-{n+1}.csv").open("w", newline="") as t:
                             csv.writer(t).writerows(buffers)
                     print("Worst phases", dict(zip(trace[0], trace[summary["slowest"]])))
                 print(label, n+1, {k: round(v, 2) for k, v in summary.items()}, flush=True)
