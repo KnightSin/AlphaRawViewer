@@ -7,7 +7,9 @@
 namespace {
 std::unique_ptr<perf::Navigation> trial;
 void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePtr& frame){
+    static int submissions=0;
     if(scanning || !frame)return;
+    ++submissions;
     if(!trial->started()){
         perf::require(b.count()==perf::count && b.index()==0 &&
                       b.current()->path==trial->expected.front()->path,"initial selection");
@@ -22,6 +24,8 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
             });
         });
     }else if(trial->presented(b.index(),b.current(),frame,b.images)){
+        perf::metric("submissions",0,submissions);
+        std::cout.flush();
         dispatch_async(dispatch_get_main_queue(),^{[NSApp terminate:nil];});
     }
 }
