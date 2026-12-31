@@ -1,5 +1,6 @@
 #pragma once
 #include "ui.hpp"
+#include "update.hpp"
 #include <future>
 
 namespace c2 {
@@ -53,7 +54,18 @@ class Native {
     void command(Action);
     void open(const fs::path&);
     fs::path choose(Command kind,const fs::path& start={});
-    void close();
+    static constexpr UINT autoTimer=6,updateTimer=7;
+    update::Preferences updates_;
+    struct Transfer {std::atomic<bool> cancelled=false;std::atomic<int> percent=0;};
+    std::shared_ptr<Transfer> transfer_;
+    std::future<update::Release> checking_;
+    std::future<fs::path> downloading_;
+    update::Mode edition_=update::Mode::Portable;
+    bool manual_=false;
+    void toggleUpdate();
+    void checkUpdate(bool manual);
+    void pollUpdate();
+    void close(const fs::path& updateDir={});
     void ime();
     LRESULT hitTest(POINT);
     LRESULT message(UINT,WPARAM,LPARAM);

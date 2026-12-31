@@ -41,6 +41,11 @@ void Native::initialize() {
     else SetTimer(window_,deviceTimer,80,nullptr);
     SetTimer(window_,monitorTimer,180,nullptr);
     if(options_.test)SetTimer(window_,guardTimer,20000,nullptr);
+    else {
+        updates_=update::load(model_->data);
+        ui_->autoUpdate=updates_.automatic;
+        if(updates_.automatic)SetTimer(window_,autoTimer,8000,nullptr);
+    }
 }
 void Native::startGraphics() {
     KillTimer(window_,deviceTimer);
@@ -174,14 +179,20 @@ void Native::fullScreen() {
         SetWindowPos(window_,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED|SWP_NOOWNERZORDER);
     }
 }
-void Native::close() {
+void Native::close(const fs::path& updateDir) {
     if(quit_)return;
     if(model_&&!model_->marks.flush(true)) {
+        if(!updateDir.empty())throw Problem("本地标记尚未保存，请解决缓存问题后再更新。");
         auto message=L"本地筛选缓存无法更新。\n"+model_->marks.problem()+L"\n\n退出后会从 XMP 重建缓存。仍要退出吗？";
         if(!options_.test && MessageBoxW(window_,message.c_str(),L"Alpha RAW Viewer",MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2)!=IDYES)
             return;
         if(options_.test)failure_=message;
     }
+    if(!updateDir.empty()){
+        model_->xmp.flush();
+        update::launch(updateDir,edition_);
+    }
+    if(transfer_)transfer_->cancelled=true;
     quit_=true;
     target_=nullptr;
     ShowWindow(window_,SW_HIDE);
@@ -296,6 +307,8 @@ LRESULT Native::message(UINT msg,WPARAM w,LPARAM l) {
     }
     case WM_TIMER:
         KillTimer(hwnd,w);
+        if(w==autoTimer){checkUpdate(false);return 0;}
+        if(w==updateTimer){pollUpdate();return 0;}
         if(w==guardTimer&&options_.test){failure_=L"原生窗口测试超时";close();return 0;}
         if(w==deviceTimer){startGraphics();return 0;}
         if(w==frameTimer){drawSoon();return 0;}

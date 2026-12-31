@@ -92,7 +92,10 @@ static void exercise(const fs::path& src,const fs::path& output) {
     press(VK_F10);draw();click(Command::MenuTab,1);draw();
     CHECK(!ui.find({Command::Grid})->enabled&&!ui.find({Command::Jump})->enabled);
     press(VK_RIGHT);draw();CHECK(ui.find({Command::KeyLayout})&&ui.find({Command::MoveRecover}));
-    press(VK_ESCAPE);draw();CHECK(!ui.menuOpen());
+    CHECK(ui.find({Command::CheckUpdate})->enabled&&ui.find({Command::AutoUpdate})->enabled);
+    click(Command::CheckUpdate);CHECK(!ui.menuOpen()&&external.id==Command::CheckUpdate);
+    press(VK_F10);draw();click(Command::MenuTab,2);draw();
+    click(Command::AutoUpdate);draw();CHECK(!ui.menuOpen()&&external.id==Command::AutoUpdate);
     external={};click(Command::FolderMenu);draw(L"folders-empty");
     CHECK(ui.find({Command::Subfolders})&&!ui.find({Command::Subfolders})->enabled);
     CHECK(!ui.find({Command::Recent}) && external.id==Command::None);

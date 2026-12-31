@@ -56,6 +56,9 @@ std::vector<PhotoView::MenuRow> PhotoView::menuRows() const {
         divider();
         add(Command::KeyLayout,L"使用 Lightroom Classic 键位",Icon::Unchecked,true,classic);
         add(Command::Help,L"快捷键与操作\tF1",Icon::Help);
+        divider();
+        add(Command::CheckUpdate,downloading?L"取消下载更新":L"检查更新…",Icon::Refresh);
+        add(Command::AutoUpdate,L"启动时自动检查更新",Icon::Unchecked,true,autoUpdate);
     }
     return rows;
 }

@@ -202,7 +202,7 @@ class PhotoView {
     void showHint();
 public:
     Layout layout;
-    bool maximized=false,fullscreen=false;
+    bool maximized=false,fullscreen=false,autoUpdate=true,downloading=false;
     CubePtr monitor;
     std::wstring profile;
     std::function<void(Action)> external;

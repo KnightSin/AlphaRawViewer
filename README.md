@@ -8,9 +8,9 @@
 
 **Windows 10 / 11 x64** · 便携版 ZIP 约 3 MB · [操作手册](docs/guide.md) · [从源码构建](#从源码构建) · [反馈机型兼容问题](https://github.com/KnightSin/AlphaRawViewer/issues/new?template=camera-compatibility.md) · [MIT](LICENSE)
 
-**v3.1.4** · [下载便携版 ZIP](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.1.4/AlphaRawViewer-3.1.4-win-x64.zip) · [下载安装程序](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.1.4/AlphaRawViewer-3.1.4-win-x64-Setup.exe) · [发布说明与 SHA-256](https://github.com/KnightSin/AlphaRawViewer/releases/tag/v3.1.4) · [维护日志](CHANGELOG.md)
+**v3.2.0** · [下载便携版 ZIP](https://www.letmeseesee.cn/downloads/alpharawviewer/AlphaRawViewer-3.2.0-win-x64.zip) · [下载安装程序](https://www.letmeseesee.cn/downloads/alpharawviewer/AlphaRawViewer-3.2.0-win-x64-Setup.exe) · [发布说明与 SHA-256](https://www.letmeseesee.cn/alpharawviewer/#downloads) · [维护日志](CHANGELOG.md)
 
-便携版与安装程序均未签名。升级前请先退出旧版。本次从 3.1.2 直接发布到 3.1.4，从 3.1.1 或 3.1.2 升级可直接沿用索引、标记和偏好。
+**3.2.0 的变化**　从「工具 → 检查更新」下载同类型的新版本。默认启动后自动检查，每 24 小时最多一次，可关闭。应用内更新验证清单签名和 SHA-256。EXE 尚未作 Windows 代码签名。3.1.4 及更早版本请先退出旧版，手动升级一次。详见[更新说明](docs/guide.md#检查更新)与[发布流程](docs/updates.md)。
 
 **3.1.4 的变化**　分组可选「连拍模式」或「时间间隔」。机内记录充足时，照片全部改名后仍能识别连拍。网格可显示精确到秒的拍摄时间与曝光参数，顶栏的「包含子文件夹」默认关闭。右键可移动单张或整组照片，支持按推荐名新建文件夹或选择同一磁盘卷的已有目录。
 

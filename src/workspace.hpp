@@ -15,7 +15,7 @@ enum class Command {
     Back,More,TogglePanel,Sort,HistChannel,CopyName,
     RatioLock,RatioMenu,RatioPreset,RatioFlip,RatioField,RatioApply,HistScope,ExitArea,CropPreview,CropFrame,
     GuideMenu,CropGuide,RotateCrop,StraightenPreview,
-    KeyLayout,HelpPage,Survey,ToggleFilters,FilterBar,
+    CheckUpdate,AutoUpdate,KeyLayout,HelpPage,Survey,ToggleFilters,FilterBar,
     AllPanels,Toolbar,Lights,InfoOverlay,GridStyle,GridDetails,ScreenPreview,ScreenClean,ScreenNormal,
     StackMenu,StackSettings,StackToggle,StackAuto,StackMode,StackInterval,StackReset,StackExpand,StackCollapse,StackGroup,StackDissolve,
     StackCover,StackCompare,StackSelect,StackRange,StackAddRange,ExtendRange,StackClear,

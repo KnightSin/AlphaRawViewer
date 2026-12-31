@@ -13,6 +13,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
     try{
         c2::Launch options;options.instance=instance;options.show=show;
         int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+        if(argv && argc==4 && std::wstring_view(argv[1])==L"--apply-portable"){
+            DWORD parent=wcstoul(argv[2],nullptr,10);
+            c2::fs::path target=argv[3];
+            LocalFree(argv);
+            c2::update::applyPortable(parent,target);
+            if(SUCCEEDED(com))CoUninitialize();
+            return 0;
+        }
         if(argv) {
             for(int i=1;i<argc;i++) {
                 std::wstring_view arg=argv[i];

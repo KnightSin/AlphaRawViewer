@@ -152,6 +152,7 @@ void PhotoView::action(Action command) {
         menu_.page=0;menu_.bounds={px_,py_};menu_.atPointer=command.value!=0;return;
     case Command::OpenFolder:case Command::OpenFile:case Command::LoadCube:
     case Command::Minimize:case Command::Maximize:case Command::Close:case Command::Fullscreen:
+    case Command::AutoUpdate:case Command::CheckUpdate:
     case Command::Reveal:case Command::DataFolder:case Command::Restore:case Command::CopyName:
         if(external) external(command);return;
     case Command::Search:startSearch();return;

@@ -112,6 +112,8 @@ void Native::command(Action a) {
     case Command::Minimize:ShowWindow(window_,SW_MINIMIZE);break;
     case Command::Fullscreen:fullScreen();break;
     case Command::Reveal:if(auto p=model_->display())systemFolder(window_,p->path,true);break;
+    case Command::CheckUpdate:checkUpdate(true);break;
+    case Command::AutoUpdate:toggleUpdate();break;
     case Command::DataFolder:systemFolder(window_,model_->data,false);break;
     case Command::MoveReveal:if(!model_->lastMove.empty())systemFolder(window_,model_->lastMove,false);break;
     case Command::CopyTarget:copyPath(window_,ui_->targetPath());break;
