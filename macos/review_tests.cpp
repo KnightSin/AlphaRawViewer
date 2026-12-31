@@ -90,6 +90,22 @@ void largeSelection(){
     b.pick(Pick::Flagged);CHECK(b.selectedCount()==3333);
     std::cout<<"PASS 10000 entries, 1666 filtered edits, undo and search, filter ms "<<elapsed<<std::endl;
 }
+void ratingBounds(){
+    for(int previous:{-2,-1,0}){
+        Tags tags{previous};
+        tags.change(Field::Stars,-1);CHECK(tags.rating==previous);
+        tags.change(Field::Stars,0);CHECK(tags.rating==previous);
+    }
+    Browser b([]{});
+    auto a=photo("A.NEF"),other=photo("B.NEF");
+    b.load(a,{{-1}});b.append({a,other});b.finishScan();
+    b.mode(Mode::Grid);b.pick(Pick::All);
+    auto decrease=b.edit(Field::Stars,-1,true);
+    CHECK(decrease && decrease->edits.empty() && !b.canUndo(false));
+    done(b,b.edit(Field::Stars,1,true));CHECK(b.commonMark().stars==1);
+    done(b,b.history(false));
+    CHECK(b.review(a).tags.rating==-1 && b.review(other).tags.rating==-2);
+}
 void customLabels(){
     const ColorNames preset("\xef\xbb\xbf复核\r\nTest\n留档\nSend & print\n精选\n");
     CHECK(preset.custom() && preset.index("TEST")==2 && preset.index("精选")==5);
@@ -213,5 +229,5 @@ void exercise(){
 }
 }
 int main()try{
-    exercise();customLabels();pairedReview();largeSelection();std::cout<<"PASS "<<passes<<" marker, scope, history and filter checks\n";
+    exercise();ratingBounds();customLabels();pairedReview();largeSelection();std::cout<<"PASS "<<passes<<" marker, scope, history and filter checks\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}

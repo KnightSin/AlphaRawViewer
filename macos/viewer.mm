@@ -11,14 +11,6 @@
 using namespace c2;
 using namespace ui;
 namespace {
-#ifdef ALPHA_TRACE
-bool diagnostic(NSString* label){
-    static auto group=NSProcessInfo.processInfo.environment[@"ALPHA_REVIEW_TRACE"];
-    return [group isEqualToString:label];
-}
-#else
-#define diagnostic(label) false
-#endif
 enum Tool {Folder,File,Refresh,Grid,Single,Compare,Embedded,Raw,Fit,Actual,Minus,Plus,Pin,
            FocusTool,Film,Side,Full,Prev,Next,Welcome,Details,Swap,Promote,ShowOriginal,ShowJpeg,ToolCount};
 bool companionTools(const Browser& b,double width){
@@ -253,12 +245,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         __weak ARViewer* viewer=weak;
         dispatch_async(dispatch_get_main_queue(),^{
             *queued=false;
-#ifdef ALPHA_TRACE
-            if(diagnostic(@"unchanged")){
-                ARViewer* target=viewer;
-                if(!target || (target->_frame && target->_frame==target->_browser->visible().frame))return;
-            }
-#endif
             // Keep thumbnail and primary-frame updates in the same AppKit
             // display pass. Strip-only invalidations during startup can stall
             // the first few Metal drawables. setPhoto skips unchanged frames.
@@ -742,11 +728,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             if(!p && !_scanning)text(b.total()?@"点击「全部」清除筛选，或按 ⌘L 暂停筛选":@"将 RAW、JPEG 或文件夹拖到此处",rect(40,y-14,w-80,24),12,0x9faabd,NSTextAlignmentCenter);
         }
     }
-    if(!diagnostic(@"blank-panel") && NSIntersectsRect(dirty,l.panel)){
+    if(NSIntersectsRect(dirty,l.panel)){
         ui::panel(l,p,_frame,_histogram,b);
     }
-    if(!diagnostic(@"blank-bar") && NSIntersectsRect(dirty,l.filters))[_controls drawStrip:l browser:b];
-    if(!diagnostic(@"blank-film") && NSIntersectsRect(dirty,l.strip))ui::film(l,b);
+    if(NSIntersectsRect(dirty,l.filters))[_controls drawStrip:l browser:b];
+    if(NSIntersectsRect(dirty,l.strip))ui::film(l,b);
     if(NSIntersectsRect(dirty,l.footer)){
         auto y=l.footer.origin.y;
         fill(l.footer,0x12151a);fill(rect(0,y,width,1),0x2a303b);
@@ -984,7 +970,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         auto title=i==Stars0?@"清除星级":i==Selected?@"全部所选":button.title;
         auto item=[menu addItemWithTitle:title action:@selector(performReview:) keyEquivalent:@""];
         item.target=self;item.tag=i;item.enabled=button.enabled;
-        item.state=button.active?NSControlStateValueOn:NSControlStateValueOff;
+        bool selected=button.active;
+        if(i>Stars0 && i<=Stars5)selected=_browser->commonMark().stars==i-Stars0;
+        item.state=selected?NSControlStateValueOn:NSControlStateValueOff;
     }
     auto a=_controls->buttons[QuickMark];
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(a.frame),NSMaxY(a.frame)+3) inView:self];
@@ -1632,6 +1620,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         auto ready=[&]{wait([&]{return _frame && _frame==b.visible().frame && !b.images.queued();});};
         key('d');key('g');key(NSHomeFunctionKey);wait(gridReady);
         tool(Protect);key('x');check(0,{});tool(Protect);
+        key('[');idle();
+        if(b.canUndo(false) || fs::exists(gallery/"Nikon-01.xmp"))throw Problem("unrated decrement wrote XMP");
         tool(WithJpeg);
         if(b.count()!=1 || b.total()!=24 || b.current()->path!=rawPath)throw Problem("filter paired original");
         key(' ',NSEventModifierFlagShift);ready();

@@ -37,7 +37,12 @@ Mark Tags::mark(const ColorNames& colors) const {
 void Tags::change(Field field,int v,const ColorNames& colors){
     switch(field){
     case Field::Flag:flag=std::clamp(v,-1,1);break;
-    case Field::Stars:if(v!=std::max(0,rating))rating=std::clamp(v,0,5);break;
+    case Field::Stars:
+        // Decreasing an unrated photo must leave absent and legacy -1
+        // ratings alone. Clamp the step before deciding whether it changed.
+        v=std::clamp(v,0,5);
+        if(v!=std::max(0,rating))rating=v;
+        break;
     case Field::Color:label=colors.name(std::clamp(v,0,5));break;
     }
 }

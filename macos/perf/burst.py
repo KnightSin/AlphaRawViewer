@@ -47,11 +47,6 @@ def main():
     probes = len(sys.argv) == 4
     variants = [("trace", current)] if probes else [("baseline", Path(sys.argv[4])), ("optimized", current)]
     rounds = 6
-    if probes:
-        groups = ("review", "no-bar", "short-bare", "taller", "narrower", "blank-bar",
-                  "blank-panel", "blank-film", "unchanged", "no-animation")
-        variants = [(group, current) for group in groups]
-        rounds = 3
     dest.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="burst-", dir=os.environ.get("RUNNER_TEMP")))
     roll, _ = navigation_roll(scratch, samples)
@@ -65,11 +60,8 @@ def main():
         writer = None
         for n in range(rounds):
             for label, exe in (variants if n % 2 == 0 else reversed(variants)):
-                if probes:
-                    os.environ["ALPHA_REVIEW_TRACE"] = label
                 adapter, summary, keys, trace = capture(exe, roll, scratch)
                 adapters.add(adapter)
-                if probes and n == 0: print("LAYOUT", label, adapter)
                 if writer is None:
                     writer = csv.DictWriter(g, fieldnames=["variant", "round", *summary])
                     writer.writeheader()
@@ -85,7 +77,7 @@ def main():
                 points.writerow([label, n+1, *keys])
                 f.flush()
                 g.flush()
-    if not probes and len(adapters) != 1:
+    if len(adapters) != 1:
         raise ValueError("different adapters or window sizes")
     (dest/"host.txt").write_text("\n".join([host, *adapters, os.environ.get("GITHUB_SHA", "local")])+"\n")
     for label, rows in results.items():

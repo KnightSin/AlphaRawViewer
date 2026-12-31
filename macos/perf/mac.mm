@@ -98,29 +98,13 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
     auto device=MTLCreateSystemDefaultDevice();
     perf::require(device!=nil,"no Metal device");
     auto rect=NSMakeRect(0,0,1366,768);
-#ifdef ALPHA_TRACE
-    NSString* group=NSProcessInfo.processInfo.environment[@"ALPHA_REVIEW_TRACE"];
-    // Compare the same canvas size with and without the filter bar.
-    if([group isEqualToString:@"short-bare"])rect.size.height-=34;
-    if([group isEqualToString:@"taller"])rect.size.height+=34;
-    if([group isEqualToString:@"narrower"])rect.size.width-=86;
-#endif
     _window=[[PerformanceWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled
-                                                  backing:NSBackingStoreBuffered defer:NO];
-#ifdef ALPHA_TRACE
-    if([group isEqualToString:@"no-animation"])_window.animationBehavior=NSWindowAnimationBehaviorNone;
-#endif
+                                                   backing:NSBackingStoreBuffered defer:NO];
     _viewer=[[PerformanceViewer alloc] initWithFrame:rect];
     _window.contentView=_viewer;
     [_window makeFirstResponder:_viewer];
     [_window makeKeyAndOrderFront:nil];
     [NSApp activate];
-#ifdef ALPHA_TRACE
-    NSString* key=[group isEqualToString:@"no-bar"] || [group isEqualToString:@"short-bare"]?@"\\":nil;
-    if(key)[_viewer keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
-                   modifierFlags:0 timestamp:0 windowNumber:_window.windowNumber context:nil
-                   characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:0]];
-#endif
     auto size=_viewer.bounds.size;
     std::cout<<"Adapter "<<device.name.UTF8String<<" viewport "<<size.width<<" x "<<size.height
              <<" scale "<<_window.backingScaleFactor<<std::endl;
