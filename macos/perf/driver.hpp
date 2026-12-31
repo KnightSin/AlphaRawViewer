@@ -55,7 +55,8 @@ class Navigation {
     std::atomic_int goal_{-1};
     Clock::time_point sent_,first_;
     std::vector<double> times_;
-    std::jthread keys_;
+    std::atomic_bool stopped_{false};
+    std::thread keys_;
 public:
     std::vector<PhotoPtr> expected;
     explicit Navigation(const fs::path& root){
@@ -69,13 +70,17 @@ public:
         std::sort(expected.begin(),expected.end(),earlier);
         times_.reserve(actions);
     }
+    ~Navigation(){
+        stopped_=true;
+        if(keys_.joinable())keys_.join();
+    }
     bool started() const{return keys_.joinable();}
     // One outstanding key. Use a release/acquire handoff for its timestamp.
     void start(std::function<void(bool)> post){
-        keys_=std::jthread([this,post](std::stop_token stop){
+        keys_=std::thread([this,post]{
             auto next=Clock::now();
             for(int i=0;i<actions;++i){
-                if(stop.stop_requested())return;
+                if(stopped_.load())return;
                 std::this_thread::sleep_until(next);
                 bool forward=(i/steps)%2==0;
                 int offset=i%steps+1;
@@ -85,7 +90,7 @@ public:
                 goal_.store(forward?offset:steps-offset,std::memory_order_release);
                 post(forward);
                 while(goal_.load(std::memory_order_acquire)>=0){
-                    if(stop.stop_requested())return;
+                    if(stopped_.load())return;
                     if(ms(sent_)>5000){std::cerr<<"No submitted frame at step "<<i<<std::endl;std::exit(2);}
                     std::this_thread::sleep_for(200us);
                 }
