@@ -8,13 +8,20 @@
 
 **Windows 10 / 11 x64** · 便携版 ZIP 约 3 MB · [操作手册](docs/guide.md) · [从源码构建](#从源码构建) · [反馈机型兼容问题](https://github.com/KnightSin/AlphaRawViewer/issues/new?template=camera-compatibility.md) · [MIT](LICENSE)
 
-**v3.2.0** · [下载便携版 ZIP](https://www.letmeseesee.cn/downloads/alpharawviewer/AlphaRawViewer-3.2.0-win-x64.zip) · [下载安装程序](https://www.letmeseesee.cn/downloads/alpharawviewer/AlphaRawViewer-3.2.0-win-x64-Setup.exe) · [发布说明与 SHA-256](https://www.letmeseesee.cn/alpharawviewer/#downloads) · [维护日志](CHANGELOG.md)
+## 下载 v3.2.0
 
-**3.2.0 的变化**　从「工具 → 检查更新」下载同类型的新版本。默认启动后自动检查，每 24 小时最多一次，可关闭。应用内更新验证清单签名和 SHA-256。EXE 尚未作 Windows 代码签名。3.1.4 及更早版本请先退出旧版，手动升级一次。详见[更新说明](docs/guide.md#检查更新)与[发布流程](docs/updates.md)。
+[官网下载区](https://www.letmeseesee.cn/alpharawviewer/#downloads)与 [GitHub 发布页](https://github.com/KnightSin/AlphaRawViewer/releases/tag/v3.2.0)提供相同的文件和 SHA-256 校验值。[维护日志](CHANGELOG.md)
 
-**3.1.4 的变化**　分组可选「连拍模式」或「时间间隔」。机内记录充足时，照片全部改名后仍能识别连拍。网格可显示精确到秒的拍摄时间与曝光参数，顶栏的「包含子文件夹」默认关闭。右键可移动单张或整组照片，支持按推荐名新建文件夹或选择同一磁盘卷的已有目录。
+| 版本 | 怎么选 | 官网下载 | GitHub 下载 |
+| --- | --- | --- | --- |
+| 安装版（Setup） | 从开始菜单启动，可在系统设置中卸载 | [安装程序 EXE](https://www.letmeseesee.cn/downloads/alpharawviewer/AlphaRawViewer-3.2.0-win-x64-Setup.exe) | [安装程序 EXE](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.2.0/AlphaRawViewer-3.2.0-win-x64-Setup.exe) |
+| 便携版（ZIP） | 完整解压后直接运行，无需安装 | [便携包 ZIP](https://www.letmeseesee.cn/downloads/alpharawviewer/AlphaRawViewer-3.2.0-win-x64.zip) | [便携包 ZIP](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.2.0/AlphaRawViewer-3.2.0-win-x64.zip) |
 
-单张查看时按 `J` 放大到对焦点，再按一次返回。裁切工具栏新增「保存裁切」，没有选框时禁用局部直方图。按 `F10` 可打开新版深色菜单。[查看全部变化和移动安全修复](CHANGELOG.md)
+**从 3.1.4 及更早版本升级**　请先退出旧版，手动升级一次。安装版运行安装程序，便携版解压到新文件夹。两种版本共用当前 Windows 用户的本地数据。
+
+**从 3.2.0 起**　按 `F10`，在「工具 → 检查更新」中获取新版。安装版只下载安装程序，便携版只下载 ZIP。默认启动约 8 秒后在后台检查，每 24 小时最多自动检查一次，可关闭。日常选片无需联网。
+
+应用内更新会验证官网清单签名、文件大小和 SHA-256。EXE 尚未做 Windows 代码签名。[更新说明](docs/guide.md#检查更新) · [发布流程](docs/updates.md)
 
 ![Alpha RAW Viewer 双图对比。左侧固定组封面，右侧蓝框标出当前候选照片。](docs/images/compare.png)
 
