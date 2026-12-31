@@ -2,6 +2,8 @@
 include(FetchContent)
 include(ExternalProject)
 FetchContent_Declare(libraw
+  DOWNLOAD_DIR "${CMAKE_CURRENT_BINARY_DIR}/archives"
+  DOWNLOAD_NAME LibRaw-202611-source.zip
   URL https://codeload.github.com/LibRaw/LibRaw/zip/4d9bd21acdf328c23479d71417e74c61def00040
   URL_HASH SHA256=180c1985c359293c0fc552c45e9bd15dc549d945a5a6be15304a92cb9894d966
   SOURCE_SUBDIR src)

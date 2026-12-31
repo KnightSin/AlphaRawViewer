@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS version")
 project(AlphaRawViewerMac LANGUAGES C CXX OBJCXX)
 if(NOT APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   message(FATAL_ERROR "Build this target on macOS. Use the repository root on Windows.")
@@ -54,3 +55,26 @@ add_executable(metal_tests metal_tests.mm)
 target_link_libraries(metal_tests PRIVATE alpha_metal)
 add_test(NAME metal_pixels COMMAND metal_tests)
 set_tests_properties(metal_pixels PROPERTIES SKIP_RETURN_CODE 77)
+
+find_program(PYTHON3 python3 REQUIRED)
+set(icon "${CMAKE_CURRENT_BINARY_DIR}/AppIcon.icns")
+add_custom_command(OUTPUT "${icon}"
+  COMMAND "${PYTHON3}" "${CMAKE_CURRENT_SOURCE_DIR}/icon.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../src/app.ico" "${icon}"
+  DEPENDS icon.py ../src/app.ico VERBATIM)
+set_source_files_properties("${icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+add_executable(AlphaRawViewer MACOSX_BUNDLE main.mm viewer.mm chrome.mm "${icon}")
+target_link_libraries(AlphaRawViewer PRIVATE alpha_browser alpha_metal
+  "-framework AppKit" "-framework MetalKit" "-framework UniformTypeIdentifiers" "-framework CoreGraphics")
+set_target_properties(AlphaRawViewer PROPERTIES
+  OUTPUT_NAME "Alpha RAW Viewer"
+  MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
+  BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "@executable_path/../Frameworks")
+
+set(bundle "$<TARGET_BUNDLE_DIR:AlphaRawViewer>")
+add_custom_command(TARGET AlphaRawViewer POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${bundle}/Contents/Frameworks"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:raw>" "${bundle}/Contents/Frameworks/libraw.dylib"
+  COMMAND /usr/bin/codesign --force --sign - --timestamp=none "${bundle}/Contents/Frameworks/libraw.dylib"
+  COMMAND /usr/bin/codesign --force --sign - --timestamp=none "${bundle}"
+  VERBATIM)

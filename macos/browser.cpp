@@ -111,12 +111,12 @@ void Browser::demand() {
     if(hasFull(p) && !wantsRaw())tasks.push_back({p,Quality::Full,!detail_});
     for(int step=1;step<=10;++step){
         for(int sign:{1,-1}){
-            auto near=at(index_+sign*direction_*step);
-            if(!near || (sign<0 && step>5))continue;
-            if(step==1 || !near->meta.rawPreviewOnly)tasks.push_back({near,Quality::Fast});
-            if(step==1 && detail_ && !raw && hasFull(near) &&
-               uint64_t(near->meta.width)*near->meta.height*4<=images.limit()/8)
-                tasks.push_back({near,Quality::Full});
+            auto neighbor=at(index_+sign*direction_*step);
+            if(!neighbor || (sign<0 && step>5))continue;
+            if(step==1 || !neighbor->meta.rawPreviewOnly)tasks.push_back({neighbor,Quality::Fast});
+            if(step==1 && detail_ && !raw && hasFull(neighbor) &&
+               uint64_t(neighbor->meta.width)*neighbor->meta.height*4<=images.limit()/8)
+                tasks.push_back({neighbor,Quality::Full});
         }
     }
     for(int i=first_;i<std::min(count(),first_+slots_);++i)
