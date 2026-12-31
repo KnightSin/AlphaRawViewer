@@ -16,5 +16,9 @@ for name in iss030e122639.NEF IMG_0483_craw.CR3; do
         endpoint="https://api.github.com/repos/${BASH_REMATCH[1]}/contents/${BASH_REMATCH[3]}?ref=${BASH_REMATCH[2]}"
         curl "${options[@]}" -H 'Accept: application/vnd.github.raw+json' "$endpoint" -o "$dest/$file"
     fi
-    printf '%s  %s\n' "$hash" "$dest/$file" | shasum -a 256 -c -
+    if command -v shasum >/dev/null; then
+        printf '%s  %s\n' "$hash" "$dest/$file" | shasum -a 256 -c -
+    else
+        printf '%s  %s\n' "$hash" "$dest/$file" | sha256sum -c -
+    fi
 done
