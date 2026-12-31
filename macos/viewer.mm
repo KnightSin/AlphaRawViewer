@@ -234,6 +234,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     std::unique_ptr<desktop::PhotoView> _desktop;
     ui::WindowBacking _backing;
     NSUInteger _backingVersion;
+#ifdef ALPHA_TRACE
+    BOOL _drawPending;
+#endif
     NSMutableDictionary<NSNumber*,ARButton*>* _actions;
     ARFocus* _focusLayer;
     ARFocus* _peerFocusLayer;
@@ -297,6 +300,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
+    OPEN_TIME(entered);
     self=[super initWithFrame:frame];
     if(!self)return nil;
     if(self.wantsUpdateLayer){
@@ -325,10 +329,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         dispatch_resume(_pressure);
     }
     auto device=MTLCreateSystemDefaultDevice();
+    OPEN_TIME(backend);
     if(device){
         try {
             _renderer=std::make_unique<alpha::Renderer>(device);
+            OPEN_TIME(renderer);
             _surface=[self makeSurface:device];
+            OPEN_TIME(surface);
         }catch(const std::exception& e){NSLog(@"Metal: %s",e.what());}
     }
     _desktop=std::make_unique<desktop::PhotoView>(*_browser);
@@ -354,7 +361,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         _buttons[i]=button;
         [self addSubview:button];
     }
+    OPEN_TIME(buttons);
     _controls=[[ARReviewControls alloc] initWithHost:self action:@selector(performReview:)];
+    OPEN_TIME(controls);
     _controls->search.target=self;_controls->search.action=@selector(searchSubmitted:);
     if(![NSProcessInfo.processInfo.arguments containsObject:@"--check-ui"]){
         auto root=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
@@ -390,6 +399,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     [self arrange];
     [self updatePhoto];
+    OPEN_TIME(init);
     return self;
 }
 - (BOOL)isFlipped {return YES;}
@@ -455,6 +465,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto& frame=peer?_peerFrame:_frame;
     if(!renderer || !frame || (peer && !_browser->split()))return;
 #ifdef ALPHA_TRACE
+    OPEN_TIME(draw);
+    probe::stage.artwork=probe::first.artwork;
     probe::stage.updates=_backingVersion;
     probe::stage.copies=probe::fallback;
     probe::stage.submitted=probe::issued;
@@ -462,6 +474,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #endif
     auto drawable=view.currentDrawable;
     PROBE_TIME(drawable);
+    if(drawable)OPEN_TIME(acquired);
 #ifdef ALPHA_TRACE
     probe::stage.after=probe::completed.load();
 #endif
@@ -472,6 +485,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         self.needsDisplay=YES;
     }else if(peer)++_peerPresented;
     else {
+        OPEN_TIME(sent);
         ++_presented;
 #ifdef ALPHA_PERF
         onSubmit(self.window,*_browser,_scanning,_frame);
@@ -481,11 +495,39 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)setPhoto:(FramePtr)frame {
     if(_frame==frame)return;
     _frame=std::move(frame);
+    if(_frame)OPEN_TIME(ready);
     _desktop->m.frame=_frame;
     _fallback=_renderer?nil:image(_frame,_desktop->m.grade());
     _surface.hidden=!_frame || !_renderer || _browser->inGrid();
     if(!_frame && _renderer)_renderer->clear();
     _surface.needsDisplay=YES;
+#ifdef ALPHA_TRACE
+    auto mode=probe::variant;
+    if(mode=="trace" || !self.window || !_renderer || !_frame || _browser->inGrid() || _browser->split())return;
+    if((mode=="first" && _presented) || (mode=="later" && !_presented))return;
+    if(_drawPending)return;
+    _drawPending=YES;
+    __weak ARViewer* owner=self;
+    auto version=_presented;
+    dispatch_async(dispatch_get_main_queue(),^{
+        ARViewer* v=owner;
+        if(!v)return;
+        v->_drawPending=NO;
+        if(v->_closed || v->_presented!=version || !v.window || !v->_renderer || !v->_frame ||
+           v->_surface.hidden || v->_browser->inGrid() || v->_browser->split())return;
+        ++probe::first.earlyDraws;
+        @autoreleasepool {
+            if(mode=="layer")[v->_surface.layer displayIfNeeded];
+            else if(mode=="view")[v->_surface displayIfNeeded];
+            else {
+                if(mode=="both")[v.layer displayIfNeeded];
+                v->_surface.needsDisplay=NO;
+                [v->_surface draw];
+                if(v->_presented==version)v->_surface.needsDisplay=YES;
+            }
+        }
+    });
+#endif
 }
 - (void)syncStatus {
     auto& model=_desktop->m;
@@ -708,6 +750,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(_browser->navigate(pos))[self changed];
 }
 - (void)acceptBatch:(std::shared_ptr<Scan>)batch last:(BOOL)last {
+    OPEN_TIME(seed);
+    if(last)OPEN_TIME(finish);
     _skipped+=batch->errors;
     if(!batch->problem.empty() && !_message.length)_message=string(c2::wide(batch->problem));
     auto previous=_browser->current();
@@ -754,6 +798,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     [self updatePhoto];
     [self.window makeFirstResponder:self];
     __weak ARViewer* weak=self;
+    OPEN_TIME(scanning);
     dispatch_async(_scanner,^{
         @autoreleasepool {
             auto publish=[weak,cancel](Scan&& batch,bool last){
@@ -812,12 +857,16 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto bounds=self.bounds;
     if(_closed || !_desktop || NSIsEmptyRect(bounds))return;
     auto scale=self.window?self.window.backingScaleFactor:self.layer.contentsScale;
+#ifdef ALPHA_TRACE
+    auto paintStart=Clock::now();
+#endif
     if(!_backing.update(self.layer,bounds.size,scale,^{[self drawDesktop:bounds];})){
         NSLog(@"Window redraw failed at %.0f x %.0f",NSWidth(bounds),NSHeight(bounds));
         return;
     }
     ++_backingVersion;
 #ifdef ALPHA_TRACE
+    probe::first.artwork+=probe::duration(paintStart,Clock::now());
     id content=self.layer.contents;
     if(content && CFGetTypeID((__bridge CFTypeRef)content)==CGImageGetTypeID())++probe::fallback;
 #endif

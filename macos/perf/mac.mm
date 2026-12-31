@@ -95,19 +95,26 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
 @end
 @implementation PerformanceApp
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
+    OPEN_TIME(launched);
     auto device=MTLCreateSystemDefaultDevice();
+    OPEN_TIME(device);
     perf::require(device!=nil,"no Metal device");
     auto rect=NSMakeRect(0,0,1366,768);
     _window=[[PerformanceWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled
                                                    backing:NSBackingStoreBuffered defer:NO];
+    OPEN_TIME(window);
     _viewer=[[PerformanceViewer alloc] initWithFrame:rect];
+    OPEN_TIME(view);
     _window.contentView=_viewer;
     [_window makeFirstResponder:_viewer];
+    OPEN_TIME(attached);
     [_window makeKeyAndOrderFront:nil];
+    OPEN_TIME(ordered);
     [NSApp activate];
     auto size=_viewer.bounds.size;
     std::cout<<"Adapter "<<device.name.UTF8String<<" viewport "<<size.width<<" x "<<size.height
              <<" scale "<<_window.backingScaleFactor<<std::endl;
+    OPEN_TIME(opened);
     [_viewer openURL:[NSURL fileURLWithPath:@(trial->expected.front()->path.c_str())]];
     [NSTimer scheduledTimerWithTimeInterval:45 repeats:NO block:^(NSTimer*){
         std::cerr<<"Navigation timed out"<<std::endl;std::exit(2);
@@ -157,6 +164,9 @@ int main(int argc,char** argv)try {
         }
         trial=std::make_unique<perf::Navigation>(argv[2]);
         if(mode=="decode"){trial->decodeOnly();return 0;}
+#ifdef ALPHA_TRACE
+        if(auto value=std::getenv("ALPHA_FIRST_TEST"))probe::variant=value;
+#endif
         launch=c2::Clock::now();
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
