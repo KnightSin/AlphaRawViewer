@@ -1,4 +1,7 @@
 #include "viewer.hpp"
+#ifdef ALPHA_TRACE
+#import <IOSurface/IOSurface.h>
+#endif
 #include "parity/geometry.hpp"
 #include "review_controls.hpp"
 #include "renderer.hpp"
@@ -284,14 +287,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     surface.colorPixelFormat=MTLPixelFormatBGRA8Unorm;
     surface.paused=YES;surface.enableSetNeedsDisplay=YES;
     surface.autoResizeDrawable=YES;surface.delegate=self;
-#ifdef ALPHA_TRACE
-    const auto mode=probe::experiment;
-    if(mode=="writable" || mode=="offscreen")surface.framebufferOnly=NO;
-    if(mode=="ordered" || mode=="composed")((CAMetalLayer*)surface.layer).presentsWithTransaction=YES;
-    if(mode=="composed" || mode=="unsynced")((CAMetalLayer*)surface.layer).displaySyncEnabled=NO;
-    if(mode=="old" || mode=="recycle")((CAMetalLayer*)surface.layer).maximumDrawableCount=2;
-    if(mode=="recycle")((CAMetalLayer*)surface.layer).displaySyncEnabled=NO;
-#endif
     surface.hidden=YES;
     auto space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     ((CAMetalLayer*)surface.layer).colorspace=space;
@@ -303,6 +298,17 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (instancetype)initWithFrame:(NSRect)frame {
     self=[super initWithFrame:frame];
     if(!self)return nil;
+#ifdef ALPHA_TRACE
+    const auto mode=probe::experiment;
+    if(mode.starts_with("ca-") || self.wantsUpdateLayer || mode=="direct-ctx"){
+        self.wantsLayer=YES;
+        self.layerContentsRedrawPolicy=NSViewLayerContentsRedrawOnSetNeedsDisplay;
+        self.layer.opaque=YES;
+        if(mode=="ca-async")self.layer.drawsAsynchronously=YES;
+        if(mode=="ca-sync")self.layer.drawsAsynchronously=NO;
+        if(mode=="ca-group")self.canDrawSubviewsIntoLayer=YES;
+    }
+#endif
     _sidebar=_film=_filterBar=YES;_simpleGridStyle=1;
     _writer=dispatch_queue_create("cn.letmeseesee.alpha.xmp",DISPATCH_QUEUE_SERIAL);
     _scanner=dispatch_queue_create("cn.letmeseesee.alpha.scan",DISPATCH_QUEUE_SERIAL);
@@ -654,6 +660,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)updatePhoto {
     if(_closed)return;
     auto result=_browser->visible();
+#ifdef ALPHA_TRACE
+    bool send=result.frame && _frame!=result.frame && !_scanning && _renderer && !_browser->inGrid() && !_browser->split();
+#endif
     [self setPhoto:result.frame];
     _problem=string(result.error);
     if(_browser->split() || _peerFrame){
@@ -670,6 +679,17 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     }
     [self updateButtons];
     self.needsDisplay=YES;
+#ifdef ALPHA_TRACE
+    if(send && probe::experiment.ends_with("-now")){
+        auto surface=_surface;
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(surface.delegate && !surface.hidden && surface.needsDisplay){
+                surface.needsDisplay=NO;
+                [surface draw];
+            }
+        });
+    }
+#endif
 }
 - (void)changed {
     _beforeFocus.reset();
@@ -789,6 +809,74 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 
 
+#ifdef ALPHA_TRACE
+- (BOOL)wantsUpdateLayer {
+    return probe::experiment.starts_with("layer-");
+}
+- (void)updateLayer {
+    if(!self.wantsUpdateLayer){[super updateLayer];return;}
+    auto w=(size_t)NSWidth(self.bounds),h=(size_t)NSHeight(self.bounds);
+    if(!w || !h || !_desktop || _closed)return;
+    const auto mode=probe::experiment;
+    auto a=Clock::now();
+    bool ios=mode.starts_with("layer-io");
+    bool pool=mode=="layer-io-pool" || mode=="layer-io-now";
+    IOSurfaceRef surface=nullptr;
+    if(ios){
+        static IOSurfaceRef ring[4]{};
+        static int next=0;
+        if(pool){
+            for(int i=0;i<4;++i){
+                auto& f=ring[next++%4];
+                if(f && (IOSurfaceIsInUse(f) || IOSurfaceGetWidth(f)!=w || IOSurfaceGetHeight(f)!=h))continue;
+                if(f){surface=f;CFRetain(f);}
+                break;
+            }
+        }
+        if(!surface){
+            NSDictionary* props=@{
+                (__bridge NSString*)kIOSurfaceWidth:@(w),
+                (__bridge NSString*)kIOSurfaceHeight:@(h),
+                (__bridge NSString*)kIOSurfacePixelFormat:@(0x42475241),
+                (__bridge NSString*)kIOSurfaceBytesPerElement:@4,
+                (__bridge NSString*)kIOSurfaceBytesPerRow:@(IOSurfaceAlignProperty(kIOSurfaceBytesPerRow,4*w))};
+            surface=IOSurfaceCreate((__bridge CFDictionaryRef)props);
+            if(!surface)throw Problem("surface creation");
+            if(pool)for(auto& slot:ring)if(!slot){slot=surface;CFRetain(slot);break;}
+        }
+        if(IOSurfaceLock(surface,0,nullptr)!=0)throw Problem("surface lock");
+    }
+    auto cs=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    auto info=CGBitmapInfo(kCGBitmapByteOrder32Little)|CGBitmapInfo(mode=="layer-skip"?kCGImageAlphaNoneSkipFirst:kCGImageAlphaPremultipliedFirst);
+    auto ctx=CGBitmapContextCreate(ios?IOSurfaceGetBaseAddress(surface):nullptr,w,h,8,ios?IOSurfaceGetBytesPerRow(surface):0,cs,info);
+    CGColorSpaceRelease(cs);
+    if(!ctx)throw Problem("bitmap");
+    auto b=Clock::now();
+    CGContextTranslateCTM(ctx,0,h);
+    CGContextScaleCTM(ctx,1,-1);
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES];
+    [self drawRect:self.bounds];
+    [NSGraphicsContext restoreGraphicsState];
+    auto c=Clock::now();
+    if(ios){
+        CGContextRelease(ctx);
+        IOSurfaceUnlock(surface,0,nullptr);
+        self.layer.contents=(__bridge id)surface;
+        CFRelease(surface);
+    }else{
+        auto snap=CGBitmapContextCreateImage(ctx);
+        if(mode=="layer-appkit"){
+            NSImage* img=[[NSImage alloc] initWithCGImage:snap size:self.bounds.size];
+            self.layer.contents=[img layerContentsForContentsScale:1];
+        }else if(mode!="layer-blank")self.layer.contents=(__bridge id)snap;
+        CGImageRelease(snap);
+        CGContextRelease(ctx);
+    }
+    ++probe::repaints;
+    probe::make+=probe::duration(a,b);probe::paint+=probe::duration(b,c);probe::publish+=probe::duration(c,Clock::now());
+}
+#endif
 - (void)drawRect:(NSRect)dirty {
     fill(self.bounds,desktop::theme::canvas);
     if(!_desktop || _closed)return;
@@ -819,8 +907,53 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto point=_checking?NSMakePoint(-1,-1):[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     _desktop->pointer(point.x,point.y,!_checking && (NSEvent.pressedMouseButtons&1));
     _desktop->setDragging(_dragGrid);
+#ifdef ALPHA_TRACE
+    const auto mode=probe::experiment;
+    auto dst=NSGraphicsContext.currentContext.CGContext;
+    auto start=Clock::now();
+    if(mode=="transparency")CGContextBeginTransparencyLayer(dst,nullptr);
+    if(mode=="direct-ctx" || mode=="bitmap"){
+        auto w=(size_t)NSWidth(self.bounds),h=(size_t)NSHeight(self.bounds);
+        void* data=nullptr;
+        if(mode=="direct-ctx" && CGBitmapContextGetWidth(dst)==w && CGBitmapContextGetHeight(dst)==h &&
+           CGBitmapContextGetBitsPerPixel(dst)==32 && CGBitmapContextGetBytesPerRow(dst)>=4*w)
+            data=CGBitmapContextGetData(dst);
+        if(data)++probe::direct;
+        auto cs=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        auto ctx=CGBitmapContextCreate(data,w,h,8,data?CGBitmapContextGetBytesPerRow(dst):0,cs,
+            CGBitmapInfo(kCGImageAlphaPremultipliedFirst)|CGBitmapInfo(kCGBitmapByteOrder32Little));
+        CGColorSpaceRelease(cs);
+        if(!ctx)throw Problem("CPU context");
+        auto p=Clock::now();
+        CGContextTranslateCTM(ctx,0,h);CGContextScaleCTM(ctx,1,-1);
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES];
+        if(!data)fill(self.bounds,desktop::theme::canvas);
+        ui::Painter temp;
+        _desktop->draw(temp,&_histogram,box(self.bounds));
+        [NSGraphicsContext restoreGraphicsState];
+        auto q=Clock::now();
+        if(!data){
+            auto snap=CGBitmapContextCreateImage(ctx);
+            auto img=[[NSImage alloc] initWithCGImage:snap size:self.bounds.size];
+            [img drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:nil];
+            CGImageRelease(snap);
+        }
+        CGContextRelease(ctx);
+        ++probe::repaints;
+        probe::make+=probe::duration(start,p);probe::paint+=probe::duration(p,q);
+        probe::publish+=probe::duration(q,Clock::now());
+        return;
+    }
+#endif
     ui::Painter painter;
     _desktop->draw(painter,&_histogram,box(dirty));
+#ifdef ALPHA_TRACE
+    if(mode=="transparency")CGContextEndTransparencyLayer(dst);
+    if(!self.wantsUpdateLayer){
+        ++probe::repaints;probe::paint+=probe::duration(start,Clock::now());
+    }
+#endif
 }
 
 - (void)zoomChanged {

@@ -18,6 +18,8 @@ struct Command {
 };
 inline std::array<Command,16> commands{};
 inline int issued=0;
+inline int repaints=0,direct=0;
+inline double make=0,paint=0,publish=0;
 inline std::atomic<int> completed{0};
 struct Stages {
     Time begin{},drawable{},allocation{},upload{},mipmaps{},encoding{},present{},commit{};
@@ -34,6 +36,7 @@ inline double duration(Time a,Time b){
     return std::chrono::duration<double,std::milli>(b-a).count();
 }
 inline void report(Time launch){
+    std::cout<<"CHROME "<<experiment<<" "<<repaints<<" "<<direct<<" "<<make<<" "<<paint<<" "<<publish<<"\n";
     std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit submitted completed completed_after\n";
     for(auto& s:samples){
         if(!s.index)continue;

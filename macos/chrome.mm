@@ -1,5 +1,4 @@
 #include "chrome.hpp"
-#include "perf/trace.hpp"
 namespace ui {
 NSColor* color(unsigned rgb,double alpha){
     return [NSColor colorWithSRGBRed:((rgb>>16)&255)/255. green:((rgb>>8)&255)/255.
@@ -114,29 +113,12 @@ void Painter::clip(Box b){
 }
 void Painter::unclip(){CGContextRestoreGState(context_);}
 void Painter::fill(Box b,unsigned c,float radius,float alpha){
-#ifdef ALPHA_TRACE
-    if(probe::experiment.starts_with("bezier")){
-        if(!b.valid())return;
-        [color(c,alpha) setFill];
-        if(radius>0)[[NSBezierPath bezierPathWithRoundedRect:rect(b) xRadius:radius yRadius:radius] fill];
-        else NSRectFillUsingOperation(rect(b),NSCompositingOperationSourceOver);
-        return;
-    }
-#endif
     if(!b.valid())return;
     paintColor(context_,c,alpha,false);
     rounded(context_,b,radius);
     CGContextFillPath(context_);
 }
 void Painter::stroke(Box b,unsigned c,float width,float radius,float alpha){
-#ifdef ALPHA_TRACE
-    if(probe::experiment.starts_with("bezier")){
-        if(!b.valid())return;
-        [color(c,alpha) setStroke];
-        auto path=radius>0?[NSBezierPath bezierPathWithRoundedRect:rect(b) xRadius:radius yRadius:radius]:[NSBezierPath bezierPathWithRect:rect(b)];
-        path.lineWidth=width;[path stroke];return;
-    }
-#endif
     if(!b.valid())return;
     paintColor(context_,c,alpha,true);
     CGContextSetLineWidth(context_,width);
@@ -144,15 +126,6 @@ void Painter::stroke(Box b,unsigned c,float width,float radius,float alpha){
     CGContextStrokePath(context_);
 }
 void Painter::line(float x,float y,float x2,float y2,unsigned c,float width,float alpha){
-#ifdef ALPHA_TRACE
-    if(probe::experiment.starts_with("bezier")){
-        [color(c,alpha) setStroke];
-        auto path=[NSBezierPath bezierPath];
-        [path moveToPoint:NSMakePoint(x,y)];
-        [path lineToPoint:NSMakePoint(x2,y2)];
-        path.lineWidth=width;[path stroke];return;
-    }
-#endif
     paintColor(context_,c,alpha,true);
     CGContextSetLineWidth(context_,width);
     CGContextMoveToPoint(context_,x,y);
@@ -160,14 +133,6 @@ void Painter::line(float x,float y,float x2,float y2,unsigned c,float width,floa
     CGContextStrokePath(context_);
 }
 void Painter::circle(float x,float y,float radius,unsigned c,float width,float alpha){
-#ifdef ALPHA_TRACE
-    if(probe::experiment.starts_with("bezier")){
-        auto path=[NSBezierPath bezierPathWithOvalInRect:rect(x-radius,y-radius,radius*2,radius*2)];
-        if(width>0){[color(c,alpha) setStroke];path.lineWidth=width;[path stroke];}
-        else{[color(c,alpha) setFill];[path fill];}
-        return;
-    }
-#endif
     auto b=rect(x-radius,y-radius,radius*2,radius*2);
     paintColor(context_,c,alpha,width>0);
     if(width>0){
@@ -176,18 +141,6 @@ void Painter::circle(float x,float y,float radius,unsigned c,float width,float a
     }else CGContextFillEllipseInRect(context_,b);
 }
 void Painter::path(std::span<const desktop::Vec> points,unsigned c,float width,float alpha,bool closed){
-#ifdef ALPHA_TRACE
-    if(probe::experiment.starts_with("bezier")){
-        if(points.size()<2)return;
-        auto path=[NSBezierPath bezierPath];
-        [path moveToPoint:NSMakePoint(points.front().x,points.front().y)];
-        for(auto p:points.subspan(1))[path lineToPoint:NSMakePoint(p.x,p.y)];
-        if(closed || width<=0)[path closePath];
-        if(width>0){[color(c,alpha) setStroke];path.lineWidth=width;[path stroke];}
-        else{[color(c,alpha) setFill];[path fill];}
-        return;
-    }
-#endif
     if(points.size()<2)return;
     paintColor(context_,c,alpha,width>0);
     CGContextMoveToPoint(context_,points.front().x,points.front().y);

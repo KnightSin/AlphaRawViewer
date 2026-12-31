@@ -89,7 +89,7 @@ def main():
     probes = len(sys.argv) == 4
     variants = [("trace", current)] if probes else [("baseline", Path(sys.argv[4])), ("optimized", current)]
     if probes:
-        variants = [(case,current) for case in ["trace","ordered","manual","composed","unsynced","recycle","writable","offscreen","private","transfer","split","linear","unoptimized","writebuffer","bare","bezier"]]
+        variants = [(case,current) for case in ["trace","layer-bgra","layer-skip","layer-io","layer-io-pool","layer-io-now","layer-now","layer-appkit","layer-blank","ca-async","ca-sync","ca-group","direct-ctx","bitmap","transparency"]]
     base = os.environ.get("ALPHA_BURST_BASE", "")
     rounds = 3 if probes else 12 if not probes and base == "88d86b531e79f43648cdf871559d2a29859131db" else 6
     dest.mkdir(parents=True, exist_ok=True)

@@ -143,4 +143,5 @@ if(ALPHA_REFERENCE AND EXISTS "${ALPHA_REFERENCE}/macos/viewer.mm")
 endif()
 
 add_viewer_benchmark(viewer_trace "${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_link_libraries(viewer_trace PRIVATE "-framework IOSurface")
 target_compile_definitions(viewer_trace PRIVATE ALPHA_TRACE=1)
