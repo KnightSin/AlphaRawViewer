@@ -16,15 +16,18 @@ struct Layout {
     NSRect header{},tools{},canvas{},strip{},panel{},footer{};
     double pitch=128;
     int slots=0;
-    void arrange(NSSize size,bool sidebar,bool film);
+    void arrange(NSSize size,bool sidebar,bool film,bool grid);
+    NSRect pane(bool left) const;
 };
 struct Histogram {
     std::array<std::array<int,256>,3> bins{};
     int peak=1,mean=0;
     void sample(const Frame& frame);
 };
-void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogram& hist);
+void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogram& hist,NSString* suffix);
 void film(const Layout& l,Browser& browser);
+void contactSheet(const Layout& l,Browser& browser,NSRect dirty);
+void compareBar(const Layout& l,Browser& browser,NSString* issue,NSString* peerIssue);
 }
 
 @interface ARButton : NSButton

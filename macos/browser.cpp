@@ -47,40 +47,197 @@ void Viewport::pan(double dx,double dy) {
     cy=center(h,r.h,r.y,dy);
 }
 
+void GridLayout::arrange(double w,double h,int n) {
+    count=n;width=w;height=h;
+    pad=(w<900 || h<620)?10:12;
+    columns=std::max(1,int((width-2*pad+10)/(size+10)));
+    col=std::max(11.,(width-2*pad+10)/columns);
+    caption=style==2?(col-10<134?89:57):style?23:0;
+    row=(col-10)/1.5+caption+(style?17:14);
+    limit=std::max(0.,((n+columns-1)/columns)*row+2*pad-height);
+    scroll=std::clamp(scroll,0.,limit);
+}
+void GridLayout::reveal(int index) {
+    if(index<0 || index>=count)return;
+    double top=(index/columns)*row;
+    if(top<scroll)scroll=top;
+    else if(top+row+2*pad>scroll+height)scroll=std::min(top+row+2*pad-height,top+pad);
+    scroll=std::clamp(scroll,0.,limit);
+}
+int GridLayout::first() const {return std::min(count,std::max(0,int((scroll-pad)/row))*columns);}
+int GridLayout::end() const {return std::min(count,std::max(0,int(std::ceil((scroll+height-pad)/row)))*columns);}
+Box GridLayout::tile(int i) const {
+    return {float(pad+i%columns*col),float(pad+i/columns*row-scroll),float(col-10),float((col-10)/1.5)};
+}
+int GridLayout::hit(double x,double y) const {
+    if(x<pad || x>=width || y<0 || y>=height || y+scroll<pad)return -1;
+    int column=int((x-pad)/col),i=int((y+scroll-pad)/row)*columns+column;
+    if(column>=columns || i>=count)return -1;
+    auto r=tile(i);
+    return x<r.x+r.w && y<r.y+r.h+caption?i:-1;
+}
+Box GridLayout::thumb() const {
+    if(limit<=0 || height<=0)return {};
+    double h=std::min(height,std::max(32.,height*height/(height+limit)));
+    return {float(width-8),float(scroll/limit*(height-h)),5,float(h)};
+}
+
 void Browser::reset() {
-    items_.clear();index_=-1;first_=0;direction_=1;
+    picks_.clear();items_.clear();index_=other_=rangeEnd_=-1;first_=0;direction_=1;
+    if(split())mode_=Mode::Single;
+    activeLeft_=false;
+    grid.scroll=0;grid.arrange(grid.width,grid.height,0);
     view.fit();view.pixelsW=view.pixelsH=0;detail_=raw=false;
     images.demand({});images.clearFailures();images.trimIdle();
 }
 void Browser::append(std::vector<PhotoPtr> batch) {
     if(batch.empty())return;
     items_.insert(items_.end(),std::make_move_iterator(batch.begin()),std::make_move_iterator(batch.end()));
+    grid.arrange(grid.width,grid.height,count());
     if(index_<0)select(0);
     else demand();
 }
 void Browser::finishScan() {
     if(items_.empty())return;
-    auto anchor=current();
+    auto anchor=current(),peer=at(other_),tail=at(rangeEnd_);
     std::stable_sort(items_.begin(),items_.end(),earlier);
-    index_=int(std::find(items_.begin(),items_.end(),anchor)-items_.begin());
+    auto locate=[&](const PhotoPtr& p){
+        return p?int(std::find(items_.begin(),items_.end(),p)-items_.begin()):-1;
+    };
+    index_=locate(anchor);other_=locate(peer);rangeEnd_=locate(tail);
+    reveal();demand();
+}
+void Browser::dimensions(Viewport& v,const PhotoPtr& p){
+    if(!p){v.pixelsW=v.pixelsH=0;return;}
+    auto& m=p->meta;
+    v.pixelsW=m.width;v.pixelsH=m.height;
+    if(m.orientation>=5 && m.orientation<=8)std::swap(v.pixelsW,v.pixelsH);
+}
+Viewport Browser::otherView() const {
+    Viewport peer=view;
+    dimensions(peer,at(other_));
+    return peer;
+}
+void Browser::activate(int next) {
+    if(!picked(next)){picks_.clear();picks_.insert(items_[next].get());}
+    rangeEnd_=-1;
+    if(next==index_)return;
+    if(next==other_){other_=index_;activeLeft_=!activeLeft_;}
+    direction_=next>index_?1:-1;
+    index_=next;
+    if(!keepZoom && !split())view.fit();
+}
+void Browser::refresh(){
+    dimensions(view,current());
+    detail_=view.zoom>0;
     reveal();demand();
 }
 bool Browser::select(int position) {
     if(!count())return false;
     int next=std::clamp(position,0,count()-1);
-    if(next==index_)return false;
-    direction_=next>index_?1:-1;
-    index_=next;
-    if(!keepZoom)view.fit();
-    auto& m=items_[index_]->meta;
-    view.pixelsW=m.width;view.pixelsH=m.height;
-    if(m.orientation>=5 && m.orientation<=8)std::swap(view.pixelsW,view.pixelsH);
-    detail_=view.zoom>0;
-    reveal();demand();
+    if(next==index_ && picked(next) && rangeEnd_<0)return false;
+    activate(next);refresh();
     return true;
 }
+void Browser::pick(Pick how,int pos) {
+    if(!count() || split())return;
+    if(how==Pick::All || how==Pick::None || how==Pick::Only){
+        picks_.clear();rangeEnd_=-1;
+        if(how==Pick::All)for(auto& p:items_)picks_.insert(p.get());
+        if(how==Pick::Only)picks_.insert(current().get());
+    }else if(pos<0 || pos>=count())return;
+    else if(how==Pick::Toggle){
+        rangeEnd_=-1;
+        if(picks_.empty())activate(pos);
+        else if(!picks_.erase(items_[pos].get()))picks_.insert(items_[pos].get());
+        else if(pos==index_ && !picks_.empty()){
+            for(int k=1;k<count();++k)if(picked((pos+k)%count())){activate((pos+k)%count());break;}
+        }
+    }else{
+        if(picks_.empty())activate(pos);
+        if(how==Pick::Range)picks_.clear();
+        int a=how==Pick::Extend?cursor():index_;
+        for(int i=std::min(a,pos);i<=std::max(a,pos);++i){
+            if(i<std::min(index_,pos)||i>std::max(index_,pos))picks_.erase(items_[i].get());
+            else picks_.insert(items_[i].get());
+        }
+        rangeEnd_=pos;
+    }
+    refresh();
+}
+bool Browser::mode(Mode next,int pairWith) {
+    if(!count() || (next==mode_ && pairWith<0))return false;
+    if(next==Mode::Pair){
+        if(count()<2)return false;
+        if(pairWith<0 && selectedCount()>1){
+            for(int i=0;i<count();++i)if(i!=index_ && picked(i)){pairWith=i;break;}
+        }
+        if(pairWith<0)pairWith=index_+1<count()?index_+1:index_-1;
+        if(pairWith==index_ || !at(pairWith))return false;
+        int fixed=index_;
+        mode_=next;other_=-1;activate(pairWith);
+        other_=fixed;activeLeft_=false;
+    }else{
+        mode_=next;other_=-1;activeLeft_=false;rangeEnd_=-1;
+        if(inGrid())view.fit();
+        else if(picks_.empty())picks_.insert(current().get());
+    }
+    refresh();
+    if(inGrid())images.trimIdle(true);
+    return true;
+}
+int Browser::stepTo(int target,int direction) const {
+    if(!count())return -1;
+    int i=std::clamp(target,0,count()-1);
+    if(!split())return i;
+    for(;i>=0 && i<count();i+=direction<0?-1:1)
+        if(i!=other_ && (selectedCount()<=2 || picked(i)))return i;
+    return index_;
+}
+void Browser::swapSides(){
+    if(split())activeLeft_=!activeLeft_;
+}
+void Browser::promote(){
+    if(!split())return;
+    int x=left(),y=right();
+    auto candidate=[&](int i){return i!=x && (selectedCount()<=2 || picked(i));};
+    int next=y+1;
+    while(next<count() && !candidate(next))++next;
+    if(next>=count()){
+        next=y-1;
+        while(next>=0 && !candidate(next))--next;
+    }
+    if(next<0)next=x;
+    other_=-1;activate(next);other_=y;activeLeft_=false;
+    direction_=next>y?1:-1;
+    refresh();
+}
+void Browser::sizeGrid(double w,double h){
+    if(grid.width==w && grid.height==h)return;
+    grid.arrange(w,h,count());
+    if(inGrid()){grid.reveal(cursor());demand();}
+}
+void Browser::adjustGrid(int steps,int style,double x,double y) {
+    if(!inGrid())return;
+    int anchor=grid.hit(x,y);
+    double fraction=anchor<0?0:(y-grid.tile(anchor).y)/grid.row;
+    if(style>=0)grid.style=std::clamp(style,0,2);
+    grid.size=std::clamp(grid.size+steps*24.,114.,372.);
+    grid.arrange(grid.width,grid.height,count());
+    if(anchor<0)grid.reveal(cursor());
+    else grid.scroll=std::clamp(grid.pad+(anchor/grid.columns+fraction)*grid.row-y,0.,grid.limit);
+    demand();
+}
+void Browser::scrollGrid(double offset){
+    double next=std::clamp(offset,0.,grid.limit);
+    if(!inGrid() || next==grid.scroll)return;
+    auto start=grid.first(),end=grid.end();
+    grid.scroll=next;
+    if(grid.first()!=start || grid.end()!=end)demand();
+}
 void Browser::reveal() {
-    if(index_<first_ || index_>=first_+slots_)first_=index_-slots_/2;
+    if(inGrid()){grid.reveal(cursor());return;}
+    if(cursor()<first_ || cursor()>=first_+slots_)first_=cursor()-slots_/2;
     first_=std::clamp(first_,0,std::max(0,count()-slots_));
 }
 void Browser::strip(int slots) {
@@ -93,30 +250,49 @@ void Browser::scrollStrip(int steps) {
     demand();
 }
 void Browser::detail(bool value) {
-    if(detail_==value && requestedRaw_==wantsRaw())return;
+    if(inGrid() || (detail_==value && requestedRaw_==wantsRaw() && !split()))return;
     detail_=value;demand();
 }
 void Browser::setRaw(bool value) {
     if(raw!=value){raw=value;demand();}
 }
-bool Browser::wantsRaw() const {
-    auto p=current();
+bool Browser::needsRaw(const PhotoPtr& p) const {
     return p && p->meta.raw && (raw || (view.zoom>0 && !p->meta.fullPreview));
 }
+bool Browser::wantsRaw() const {return needsRaw(current());}
 static bool hasFull(const PhotoPtr& p){return !p->meta.raw || p->meta.fullPreview;}
 void Browser::demand() {
     auto p=current();
     if(!p)return;
+    if(inGrid()){
+        // No invisible full resolution or RAW work. Visible cells have
+        // priority, with one extra row at either end for trackpad scrolling.
+        std::vector<Need> thumbs{{p,Quality::Thumb}};
+        auto add=[&](int begin,int end){
+            for(int i=begin;i<end;++i)if(i!=index_)thumbs.push_back({items_[i],Quality::Thumb});
+        };
+        add(grid.first(),grid.end());
+        add(grid.end(),std::min(count(),grid.end()+grid.columns));
+        add(std::max(0,grid.first()-grid.columns),grid.first());
+        images.demand(thumbs);
+        return;
+    }
     std::vector<Need> tasks{{p,Quality::Fast}};
+    auto peer=at(other_);
+    if(peer)tasks.push_back({peer,Quality::Fast});
     requestedRaw_=wantsRaw();
-    if(requestedRaw_)tasks.push_back({p,Quality::Develop});
-    else if(hasFull(p))tasks.push_back({p,Quality::Full,!detail_});
+    auto request=[&](const PhotoPtr& photo){
+        if(needsRaw(photo))tasks.push_back({photo,Quality::Develop});
+        else if(hasFull(photo))tasks.push_back({photo,Quality::Full,!detail_});
+    };
+    request(p);
+    if(peer)request(peer);
     for(int step=1;step<=10;++step){
         for(int sign:{1,-1}){
             auto neighbor=at(index_+sign*direction_*step);
-            if(!neighbor || (sign<0 && step>5))continue;
+            if(!neighbor || neighbor==peer || (sign<0 && step>5))continue;
             if(step==1 || !neighbor->meta.rawPreviewOnly)tasks.push_back({neighbor,Quality::Fast});
-            if(step==1 && detail_ && !raw && hasFull(neighbor) &&
+            if(!peer && step==1 && detail_ && !raw && hasFull(neighbor) &&
                uint64_t(neighbor->meta.width)*neighbor->meta.height*4<=images.limit()/8)
                 tasks.push_back({neighbor,Quality::Full});
         }
@@ -125,11 +301,12 @@ void Browser::demand() {
         tasks.push_back({items_[i],Quality::Thumb});
     images.demand(tasks);
 }
-Loaded Browser::visible() {
-    auto p=current();
+Loaded Browser::visible(bool peer) {
+    auto p=peer?at(other_):current();
     if(!p)return {};
+    if(inGrid())return images.get(p,Quality::Thumb);
     Loaded result;
-    if(wantsRaw())result=images.get(p,Quality::Develop);
+    if(needsRaw(p))result=images.get(p,Quality::Develop);
     else if(detail_ && hasFull(p))result=images.get(p,Quality::Full);
     if(result.frame)return result;
     auto preview=images.get(p,Quality::Fast);

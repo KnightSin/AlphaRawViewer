@@ -48,12 +48,16 @@ void text(NSString* value,NSRect r,double size,unsigned rgb,NSTextAlignment alig
     [value drawInRect:r withAttributes:@{NSFontAttributeName:font,NSForegroundColorAttributeName:color(rgb),
                                           NSParagraphStyleAttributeName:style}];
 }
-void Layout::arrange(NSSize size,bool sidebar,bool film){
+NSRect Layout::pane(bool left) const {
+    const double half=std::floor(canvas.size.width/2);
+    return rect(left?2:canvas.size.width-half+2,canvas.origin.y+2,half-4,canvas.size.height-4);
+}
+void Layout::arrange(NSSize size,bool sidebar,bool film,bool grid){
     double w=size.width,h=size.height,side=sidebar && w>=930?(w>=1240?284:258):0;
-    double stripH=film && h>=510?(h>=720?96:82):0;
+    double stripH=!grid && film && h>=510?(h>=720?96:82):0;
     header=rect(0,0,w,40);
-    tools=rect(0,40,w-side,34);
-    canvas=rect(0,74,w-side,h-74-26-stripH);
+    tools=rect(0,grid?h-60:40,w-side,34);
+    canvas=rect(0,grid?40:74,w-side,h-74-26-stripH);
     strip=rect(0,NSMaxY(canvas),w-side,stripH);
     panel=rect(w-side,40,side,h-66);
     footer=rect(0,h-26,w,26);
@@ -72,7 +76,7 @@ void Histogram::sample(const Frame& frame){
     }
     if(count)mean=int(sum/(count*256));
 }
-void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogram& hist){
+void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogram& hist,NSString* suffix){
     if(!l.panel.size.width)return;
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(l.panel);
@@ -83,7 +87,7 @@ void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogr
         fill(rect(x-12,y,w+24,1),0x2a303b);
         text(name,rect(x,y+1,w,29),12,0xe6eaf0,NSTextAlignmentLeft,true);
     };
-    title(@"RGB 直方图",40);
+    title([@"RGB 直方图" stringByAppendingString:suffix],40);
     text(frame?[NSString stringWithFormat:@"采样均值  %d",hist.mean]:@"—",rect(x,41,w,29),11,0x9faabd,NSTextAlignmentRight);
     NSRect graph=rect(x,72,w,88);
     fill(graph,0x0d1015,4);
@@ -105,7 +109,7 @@ void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogr
     stroke(graph,0x2a303b,4);
     Meta empty;
     auto& m=p?p->meta:empty;
-    title(@"曝光参数",171);
+    title([@"曝光参数" stringByAppendingString:suffix],171);
     text(string(m.focalText()),rect(x,172,w,29),12,0xb2bfd2,NSTextAlignmentRight);
     NSArray* values=@[string(m.apertureText()),string(m.shutterText()),string(m.isoText()),string(m.evText())];
     NSArray* labels=@[@"光圈",@"快门",@"ISO",@"补偿 EV"];
@@ -152,31 +156,103 @@ static NSImage* thumbnail(const FramePtr& frame){
     if(picture)[cache setObject:picture forKey:key cost:frame->size()];
     return picture;
 }
+static void tile(Browser& b,int pos,NSRect r,bool grid){
+    auto p=b.at(pos);
+    if(!p)return;
+    bool current=b.index()==pos && (b.picked(pos)||b.split());
+    bool pair=b.split() && (current || b.other()==pos);
+    bool extras=!grid || b.grid.style!=0;
+    bool multi=b.selectedCount()>1 && b.picked(pos);
+    if(multi){
+        auto cell=NSInsetRect(r,-3,-3);
+        if(grid)cell.size.height+=b.grid.caption;
+        fill(cell,current?0x395475:0x1c304a,4);
+    }
+    fill(r,0x1d222b,3);
+    auto thumb=b.images.get(p,Quality::Thumb);
+    if(auto f=thumb.frame){
+        double k=std::min((r.size.width-2)/f->w,(r.size.height-2)/f->h);
+        auto dest=rect(NSMidX(r)-k*f->w/2,NSMidY(r)-k*f->h/2,k*f->w,k*f->h);
+        [thumbnail(f) drawInRect:dest fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1
+                 respectFlipped:YES hints:nil];
+    }else text(thumb.ready()?@"无缩略图":@"正在读取…",r,11,0x9faabd,NSTextAlignmentCenter);
+    double x=NSMinX(r),y=NSMinY(r),w=r.size.width;
+    if(extras){
+        auto number=pair?(pos==b.left()?@"X":@"Y"):[NSString stringWithFormat:@"%d",pos+1];
+        auto badge=rect(x+5,y+5,10+number.length*7,16);
+        fill(badge,pair?(current?0x96c0ff:0xe6eaf0):0x090b0e,3,pair?1:.84);
+        text(number,badge,10,pair?0x090b0e:0xffffff,NSTextAlignmentCenter,true);
+        if(!grid)fill(rect(x+1,NSMaxY(r)-19,w-2,18),0x090b0e,0,.83);
+        auto label=rect(x+5,NSMaxY(r)+(grid?2:-19),w-10,18);
+        text(string(pathText(p->path.filename())),label,grid?12:10,current?0xffffff:0xcfdaeb,NSTextAlignmentLeft,current);
+    }
+    if(grid && b.grid.style==2){
+        const auto& m=p->meta;
+        double top=NSMaxY(r)+20;
+        auto line=[&](NSString* value,unsigned ink){
+            text(value,rect(x+5,top,w-10,16),11,ink);
+            top+=16;
+        };
+        auto exposure=string(m.shutterText()+L"   "+m.apertureText());
+        auto iso=m.iso?string(L"ISO "+m.isoText()):@"";
+        if(w<134){
+            line(m.when.size()>=10?string(m.when.substr(0,10)):@"—",0x9faabd);
+            line(m.when.size()>=19?string(m.when.substr(11,8)):@"无拍摄时间",0xe6eaf0);
+            line(exposure,0xb4c0d3);line(iso,0xb4c0d3);
+        }else{
+            line(m.when.empty()?@"无拍摄时间":string(m.when.substr(0,19)),0xe6eaf0);
+            line([NSString stringWithFormat:@"%@   %@",exposure,iso],0xb4c0d3);
+        }
+    }
+    if(multi && current){
+        auto mark=rect(NSMaxX(r)-25,y+5,20,17);
+        fill(mark,0x3768a6,3);
+        text(@"主",mark,11,0xffffff,NSTextAlignmentCenter,true);
+    }
+    stroke(r,current?0xe7f1ff:pair?0xe6eaf0:multi?0x7298ca:0x2a303b,3,current?1.6:1);
+    if(current)stroke(NSInsetRect(r,-2,-2),0x5798ff,4,1.5);
+}
+void contactSheet(const Layout& l,Browser& b,NSRect dirty){
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(l.canvas);
+    const auto& g=b.grid;
+    for(int i=g.first();i<g.end();++i){
+        auto t=g.tile(i);
+        auto r=rect(t.x,l.canvas.origin.y+t.y,t.w,t.h);
+        if(NSIntersectsRect(dirty,rect(t.x-3,r.origin.y-3,t.w+6,t.h+g.caption+6)))tile(b,i,r,true);
+    }
+    if(auto t=g.thumb();t.valid())fill(rect(t.x,l.canvas.origin.y+t.y,t.w,t.h),0x59687e,2.5);
+    [NSGraphicsContext restoreGraphicsState];
+}
 void film(const Layout& l,Browser& b) {
     if(!l.slots)return;
     fill(l.strip,0x101318);
     fill(rect(0,l.strip.origin.y,l.strip.size.width,1),0x2a303b);
     for(int col=0;col<l.slots;++col){
         int pos=col+b.first();
-        auto p=b.at(pos);
-        if(!p)break;
-        auto r=rect(9+col*l.pitch,l.strip.origin.y+7,l.pitch-7,l.strip.size.height-14);
-        bool active=pos==b.index();
-        fill(r,0x090b0e,4);
-        auto thumb=b.images.get(p,Quality::Thumb);
-        if(auto f=thumb.frame){
-            double k=std::min((r.size.width-4)/f->w,(r.size.height-4)/f->h);
-            auto dest=rect(NSMidX(r)-k*f->w/2,NSMidY(r)-k*f->h/2,k*f->w,k*f->h);
-            [thumbnail(f) drawInRect:dest fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1
-                 respectFlipped:YES hints:nil];
-        }else if(thumb.ready())text(@"无缩略图",r,11,0x9faabd,NSTextAlignmentCenter);
-        auto badge=rect(r.origin.x+4,r.origin.y+4,pos<99?20:42,16);
-        fill(badge,active?0x3768a6:0x090b0e,3,.88);
-        text([NSString stringWithFormat:@"%d",pos+1],badge,10,0xffffff,NSTextAlignmentCenter,true);
-        auto tag=rect(r.origin.x+3,NSMaxY(r)-19,r.size.width-6,16);
-        fill(tag,0x090b0e,2,.8);
-        text(string(pathText(p->path.filename())),NSInsetRect(tag,3,0),10,active?0xffffff:0xcfdaeb);
-        stroke(r,active?0x96c0ff:0x2a303b,4,active?2:1);
+        if(pos>=b.count())break;
+        tile(b,pos,rect(9+col*l.pitch,l.strip.origin.y+7,l.pitch-7,l.strip.size.height-14),false);
+    }
+}
+void compareBar(const Layout& l,Browser& b,NSString* issue,NSString* peerIssue){
+    auto w=std::floor(l.tools.size.width/2);
+    for(bool left:{true,false}){
+        bool active=left==b.activeLeft();
+        double x=left?8:w+54,end=left?w-52:2*w-10;
+        auto badge=rect(x,46,24,22);
+        fill(badge,active?0x26354d:0x1d222b,4);
+        text(left?@"X":@"Y",badge,13,active?0x96c0ff:0xabb8cb,NSTextAlignmentCenter,true);
+        text(active?@"当前":@"固定",rect(x+31,40,35,34),11,active?0x96c0ff:0x9faabd,NSTextAlignmentLeft,true);
+        auto p=b.at(left?b.left():b.right());
+        auto problem=active?issue:peerIssue;
+        double extra=end-x>=348?92:0;
+        text(string(pathText(p->path.filename())),rect(x+66,40,end-x-66-extra,34),12,
+             active?0xe6eaf0:0xb4c0d3,NSTextAlignmentLeft,active);
+        if(extra){
+            NSString* mode=problem.length?@"读取失败":!p->meta.raw?@"JPEG":
+                (b.raw || (b.view.zoom && !p->meta.fullPreview))?@"RAW 显影":@"机内预览";
+            text(mode,rect(end-extra,40,extra,34),11,problem.length?0xf4bb52:0x9faabd,NSTextAlignmentRight);
+        }
     }
 }
 } // namespace ui

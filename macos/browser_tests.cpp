@@ -33,6 +33,88 @@ template<class F> void awaitReady(F test) {
         std::this_thread::sleep_for(5ms);
     }
 }
+void gallery(const fs::path& dir){
+    auto nef=inspect(dir/"iss030e122639.NEF");
+    auto cr3=inspect(dir/"IMG_0483_craw.CR3");
+    auto earlierPhoto=earlier(nef,cr3)?nef:cr3;
+    auto later=earlierPhoto==nef?cr3:nef;
+    Browser b([]{});
+    CHECK(!b.mode(Mode::Grid) && !b.mode(Mode::Pair));
+    b.append({later});
+    CHECK(!b.mode(Mode::Pair));
+    b.append({earlierPhoto});
+    b.pick(Pick::Toggle,1);
+    CHECK(b.selectedCount()==2 && b.current()==later);
+    CHECK(b.mode(Mode::Pair) && b.left()==0 && b.index()==1);
+    b.finishScan();
+    CHECK(b.current()==earlierPhoto && b.at(b.other())==later && b.selectedCount()==2);
+    CHECK(b.stepTo(b.other(),1)==b.index());
+    awaitReady([&]{return b.visible().frame && b.visible(true).frame;});
+    CHECK(b.visible().frame==b.images.get(earlierPhoto,Quality::Fast).frame);
+    CHECK(b.visible(true).frame==b.images.get(later,Quality::Fast).frame);
+    b.view.w=420;b.view.h=320;b.view.zoom=1;b.view.cx=.36;b.view.cy=.55;
+    auto left=b.left(),right=b.right();
+    CHECK(b.select(b.other()) && b.activeLeft() && b.left()==left && b.right()==right);
+    CHECK(b.otherView().cx==b.view.cx && b.otherView().zoom==1 && b.view.cy==.55);
+    b.swapSides();
+    CHECK(!b.activeLeft() && b.left()==right && b.right()==left);
+    b.promote();
+    CHECK(b.left()==left && b.right()==right);
+    b.reset();
+    b.sizeGrid(1082,654);
+    b.append({nef});
+    CHECK(b.mode(Mode::Grid));
+    // Unique directory entries backed by the two sample images. The pool may
+    // share decoded frames, but selection and geometry must remain independent.
+    std::vector<PhotoPtr> more;
+    for(int i=1;i<10000;++i)more.push_back(std::make_shared<Photo>(*(i%2?cr3:nef)));
+    b.append(std::move(more));
+    CHECK(b.grid.columns==5 && b.grid.first()==0 && b.grid.end()<30);
+    CHECK(b.grid.hit(20,20)==0 && b.grid.hit(1,1)==-1);
+    b.select(9999);
+    CHECK(b.grid.end()==10000 && b.grid.first()>9950);
+    auto t=b.grid.tile(9999);
+    CHECK(b.grid.hit(t.cx(),t.cy())==9999);
+    b.scrollGrid(0);
+    b.select(0);
+    b.pick(Pick::Range,12);
+    CHECK(b.selectedCount()==13 && b.index()==0 && b.cursor()==12);
+    b.pick(Pick::Extend,4);
+    CHECK(b.selectedCount()==5 && b.picked(4) && !b.picked(5));
+    b.pick(Pick::Toggle,0);
+    CHECK(b.index()==1 && b.selectedCount()==4);
+    b.pick(Pick::All);
+    CHECK(b.selectedCount()==10000);
+    b.pick(Pick::None);
+    CHECK(!b.selectedCount());
+    b.select(2);b.pick(Pick::Toggle,7);b.pick(Pick::Toggle,15);
+    CHECK(b.index()==2 && b.selectedCount()==3);
+    b.adjustGrid(20,2);CHECK(b.grid.size==372 && b.grid.caption>23);
+    b.adjustGrid(-20,0);CHECK(b.grid.size==114 && !b.grid.caption);
+    b.sizeGrid(700,404);
+    CHECK(b.grid.columns==5);
+    b.scrollGrid(1e9);
+    CHECK(b.grid.scroll==b.grid.limit && b.grid.end()==10000);
+    b.scrollGrid(0);
+    awaitReady([&]{return b.visible().frame && !b.images.queued();});
+    CHECK(b.visible().frame->quality==Quality::Thumb);
+    auto starts=b.images.starts();
+    b.detail(true);b.scrollGrid(1e6);b.scrollGrid(0);
+    CHECK(b.images.starts()[int(Quality::Full)]==starts[int(Quality::Full)]);
+    CHECK(b.mode(Mode::Pair) && b.left()==2 && b.right()==7);
+    CHECK(b.stepTo(8,1)==15 && b.stepTo(6,-1)==7);
+    b.promote();
+    CHECK(b.left()==7 && b.right()==15 && !b.activeLeft());
+    CHECK(b.stepTo(14,-1)==2);
+    b.select(2);b.swapSides();
+    CHECK(b.left()==2 && b.right()==7 && b.activeLeft());
+    b.mode(Mode::Single);
+    CHECK(!b.split() && b.index()==2 && !b.visible(true).frame);
+    b.pick(Pick::Only);b.select(9999);
+    CHECK(b.mode(Mode::Pair) && b.left()==9999 && b.right()==9998);
+    b.reset();
+    CHECK(b.count()==0 && !b.split() && !b.selectedCount());
+}
 void navigation(const fs::path& dir) {
     std::atomic_uint events=0;
     Browser b([&]{++events;});
@@ -76,6 +158,7 @@ void navigation(const fs::path& dir) {
 }
 int main(int argc,char** argv)try{
     geometry();
-    if(argc>1)navigation(argv[1]);
+    if(argc>2)gallery(argv[1]);
+    else if(argc>1)navigation(argv[1]);
     std::cout<<"PASS "<<passes<<" viewport and navigation checks\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}

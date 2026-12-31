@@ -19,14 +19,57 @@ struct Viewport {
     void pan(double dx,double dy);
 };
 
+// Grid coordinates are relative to the canvas, in logical points.
+struct GridLayout {
+    double width=0,height=0,size=194,pad=12,col=204,row=170,caption=23,scroll=0,limit=0;
+    int columns=1,style=1,count=0;
+    void arrange(double w,double h,int n);
+    void reveal(int index);
+    int first() const;
+    int end() const; // exclusive
+    int hit(double x,double y) const;
+    Box tile(int index) const;
+    Box thumb() const;
+};
+enum class Mode {Single,Grid,Pair};
+enum class Pick {Toggle,Range,AddRange,Extend,All,None,Only};
+
 class Browser {
     std::vector<PhotoPtr> items_;
     int index_=-1,direction_=1,first_=0,slots_=0;
-    bool detail_=false,requestedRaw_=false;
+    bool detail_=false,requestedRaw_=false,activeLeft_=false;
+    Mode mode_=Mode::Single;
+    int other_=-1,rangeEnd_=-1;
+    // Distinguish directory entries even if they share a file ID. Pointers
+    // belong to items_ and stay stable across the final chronological sort.
+    std::unordered_set<const Photo*> picks_;
+    void activate(int next);
+    void refresh();
+    static void dimensions(Viewport& v,const PhotoPtr& p);
+    bool needsRaw(const PhotoPtr& p) const;
     void reveal();
     void demand();
 public:
     Viewport view;
+    GridLayout grid;
+    bool inGrid() const {return mode_==Mode::Grid;}
+    bool split() const {return mode_==Mode::Pair;}
+    bool activeLeft() const {return activeLeft_;}
+    int other() const {return other_;}
+    int left() const {return activeLeft_?index_:other_;}
+    int right() const {return activeLeft_?other_:index_;}
+    int cursor() const {return rangeEnd_>=0?rangeEnd_:index_;}
+    int selectedCount() const {return int(picks_.size());}
+    bool picked(int i) const {return i>=0 && i<count() && picks_.contains(items_[i].get());}
+    bool mode(Mode next,int pairWith=-1);
+    void pick(Pick how,int pos=-1);
+    int stepTo(int target,int direction) const;
+    void swapSides();
+    void promote();
+    Viewport otherView() const;
+    void sizeGrid(double w,double h);
+    void adjustGrid(int steps,int style=-1,double x=-1,double y=-1);
+    void scrollGrid(double offset);
     bool keepZoom=false,raw=false;
     ImagePool images;
     explicit Browser(std::function<void()> changed):images(std::move(changed)){}
@@ -45,6 +88,6 @@ public:
     void detail(bool value);
     void setRaw(bool value);
     bool wantsRaw() const;
-    Loaded visible();
+    Loaded visible(bool peer=false);
 };
 } // namespace alpha
