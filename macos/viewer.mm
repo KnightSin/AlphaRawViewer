@@ -1666,6 +1666,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         std::cout<<"Rendered "<<rep.pixelsWide<<" x "<<rep.pixelsHigh<<" "<<name.UTF8String<<std::endl;
     };
     try{
+        // A hosted Mac can start with <610 points of usable height. The
+        // release layout intentionally hides the strip on such screens.
+        std::cout<<"Initial content size "<<NSWidth(self.bounds)<<" x "<<NSHeight(self.bounds)<<std::endl;
+        [server.window setContentSize:NSMakeSize(1366,768)];[server arrange];
         [self openURL:[samples URLByAppendingPathComponent:@"iss030e122639.NEF"]];
         wait([&]{return !_scanning && b.count()==2 && _frame && !b.images.queued();});
         if(b.current()->meta.brand()!=Brand::Nikon)throw Problem("wrong initial photo");
@@ -1696,11 +1700,18 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(b.view.zoom || b.index()!=0)throw Problem("fit on navigation");
         key('+');if(!b.view.zoom)throw Problem("zoom in");
         key(27);if(b.view.zoom)throw Problem("escape");
-        auto cell=NSMakePoint(9+_layout.pitch*1.5,NSMidY(_layout.strip));
+        if(_layout.slots<2 || b.first()!=0)throw Problem("film strip not ready");
+        auto cell=NSMakePoint(_layout.pad+_layout.pitch+_desktop->layout.tileW*.5,NSMidY(_layout.strip));
+        if([self thumbnailAt:cell]!=1)throw Problem("film strip hit region");
         [self mouseDown:mouse(NSEventTypeLeftMouseDown,cell,1)];
         if(b.index()!=1)throw Problem("film strip selection");
         key(NSF6FunctionKey);if(_layout.slots)throw Problem("film strip");
         key(NSF6FunctionKey);
+        [server.window setContentSize:NSMakeSize(900,609)];[server arrange];
+        if(_layout.slots || NSHeight(_layout.strip)>0)throw Problem("short window film strip");
+        [server.window setContentSize:NSMakeSize(900,610)];[server arrange];
+        if(_layout.slots<2 || NSHeight(_layout.strip)!=82)throw Problem("film strip breakpoint");
+        [server.window setContentSize:NSMakeSize(1366,768)];[server arrange];
         [self openURL:[samples URLByAppendingPathComponent:@"IMG_0483_craw.CR3"]];
         [self openURL:[samples URLByAppendingPathComponent:@"iss030e122639.NEF"]];
         wait([&]{return !_scanning && _frame && b.current()->meta.brand()==Brand::Nikon && !b.images.queued();});
