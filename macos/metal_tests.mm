@@ -30,6 +30,15 @@ int main() {
             CHECK(pixel(5,5)==std::array<uint8_t,4>{165,189,117,255});
             CHECK(renderer.draw(frame,{-4,-4,12,12},target));
             CHECK(pixel(0,0)==std::array<uint8_t,4>{55,63,117,255});
+            auto look=makeGrade(9,1,{},Brand::Nikon);
+            CHECK(renderer.draw(frame,{2,2,4,4},target,nil,look));
+            auto reference=look->sample({117/255.f,126/255.f,110/255.f});
+            auto graded=pixel(4,4);
+            CHECK(std::abs(graded[0]-reference.b*255)<=2 && std::abs(graded[1]-reference.g*255)<=2 &&
+                  std::abs(graded[2]-reference.r*255)<=2 && graded[3]==255);
+            CHECK(renderer.draw(frame,{2,2,4,4},target));
+            CHECK(pixel(4,4)==std::array<uint8_t,4>{110,126,117,255});
+            std::cout<<"PASS Metal graded pixel matches v3.2.0 cube, bypass restores original\n";
             CHECK(renderer.draw({}, {},target));
             CHECK(pixel(2,2)==std::array<uint8_t,4>{14,11,9,255});
             std::cout<<"PASS Metal draw, clipping, channel order, zoom and clear\n";

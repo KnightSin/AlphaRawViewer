@@ -71,7 +71,7 @@ jobs:
         run: cmake --build build/mac --parallel 3
       - name: Verify linked architecture
         run: |
-          for binary in selection_tests platform_tests jpeg_tests raw_tests browser_tests metal_tests libraw.dylib; do
+          for binary in desktop_tests selection_tests platform_tests jpeg_tests raw_tests browser_tests metal_tests libraw.dylib; do
             file "build/mac/$binary"
             lipo "build/mac/$binary" -verify_arch "${{ inputs.arch }}"
           done
@@ -142,6 +142,14 @@ jobs:
           path: results/
           retention-days: 14
           if-no-files-found: warn
+      - name: Save same-scene screenshots and hit regions
+        if: always() && !inputs.cross
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ui-native-${{ inputs.arch }}
+          path: build/mac/ui/parity/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Save test reports
         if: always() && !inputs.cross
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -82,9 +82,13 @@ set(import_ui "${CMAKE_CURRENT_SOURCE_DIR}/ui/share.py")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${stock_inputs} "${import_ui}")
 execute_process(COMMAND "${PYTHON3}" -B "${import_ui}" --out "${shared_ui}"
                 COMMAND_ERROR_IS_FATAL ANY)
-add_library(alpha_desktop STATIC ui/desktop.cpp "${shared_ui}/release_color.cpp")
+add_library(alpha_color STATIC "${shared_ui}/release_color.cpp")
+target_include_directories(alpha_color PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(alpha_color PUBLIC alpha_core PRIVATE cms)
+target_link_libraries(metal_tests PRIVATE alpha_color)
+add_library(alpha_desktop STATIC ui/desktop.cpp)
 target_include_directories(alpha_desktop PUBLIC "${shared_ui}" "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(alpha_desktop PUBLIC alpha_browser PRIVATE cms)
+target_link_libraries(alpha_desktop PUBLIC alpha_browser alpha_color)
 add_executable(desktop_tests ui/tests.cpp)
 target_link_libraries(desktop_tests PRIVATE alpha_desktop)
 add_test(NAME desktop_ui COMMAND desktop_tests)
@@ -96,7 +100,7 @@ add_custom_command(OUTPUT "${icon}"
   DEPENDS icon.py ../src/app.ico VERBATIM)
 set_source_files_properties("${icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 add_executable(AlphaRawViewer MACOSX_BUNDLE main.mm viewer.mm chrome.mm review_controls.mm "${icon}")
-target_link_libraries(AlphaRawViewer PRIVATE alpha_browser alpha_metal
+target_link_libraries(AlphaRawViewer PRIVATE alpha_desktop alpha_metal
   "-framework AppKit" "-framework MetalKit" "-framework UniformTypeIdentifiers" "-framework CoreGraphics")
 set_target_properties(AlphaRawViewer PROPERTIES
   OUTPUT_NAME "Alpha RAW Viewer"
@@ -117,6 +121,9 @@ function(add_viewer_benchmark target root)
   set(gui "${root}/macos")
   add_executable(${target} EXCLUDE_FROM_ALL perf/mac.mm "${gui}/chrome.mm"
     "${gui}/renderer.mm" "${gui}/browser.cpp" "${root}/src/loader.cpp")
+  if(EXISTS "${gui}/ui/desktop.cpp")
+    target_link_libraries(${target} PRIVATE alpha_desktop)
+  endif()
   if(EXISTS "${gui}/review.cpp")
     target_sources(${target} PRIVATE "${gui}/review.cpp" "${gui}/review_controls.mm")
     target_link_libraries(${target} PRIVATE alpha_marks)

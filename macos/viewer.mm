@@ -1,4 +1,5 @@
 #include "viewer.hpp"
+#include "parity/geometry.hpp"
 #include "review_controls.hpp"
 #include "renderer.hpp"
 #include "perf/trace.hpp"
@@ -13,10 +14,35 @@ using namespace ui;
 namespace {
 enum Tool {Folder,File,Refresh,Grid,Single,Compare,Embedded,Raw,Fit,Actual,Minus,Plus,Pin,
            FocusTool,Film,Side,Full,Prev,Next,Welcome,Details,Swap,Promote,ShowOriginal,ShowJpeg,ToolCount};
-bool companionTools(const Browser& b,double width){
-    return width>=1140 && b.hasCompanions() && !b.inGrid() && !b.split();
+using Cmd=desktop::Command;
+int toolIndex(Cmd c){
+    switch(c){
+    case Cmd::OpenFolder:return Folder;
+    case Cmd::OpenFile:return File;
+    case Cmd::Refresh:case Cmd::Stop:return Refresh;
+    case Cmd::Grid:return Grid;
+    case Cmd::Single:return Single;
+    case Cmd::SideBySide:return Compare;
+    case Cmd::Embedded:return Embedded;
+    case Cmd::Develop:return Raw;
+    case Cmd::Fit:return Fit;
+    case Cmd::Actual:return Actual;
+    case Cmd::GridSmaller:return Minus;
+    case Cmd::GridLarger:return Plus;
+    case Cmd::PinZoom:return Pin;
+    case Cmd::Jump:return FocusTool;
+    case Cmd::Strip:return Film;
+    case Cmd::Sidebar:return Side;
+    case Cmd::Fullscreen:return Full;
+    case Cmd::GridDetails:return Details;
+    case Cmd::SwapSides:return Swap;
+    case Cmd::Promote:return Promote;
+    case Cmd::Raw:return ShowOriginal;
+    case Cmd::Jpeg:return ShowJpeg;
+    default:return -1;
+    }
 }
-constexpr auto sizes=std::array{30,30,30,30,30,30,70,70,42,50,26,26,30,30,30,30,30};
+std::wstring wideString(NSString* value){return value.length?wide(value.UTF8String):std::wstring{};}
 NSString* nameOf(const fs::path& path){return ui::string(pathText(path.filename()));}
 bool supported(std::string_view name){
     // All supported suffixes are ASCII. Avoid two Foundation conversions per entry.
@@ -161,10 +187,34 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (NSView*)hitTest:(NSPoint)point {return nil;}
 @end
 
-@interface ARViewer () <MTKViewDelegate,NSDraggingDestination,NSSearchFieldDelegate>
+@interface ARFocus : NSView
+@property(nonatomic,assign) desktop::PhotoView* scene;
+@property BOOL peer;
+@end
+@implementation ARFocus
+- (BOOL)isFlipped {return YES;}
+- (NSView*)hitTest:(NSPoint)p {return nil;}
+- (void)drawRect:(NSRect)dirty {
+    if(!self.scene)return;
+    auto& b=self.scene->m.browser;
+    auto v=self.peer?b.otherView():b.view;
+    ui::Painter painter;
+    self.scene->focusOverlay(painter,v.rect(),ui::box(self.bounds),self.peer);
+}
+@end
+
+@interface ARViewer () <MTKViewDelegate,NSDraggingDestination,NSTextFieldDelegate>
+- (void)performDesktop:(ARButton*)button;
+- (void)showCommands:(ARButton*)button;
+- (void)use:(Tool)t;
+- (void)step:(int)step;
+- (void)applyGrade:(int)look preset:(int)preset lut:(const CubePtr&)lut name:(const std::wstring&)name;
 - (void)arrange;
 - (void)updatePhoto;
 - (void)updateButtons;
+- (void)updateColor;
+- (void)fullHistogram;
+- (void)searchSubmitted:(id)sender;
 - (void)trim;
 - (void)changed;
 - (void)performReview:(id)sender;
@@ -176,6 +226,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 
 @implementation ARViewer {
     std::unique_ptr<Browser> _browser;
+    std::unique_ptr<desktop::PhotoView> _desktop;
+    NSMutableDictionary<NSNumber*,ARButton*>* _actions;
+    ARFocus* _focusLayer;
+    ARFocus* _peerFocusLayer;
+    uint64_t _histogramFrame,_histogramGrade,_lastGrade,_peerGrade;
+    NSUInteger _lutRequest;
+    BOOL _dragSidebar;
+    float _sidebarAnchor;
     std::unique_ptr<alpha::Renderer> _renderer;
     ARSurface* _surface;
     ARSurface* _peerSurface;
@@ -205,7 +263,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     NSURL* _url;
     NSString* _message;
     NSString* _problem;
-    NSString* _folder;
     Token _cancel;
     dispatch_queue_t _scanner;
     dispatch_source_t _pressure;
@@ -264,24 +321,25 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             _surface=[self makeSurface:device];
         }catch(const std::exception& e){NSLog(@"Metal: %s",e.what());}
     }
+    _desktop=std::make_unique<desktop::PhotoView>(*_browser);
+    _actions=[NSMutableDictionary new];
+    _focusLayer=[[ARFocus alloc] initWithFrame:NSZeroRect];
+    _peerFocusLayer=[[ARFocus alloc] initWithFrame:NSZeroRect];
+    _peerFocusLayer.peer=YES;
+    for(ARFocus* layer in @[_focusLayer,_peerFocusLayer]){
+        layer.scene=_desktop.get();layer.hidden=YES;[self addSubview:layer];
+    }
     NSArray* labels=@[@"打开文件夹",@"打开照片",@"刷新",@"网格",@"单张",@"双图对比",@"机内预览",@"RAW预览",
         @"适应",@"100%",@"缩小",@"放大",@"保留缩放和位置",@"查看焦点",@"胶片带",@"拍摄信息",@"全屏",
         @"上一张",@"下一张",@"打开文件夹",@"详细参数",@"交换左右",@"Y → X",@"RAW",@"JPG"];
-    NSArray* icons=@[@"folder",@"photo",@"arrow.clockwise",@"square.grid.3x3.fill",@"rectangle",@"compareXY",
-        @"",@"",@"",@"",@"minus",@"plus",@"pin",@"viewfinder",@"rectangle.bottomthird.inset.filled",
-        @"sidebar.right",@"arrow.up.left.and.arrow.down.right",@"chevron.left",@"chevron.right",@"",@"gridDetails",
-        @"arrow.left.arrow.right",@"",@"",@""];
-    NSArray* keys=@[@"⌘O",@"⇧⌘O",@"F5",@"G",@"E",@"C  ·  至少需要两张照片",@"D",@"D",@"⌘0",@"Z",@"−",@"+",
-        @"K",@"J",@"F6",@"F8",@"F",@"←",@"→",@"⌘O",@"J  ·  轮换网格样式",@"↓ / S",@"↑  ·  将右图固定到左侧，继续对比",
-        @"查看 RAW 原片    ⇧空格",@"查看同拍 JPEG，共用 RAW 选片标记    ⇧空格"];
-    NSAssert(labels.count==ToolCount && icons.count==ToolCount && keys.count==ToolCount,@"toolbar mapping");
+    NSAssert(labels.count==ToolCount,@"toolbar mapping");
     for(int i=0;i<ToolCount;++i){
         auto button=[[ARButton alloc] initWithFrame:NSZeroRect];
-        button.bordered=NO;button.title=labels[i];button.glyph=icons[i];
-        button.toolTip=[NSString stringWithFormat:@"%@    %@",labels[i],keys[i]];
-        [button setAccessibilityLabel:labels[i]];
+        button.bordered=NO;button.hidden=YES;button.title=labels[i];
+        button.toolTip=labels[i];[button setAccessibilityLabel:labels[i]];
         button.tag=i;button.target=self;button.action=@selector(performTool:);
-        button.floating=i==Prev || i==Next;
+        button.arrow=i==Prev?-1:i==Next?1:0;
+        button.photoView=_desktop.get();
         button.focusRingType=NSFocusRingTypeExterior;
         _buttons[i]=button;
         [self addSubview:button];
@@ -329,7 +387,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (BOOL)isOpaque {return YES;}
 - (void)shutdown {
     if(_closed)return;
-    _closed=YES;
+    _closed=YES;++_lutRequest;
+    _focusLayer.scene=_peerFocusLayer.scene=nullptr;
+    for(auto a:_buttons)a.photoView=nullptr;
     if(_cancel)*_cancel=true;
     if(_pressure)dispatch_source_cancel(_pressure);
     _surface.delegate=nil;_peerSurface.delegate=nil;
@@ -350,55 +410,17 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto& v=b.view;
     v.w=frame.size.width;v.h=frame.size.height;
     v.scale=self.window?self.window.backingScaleFactor:1;
+    v.fitOffsetY=-1;
     _surface.frame=frame;
     _surface.hidden=!_frame || !_renderer || b.inGrid();
     if(b.split())_peerSurface.frame=_layout.pane(!b.activeLeft());
     else _peerSurface.hidden=YES;
 }
 - (void)arrange {
-    if(!_browser || !_controls)return;
-    const auto size=self.bounds.size;
-    auto& b=*_browser;
-    _layout.arrange(size,_sidebar,_film,b.inGrid(),_filterBar);
-    b.sizeGrid(_layout.canvas.size.width,_layout.canvas.size.height);
-    b.strip(_layout.slots);
+    if(!_browser || !_controls || _closed)return;
+    [self updateButtons];
     [self placeSurfaces];
     _surface.needsDisplay=YES;_peerSurface.needsDisplay=YES;
-    bool compact=size.width<822;
-    for(int i:{Embedded,Raw}){
-        NSString* icon=compact?(i==Embedded?@"photo.on.rectangle":@"camera.aperture"):@"";
-        if(![_buttons[i].glyph isEqualToString:icon]){_buttons[i].glyph=icon;_buttons[i].needsDisplay=YES;}
-    }
-    CGFloat x=size.width<1020?10:182;
-    for(int i=0;i<=Full;++i){
-        if(i==Embedded && companionTools(b,size.width)){
-            x+=6;
-            for(int j:{ShowOriginal,ShowJpeg}){
-                _buttons[j].frame=rect(x,7,42,26);
-                x+=45;
-            }
-        }
-        if(i==Film)x=std::max(x,size.width-108);
-        if(i==Grid || i==Embedded || i==Fit || i==Minus || i==Pin)x+=compact?2:6;
-        auto w=compact && (i==Raw || i==Embedded)?28:sizes[i];
-        _buttons[i].frame=rect(x,7,w,26);
-        x+=w+3;
-    }
-    [_controls arrange:_layout browser:b right:NSMinX(_buttons[Film].frame)];
-    auto mid=std::floor(NSMidX(_layout.tools));
-    auto details=rect(NSMinX(_buttons[Embedded].frame),7,136,26);
-    _buttons[Details].frame=details;
-    if(b.inGrid()){
-        _buttons[Minus].frame=rect(NSMaxX(details)+9,7,sizes[Minus],26);
-        _buttons[Plus].frame=rect(NSMaxX(details)+12+sizes[Minus],7,sizes[Plus],26);
-    }
-    _buttons[Swap].frame=rect(mid-44,44,32,26);
-    _buttons[Promote].frame=rect(mid-8,44,52,26);
-    auto y=NSMidY(_layout.canvas)-24;
-    _buttons[Prev].frame=rect(9,y,28,48);
-    _buttons[Next].frame=rect(_layout.canvas.size.width-37,y,28,48);
-    _buttons[Welcome].frame=rect(NSMidX(_layout.canvas)-63,y+51,126,32);
-    [self updateButtons];
     self.needsDisplay=YES;
 }
 - (void)viewDidMoveToWindow {[super viewDidMoveToWindow];[self arrange];}
@@ -411,7 +433,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     return {float(r.x*v.scale),float(r.y*v.scale),float(r.w*v.scale),float(r.h*v.scale)};
 }
 - (void)drawInMTKView:(MTKView*)view {
-    if(_closed || _browser->inGrid())return;
+    if(_closed || !_desktop || _browser->inGrid())return;
     bool peer=view==_peerSurface;
     auto& renderer=peer?_peerRenderer:_renderer;
     auto& frame=peer?_peerFrame:_frame;
@@ -419,9 +441,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto drawable=view.currentDrawable;
     PROBE_TIME(drawable);
     if(!drawable)return;
-    if(!renderer->draw(frame,[self drawableRect:peer],drawable.texture,drawable)){
+    if(!renderer->draw(frame,[self drawableRect:peer],drawable.texture,drawable,_desktop->m.grade(peer))){
         renderer.reset();view.hidden=YES;
-        if(peer)_peerFallback=image(frame);else _fallback=image(frame);
+        if(peer)_peerFallback=image(frame,_desktop->m.grade(true));else _fallback=image(frame,_desktop->m.grade());
         self.needsDisplay=YES;
     }else if(peer)++_peerPresented;
     else {
@@ -434,70 +456,156 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)setPhoto:(FramePtr)frame {
     if(_frame==frame)return;
     _frame=std::move(frame);
-    if(_frame){
-        auto hit=_recentHistograms.find(_frame->serial);
-        if(hit!=_recentHistograms.end())_histogram=hit->second;
-        else {
-            _histogram.sample(*_frame);
-            if(_recentHistograms.size()>=128)_recentHistograms.clear();
-            _recentHistograms.emplace(_frame->serial,_histogram);
-        }
-    }
-    _fallback=_renderer?nil:image(_frame);
+    _fallback=_renderer?nil:image(_frame,_desktop->m.grade());
     _surface.hidden=!_frame || !_renderer || _browser->inGrid();
     if(!_frame && _renderer)_renderer->clear();
     _surface.needsDisplay=YES;
 }
+- (void)syncStatus {
+    auto& model=_desktop->m;
+    model.notice=wideString(_notice);
+    model.failure=wideString(_saveError);
+    model.warning=wideString(_message);
+    model.pending=_saving>=_progress?_saving-_progress:0;
+    model.skipped=_skipped;
+    model.metal=bool(_renderer) && (!model.split() || bool(_peerRenderer));
+    model.state.searching=_controls->search.currentEditor!=nil;
+}
 - (void)updateButtons {
+    if(_closed)return;
     auto& b=*_browser;
-    auto p=b.current();
-    for(int i=0;i<ToolCount;++i){
-        auto a=_buttons[i];
-        bool enabled=bool(p) || i==Folder || i==File || i==Welcome || i==Side || i==Film || i==Full;
-        bool active=false,hidden=false;
-        switch(i){
-        case Refresh:enabled=bool(_url);break;
-        case ShowOriginal:case ShowJpeg:
-            hidden=!companionTools(b,self.bounds.size.width);
-            enabled=b.paired(p);
-            active=enabled && (i==ShowJpeg)==b.showingJpeg();
-            break;
-        case Grid:active=b.inGrid();break;
-        case Single:active=!b.split() && !b.inGrid();break;
-        case Compare:enabled=b.count()>=2;active=b.split();break;
-        case Details:hidden=!b.inGrid();active=b.grid.style==2;break;
-        case Swap:case Promote:hidden=!b.split();enabled=b.split();break;
-        case Embedded:case Raw:
-            enabled=p && p->meta.raw;
-            active=enabled && !b.showingJpeg() && ((i==Raw)==b.wantsRaw());
-            if(i==Embedded){
-                auto title=p && p->meta.rawPreviewOnly?@"快速预览":@"机内预览";
-                if(![a.title isEqualToString:title])a.title=title;
+    auto& ui=*_desktop;
+    auto& model=ui.m;
+    model.frame=_frame;model.otherFrame=_peerFrame;
+    model.issue=wideString(_problem);model.otherIssue=wideString(_peerProblem);
+    model.fullScreen=bool(self.window.styleMask&NSWindowStyleMaskFullScreen);
+    model.inspecting=_beforeFocus.has_value();
+    model.scanning=_scanning;
+    [self syncStatus];
+    ui.arrange(float(NSWidth(self.bounds)),float(NSHeight(self.bounds)),_sidebar,_film,_filterBar);
+    auto old=_layout.canvas;
+    _layout.apply(ui.layout,b.slots());
+    if(!NSEqualRects(old,_layout.canvas))[self placeSurfaces];
+    ui.measure();
+
+    // Give native controls exactly the hit regions used by the shared paint
+    // code. Do not churn the view hierarchy on each selection or thumbnail.
+    std::array<bool,ToolCount> tools{};
+    std::array<bool,ControlCount> marks{};
+    NSMutableSet<NSNumber*>* present=[NSMutableSet set];
+    auto bind=[&](ARButton* a,const desktop::Hit& h){
+        auto r=rect(h.box);
+        if(!NSEqualRects(a.frame,r))a.frame=r;
+        if(a.hidden)a.hidden=NO;
+        if(a.enabled!=h.enabled)a.enabled=h.enabled;
+        a.command=h.action.id;
+        if(a.command!=Cmd::Compare)a.argument=h.action.value;
+        if(!h.tip.empty()){
+            auto tip=string(h.tip);
+            if(![a.toolTip isEqualToString:tip]){
+                a.toolTip=tip;
+                [a setAccessibilityLabel:tip];
             }
-            break;
-        case Fit:active=p && !b.view.zoom;break;
-        case Actual:active=p && b.view.zoom==1;break;
-        case Pin:active=b.keepZoom;break;
-        case FocusTool:
-            enabled=p && !b.showingJpeg() && p->meta.focus.normalized(p->meta.orientation,p->meta.width,p->meta.height).has_value();
-            active=_beforeFocus.has_value();break;
-        case Film:active=_film && !b.inGrid();enabled=!b.inGrid() && self.bounds.size.height>=510;break;
-        case Side:active=_layout.panel.size.width>0;enabled=self.bounds.size.width>=930;break;
-        case Full:active=bool(self.window.styleMask&NSWindowStyleMaskFullScreen);break;
-        case Prev:hidden=b.inGrid() || b.split() || b.index()<=0;break;
-        case Next:hidden=b.inGrid() || b.split() || b.index()+1>=b.count();break;
-        case Welcome:hidden=b.total()>0||_scanning;active=YES;break;
         }
-        if(b.inGrid()){
-            if((i>=Embedded && i<=Actual) || i==Pin || i==FocusTool)hidden=true;
-            if(i==Minus)enabled=b.grid.size>114;
-            if(i==Plus)enabled=b.grid.size<372;
+    };
+    bool searchVisible=false;
+    for(const auto& h:ui.hits()){
+        auto c=h.action.id;
+        if(!h.box.valid() || c==Cmd::None || c==Cmd::Select || c==Cmd::SwitchSide)continue;
+        // A locked inspector has a non-clickable help region over its rows.
+        if(c==Cmd::Lock && !h.enabled)continue;
+        if(c==Cmd::Search){
+            auto r=rect(h.box);
+            r.origin.x+=22;r.size.width-=b.filter().query.empty()?27:45;
+            r.origin.y+=3;r.size.height=18;
+            if(!NSEqualRects(_controls->search.frame,r))_controls->search.frame=r;
+            auto label=NSWidth(r)<105?@"搜索":@"文件名 / 镜头…";
+            if(![_controls->search.placeholderString isEqualToString:label])_controls->search.placeholderString=label;
+            searchVisible=true;continue;
         }
-        if(a.hidden!=hidden)a.hidden=hidden;
-        if(a.enabled!=enabled)a.enabled=enabled;
-        if(a.active!=active){a.active=active;a.needsDisplay=YES;}
+        int t=toolIndex(c),i=reviewIndex(h.action);
+        if(t>=0 && !tools[t]){
+            tools[t]=true;bind(_buttons[t],h);continue;
+        }
+        if(i>=0 && !marks[i] && !((c==Cmd::ResetFilter || c==Cmd::Stop) && h.box.y<ui.layout.filters.y)){
+            marks[i]=true;bind(_controls->buttons[i],h);continue;
+        }
+        // An action can occur twice, e.g. the inspector heading and plot,
+        // or the welcome card and header. Keep both accessible.
+        int k=int(c)*256+h.action.value+16;
+        while([present containsObject:@(k)])k+=65536;
+        [present addObject:@(k)];
+        auto a=_actions[@(k)];
+        if(!a){
+            a=[[ARButton alloc] initWithFrame:NSZeroRect];
+            a.bordered=NO;a.target=self;a.action=@selector(performDesktop:);
+            a.focusRingType=NSFocusRingTypeExterior;
+            _actions[@(k)]=a;[self addSubview:a];
+        }
+        if(c==Cmd::ResetFilter && h.tip.empty())a.toolTip=@"清除筛选";
+        if(c==Cmd::OpenFolder || c==Cmd::OpenFile)a.toolTip=c==Cmd::OpenFolder?@"打开文件夹":@"打开文件";
+        if(h.tip.empty())[a setAccessibilityLabel:a.toolTip];
+        bind(a,h);
     }
+    for(NSNumber* key in _actions){
+        if(![present containsObject:key] && !_actions[key].hidden)_actions[key].hidden=YES;
+    }
+    auto& l=ui.layout;
+    if(!b.inGrid() && !b.split() && b.current()){
+        for(int t:{Prev,Next}){
+            if(t==Prev?b.index()<=0:b.index()+1>=b.count())continue;
+            tools[t]=true;
+            bind(_buttons[t],{{t==Prev?9.f:l.canvas.w-37,l.canvas.cy()-25,28,50},
+                  {t==Prev?Cmd::Prev:Cmd::Next},t==Prev?L"上一张   ←":L"下一张   →",true});
+        }
+    }
+    for(int t=0;t<ToolCount;t++)if(!tools[t] && !_buttons[t].hidden)_buttons[t].hidden=YES;
+    for(int i=0;i<ControlCount;i++)if(!marks[i] && !_controls->buttons[i].hidden)_controls->buttons[i].hidden=YES;
+    if(_controls->search.hidden==searchVisible)_controls->search.hidden=!searchVisible;
+    _buttons[ShowOriginal].active=model.raw() && !b.showingJpeg();
+    _buttons[ShowJpeg].active=b.showingJpeg();
     [_controls sync:b busy:_scanning || (!_frame && !b.batch())];
+    for(bool peer:{false,true}){
+        auto focus=peer?_peerFocusLayer:_focusLayer;
+        bool visible=!b.inGrid() && (!peer || b.split()) && model.state.focus &&
+                     (peer?_peerFrame:_frame) && model.focus(peer);
+        if(visible){
+            auto area=b.split()?_layout.pane(peer?!b.activeLeft():b.activeLeft()):_layout.canvas;
+            if(!NSEqualRects(focus.frame,area))focus.frame=area;
+            focus.needsDisplay=YES;
+        }
+        if(focus.hidden==visible)focus.hidden=!visible;
+    }
+    [self updateColor];
+}
+- (void)updateColor {
+    auto& model=_desktop->m;
+    auto grade=model.grade();
+    auto peerGrade=model.grade(true);
+    uint64_t serial=grade?grade->serial:0,peerSerial=peerGrade?peerGrade->serial:0;
+    if(_lastGrade!=serial){
+        _lastGrade=serial;_surface.needsDisplay=YES;
+        if(!_renderer)_fallback=image(_frame,grade);
+    }
+    if(_peerGrade!=peerSerial){
+        _peerGrade=peerSerial;_peerSurface.needsDisplay=YES;
+        if(!_peerRenderer)_peerFallback=image(_peerFrame,peerGrade);
+    }
+    if(!_frame){_histogram={};_histogramFrame=_histogramGrade=0;return;}
+    if(_histogramFrame==_frame->serial && _histogramGrade==serial)return;
+    _histogramFrame=_frame->serial;_histogramGrade=serial;
+    auto hit=_recentHistograms.find(_frame->serial);
+    if(!grade && hit!=_recentHistograms.end())_histogram=hit->second;
+    else{
+        // Bound work to roughly 65k pixels. The release plot labels samples
+        // separately from a full-frame readback.
+        int step=std::max(1,int(std::ceil(std::sqrt(double(_frame->w)*_frame->h/65536.))));
+        _histogram=analyzeCPU(*_frame,{},grade,step);
+        if(!grade){
+            if(_recentHistograms.size()>=128)_recentHistograms.clear();
+            _recentHistograms.emplace(_frame->serial,_histogram);
+        }
+    }
 }
 - (void)updatePhoto {
     if(_closed)return;
@@ -509,7 +617,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         _peerProblem=string(peer.error);
         if(_peerFrame!=peer.frame){
             _peerFrame=peer.frame;
-            _peerFallback=_peerRenderer?nil:image(_peerFrame);
+            _peerFallback=_peerRenderer?nil:image(_peerFrame,_desktop->m.grade(true));
             _peerSurface.hidden=!_peerFrame || !_peerRenderer;
             if(!_peerFrame && _peerRenderer)_peerRenderer->clear();
             _peerSurface.needsDisplay=YES;
@@ -555,7 +663,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(last){
         _scanning=NO;
         _browser->finishScan(!_url.hasDirectoryPath && isJpeg(fs::path(_url.fileSystemRepresentation)));
-        if(_browser->hasCompanions())[self arrange];
+        if(_browser->total()){
+            auto& model=_desktop->m;
+            std::erase_if(model.recent,[&](auto& r){return r.path==model.currentFolder();});
+            model.recent.insert(model.recent.begin(),{model.currentFolder()});
+            if(model.recent.size()>10)model.recent.pop_back();
+        }
+        [self arrange];
 #ifdef ALPHA_PERF
         _surface.needsDisplay=YES;
 #endif
@@ -567,7 +681,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)openURL:(NSURL*)url {[self openURL:url refresh:NO];}
 - (void)openURL:(NSURL*)url refresh:(BOOL)refresh {
     if(!url.isFileURL || _closed || ![self mayLeave])return;
-    if(!refresh)_controls->search.stringValue=@"";
+    if(!refresh){_controls->search.stringValue=@"";_desktop->scroll(-10000);}
     _notice=nil;self.toolTip=nil;++_noticeVersion;
     if(_cancel)*_cancel=true;
     auto cancel=_cancel=std::make_shared<std::atomic_bool>(false);
@@ -579,7 +693,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _browser->reset(refresh);_dragGrid=NO;[self arrange];
     _recentHistograms.clear();
     auto path=fs::path(_url.fileSystemRepresentation);
-    _folder=nameOf(_url.hasDirectoryPath?path:path.parent_path());
+    auto& model=_desktop->m;
+    ++_lutRequest;
+    model.interrupted=false;
+    model.browse.location=_url.hasDirectoryPath?path:path.parent_path();
+    if(!refresh && model.state.hasGrade())model.changeGrade(0,0);
     [self updatePhoto];
     [self.window makeFirstResponder:self];
     __weak ARViewer* weak=self;
@@ -627,139 +745,37 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 
 
 - (void)drawRect:(NSRect)dirty {
+    fill(self.bounds,desktop::theme::canvas);
+    if(!_desktop || _closed)return;
     auto& b=*_browser;
     const auto& l=_layout;
-    auto p=b.current();
-    auto& v=b.view;
-    auto width=self.bounds.size.width;
-    fill(self.bounds,0x090b0e);
-    if(NSIntersectsRect(dirty,l.header)){
-        fill(l.header,0x12151a);
-        if(width>=1020){
-            [NSApp.applicationIconImage drawInRect:rect(10,10,20,20) fromRect:NSZeroRect
-                    operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
-            text(@"Alpha RAW Viewer",rect(37,0,143,40),14,0xe6eaf0,NSTextAlignmentLeft,true);
-        }
-        auto start=NSMaxX(_buttons[b.inGrid()?Plus:FocusTool].frame)+16;
-        auto end=_controls->folderEnd;
-        if(end-start>80)text(_folder ?: @"",rect(start,0,end-start,40),12,0x9faabd,NSTextAlignmentRight);
-    }
-    if(NSIntersectsRect(dirty,l.tools)){
-        double w=l.tools.size.width;
-        fill(l.tools,0x0e1116);
-        fill(rect(0,NSMinY(l.tools),w,1),0x2a303b);
-        fill(rect(0,NSMaxY(l.tools)-1,w,1),0x232a34);
-        if(b.split()){
-            ui::compareBar(l,b,_problem,_peerProblem);
-        }else if(p){
-            auto nameWidth=std::min(w*.40,320.);
-            fill(rect(10,45,nameWidth+98,24),0x171c23,4);
-            auto mark=b.review(p).tags.mark(b.colors);
-            double right=nameWidth+8;
-            if(mark.stars){
-                ui::stars(rect(right-60,45,60,24),mark.stars,12);
-                right-=12*mark.stars+6;
+    if(!b.inGrid() && b.current() && NSIntersectsRect(dirty,l.canvas)){
+        for(bool peer:{false,true}){
+            if(peer && !b.split())break;
+            auto area=b.split()?l.pane(peer?!b.activeLeft():b.activeLeft()):l.canvas;
+            auto vp=peer?b.otherView():b.view;
+            auto snapshot=peer?_peerSnapshot:_snapshot;
+            auto fallback=peer?_peerFallback:_fallback;
+            [NSGraphicsContext saveGraphicsState];NSRectClip(area);
+            if(snapshot)[snapshot drawInRect:area fromRect:NSZeroRect operation:NSCompositingOperationCopy
+                fraction:1 respectFlipped:YES hints:nil];
+            else if(fallback){
+                auto r=vp.rect();
+                [fallback drawInRect:rect(NSMinX(area)+r.x,NSMinY(area)+r.y,r.w,r.h) fromRect:NSZeroRect
+                    operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:nil];
+            }else if(!b.split() && !_frame){
+                text(_problem.length?_problem:@"正在加载预览…",NSInsetRect(area,12,0),13,
+                     _problem.length?desktop::theme::amber:desktop::theme::mid,NSTextAlignmentCenter);
             }
-            if(mark.color){fill(rect(right-11,52,10,10),ui::swatches[mark.color],5);right-=17;}
-            if(mark.flag){
-                text(mark.flag>0?@"✓":@"×",rect(right-18,40,17,34),13,
-                     mark.flag>0?ui::flagInk[0]:ui::flagInk[2],NSTextAlignmentCenter,true);
-                right-=18;
-            }
-            text(nameOf(b.display()->path),rect(18,45,right-20,24),12,0xe6eaf0,NSTextAlignmentLeft,true);
-            text([NSString stringWithFormat:@"%d / %d",b.index()+1,b.count()],
-                rect(12+nameWidth,45,89,24),11,0xb4c0d3,NSTextAlignmentRight);
-            NSString* mode=@"正在读取…";
-            if(_frame){
-                if(b.showingJpeg())mode=@"同拍 JPEG · 标记写入 RAW 旁的 XMP";
-                else if(_frame->quality==Quality::Develop && !_frame->reducedRaw)mode=@"RAW 显影";
-                else if(b.wantsRaw() && !_problem.length)mode=@"正在显影…";
-                else if(_frame->quality==Quality::Full)mode=p->meta.raw?@"机内预览 · 全尺寸":@"JPEG · 全尺寸";
-                else mode=p->meta.raw && !p->meta.rawPreviewOnly?@"机内预览":@"快速预览";
-            }
-            text(_problem.length? _problem:mode,
-                rect(nameWidth+122,40,w-nameWidth-302,34),12,_problem.length?0xf4bb52:0x9faabd);
-            double zoom=v.zoom?v.zoom:v.fitZoom();
-            auto percent=[NSString stringWithFormat:@"%@%.1f%%",v.zoom?@"":@"适应  ",zoom*100];
-            if(b.keepZoom)percent=[@"固定  ·  " stringByAppendingString:percent];
-            text(percent,rect(w-178,40,164,34),12,b.keepZoom?0x96c0ff:0xc1ccde,NSTextAlignmentRight);
-        }else text(@"单张浏览",rect(15,40,130,34),12,0xaebacd);
-    }
-    if(NSIntersectsRect(dirty,l.canvas)){
-        if(b.inGrid() && p){
-            ui::contactSheet(l,b,dirty,_frame,_problem.length>0);
-        }else if(b.split()){
-            auto active=l.pane(b.activeLeft());
-            fill(NSInsetRect(active,-2,-2),0x5798ff);
-            fill(active,0x090b0e);
-            for(bool peer:{false,true}){
-                auto area=l.pane(peer?!b.activeLeft():b.activeLeft());
-                auto vp=peer?b.otherView():b.view;
-                auto snapshot=peer?_peerSnapshot:_snapshot;
-                auto fallback=peer?_peerFallback:_fallback;
-                [NSGraphicsContext saveGraphicsState];NSRectClip(area);
-                if(snapshot)[snapshot drawInRect:area fromRect:NSZeroRect operation:NSCompositingOperationCopy
-                    fraction:1 respectFlipped:YES hints:nil];
-                else if(fallback){
-                    auto r=vp.rect();
-                    [fallback drawInRect:rect(area.origin.x+r.x,area.origin.y+r.y,r.w,r.h) fromRect:NSZeroRect
-                        operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:nil];
-                }else if(!(peer?_peerFrame:_frame)){
-                    auto reason=peer?_peerProblem:_problem;
-                    text(reason.length?reason:@"正在加载预览…",NSInsetRect(area,12,0),12,
-                         reason.length?0xf4bb52:0x9faabd,NSTextAlignmentCenter);
-                }
-                [NSGraphicsContext restoreGraphicsState];
-            }
-        }else if(_snapshot){
-            [_snapshot drawInRect:l.canvas fromRect:NSZeroRect operation:NSCompositingOperationCopy
-                         fraction:1 respectFlipped:YES hints:nil];
-        }else if(_frame && !_renderer){
-            [NSGraphicsContext saveGraphicsState];NSRectClip(l.canvas);
-            auto r=v.rect();
-            [_fallback drawInRect:rect(r.x,l.canvas.origin.y+r.y,r.w,r.h) fromRect:NSZeroRect
-                   operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:nil];
             [NSGraphicsContext restoreGraphicsState];
-        }else if(!_frame){
-            double y=NSMidY(l.canvas),w=l.canvas.size.width;
-            NSString* message=p?_problem:b.total() && b.filter().active()?@"没有符合筛选条件的照片":_message;
-            if(!message.length)message=_scanning?@"正在读取照片…":p?@"正在加载预览…":@"打开照片或文件夹";
-            text(message,rect(48,y-45,w-96,28),16,0xe6eaf0,NSTextAlignmentCenter,true);
-            if(!p && !_scanning)text(b.total()?@"点击「全部」清除筛选，或按 ⌘L 暂停筛选":@"将 RAW、JPEG 或文件夹拖到此处",rect(40,y-14,w-80,24),12,0x9faabd,NSTextAlignmentCenter);
         }
     }
-    if(NSIntersectsRect(dirty,l.panel)){
-        ui::panel(l,p,_frame,_histogram,b);
-    }
-    if(NSIntersectsRect(dirty,l.filters))[_controls drawStrip:l browser:b];
-    if(NSIntersectsRect(dirty,l.strip))ui::film(l,b);
-    if(NSIntersectsRect(dirty,l.footer)){
-        auto y=l.footer.origin.y;
-        fill(l.footer,0x12151a);fill(rect(0,y,width,1),0x2a303b);
-        NSString* source=_scanning?@"正在扫描…":[NSString stringWithFormat:@"%d 张照片",b.total()];
-        if(b.filter().active())source=[NSString stringWithFormat:@"筛选  %d / %d 张",b.count(),b.total()];
-        if(b.selectedCount()>1)source=[source stringByAppendingFormat:@"    已选 %d 张",b.selectedCount()];
-        else if(_skipped)source=[source stringByAppendingFormat:@"    已跳过 %d 张",_skipped];
-        double start=NSMaxX(_controls->buttons[RedoMark].frame)+9;
-        double hintX=start+(width<930?144:183);
-        text(source,rect(start,y,hintX-start-6,26),11,_skipped?0xf4bb52:0xacb8c9);
-        NSString* hint=b.inGrid()?@"⌘ 增减    Shift 连选    P 留用    U 无旗标    X 排除    C 对比":
-            b.split()?@"联动缩放    Tab 换边    ↑ 晋升    ↓ 交换    G 网格":@"G 网格    C 对比    P 留用    X 排除    1–5 评分";
-        if(b.paired(p) && !b.split())hint=b.showingJpeg()?@"⇧空格 查看 RAW    P 留用    X 排除    1–5 评分":@"⇧空格 同拍 JPEG    P 留用    X 排除    1–5 评分";
-        if(b.selectedCount()>1 && !b.split())
-            hint=b.batch()?[NSString stringWithFormat:@"已选 %d 张   ·   批量标记",b.selectedCount()]:@"已多选   ·   仅修改当前照片";
-        auto& entry=b.review(p);
-        if(!entry.problem.empty())hint=string(c2::wide(entry.problem));
-        if(_notice.length)hint=_notice;
-        if(_saveError.length)hint=_saveError;
-        text(hint,rect(hintX,y,width-hintX-179,26),11,_saveError.length||!entry.problem.empty()?0xffbd5b:
-            _notice.length?0x96c0ff:0x9faabd,NSTextAlignmentCenter);
-        NSString* mode=b.inGrid()?@"网格":(_renderer && (!b.split() || _peerRenderer))?@"Metal":@"软件绘制";
-        NSString* status=_saving?[NSString stringWithFormat:@"待保存 %lu 份 XMP",(unsigned long)(_saving-_progress)]:
-            b.locked?@"防误标":b.paused()?@"筛选暂停":p && p->meta.raw?@"XMP 标记":@"原片只读";
-        text([NSString stringWithFormat:@"%@    ·    %@",mode,status],
-             rect(width-176,y,164,26),11,b.locked?0xffbd5b:0xaeb9cc,NSTextAlignmentRight);
-    }
+    [self syncStatus];
+    auto point=_checking?NSMakePoint(-1,-1):[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    _desktop->pointer(point.x,point.y,!_checking && (NSEvent.pressedMouseButtons&1));
+    _desktop->setDragging(_dragGrid);
+    ui::Painter painter;
+    _desktop->draw(painter,&_histogram,box(dirty));
 }
 
 - (void)zoomChanged {
@@ -773,7 +789,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(result.frame!=_frame || !result.error.empty() || _problem.length)[self updatePhoto];
     else {
         [self updateButtons];
+        [self setNeedsDisplayInRect:_layout.header];
         [self setNeedsDisplayInRect:_layout.tools];
+        [self setNeedsDisplayInRect:_layout.footer];
         if(!_renderer)[self setNeedsDisplayInRect:_layout.canvas];
     }
     _surface.needsDisplay=YES;
@@ -795,6 +813,175 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)step:(int)steps {
     [self moveTo:_browser->index()+steps direction:steps extend:NO];
 }
+- (void)stopScan {
+    if(!_scanning)return;
+    if(_cancel)*_cancel=true;
+    _scanning=NO;_desktop->m.interrupted=true;
+    _browser->finishScan();[self changed];[self arrange];
+    [self notify:@"扫描已停止"];
+}
+- (void)recentFolder:(NSMenuItem*)sender {
+    auto& recent=_desktop->m.recent;
+    if(sender.tag<0 || size_t(sender.tag)>=recent.size())return;
+    auto& path=recent[sender.tag].path;
+    [self openURL:[NSURL fileURLWithFileSystemRepresentation:path.c_str() isDirectory:YES relativeToURL:nil]];
+}
+- (void)invokeTool:(NSMenuItem*)sender {[self use:Tool(sender.tag)];}
+- (void)showCommands:(ARButton*)button {
+    auto menu=[NSMenu new];menu.autoenablesItems=NO;
+    auto& b=*_browser;
+    auto add=[&](NSString* title,SEL target,int tag,bool enabled=true,bool checked=false){
+        auto entry=[menu addItemWithTitle:title action:target keyEquivalent:@""];
+        entry.target=self;entry.tag=tag;entry.enabled=enabled;
+        entry.state=checked?NSControlStateValueOn:NSControlStateValueOff;
+    };
+    auto page=button.command;
+    if(page==Cmd::MarkScope){
+        if(!b.inGrid() && !b.split()){
+            add(@"仅修改当前照片",@selector(performReview:),OnlyThis,!b.locked,!b.batch());
+            add(@"标记全部所选",@selector(performReview:),Selected,!b.locked,b.batch());
+        }
+        add(@"仅保留主照片    ⇧⌘D",@selector(onlyCurrent:),0);
+    }else{
+        add(@"打开文件夹…    ⌘O",@selector(invokeTool:),Folder);
+        add(@"打开照片…    ⇧⌘O",@selector(invokeTool:),File);
+        if(page==Cmd::FolderMenu){
+            if(!_desktop->m.recent.empty())[menu addItem:NSMenuItem.separatorItem];
+            int i=0;
+            for(auto& entry:_desktop->m.recent){
+                add(string(pathText(entry.path)),@selector(recentFolder:),i++,true,entry.path==_desktop->m.currentFolder());
+            }
+        }else{
+            add(@"重新扫描    F5",@selector(invokeTool:),Refresh,_url!=nil);
+            [menu addItem:NSMenuItem.separatorItem];
+            add(@"网格视图    G",@selector(invokeTool:),Grid,b.count(),b.inGrid());
+            add(@"单张视图    E",@selector(invokeTool:),Single,b.count(),!b.inGrid()&&!b.split());
+            add(@"双图对比    C",@selector(invokeTool:),Compare,b.count()>=2,b.split());
+            add(@"保留缩放和位置    K",@selector(invokeTool:),Pin,b.count()&&!b.inGrid(),b.keepZoom);
+            add(@"胶片带    F6",@selector(invokeTool:),Film,_buttons[Film].enabled&&!b.inGrid(),_layout.slots>0);
+            add(@"信息面板    F8",@selector(invokeTool:),Side,NSWidth(self.bounds)>=820,NSWidth(_layout.panel)>0);
+            [menu addItem:NSMenuItem.separatorItem];
+            add(@"筛选栏    \\",@selector(performReview:),FilterBar,true,_filterBar);
+            add(b.paused()?@"恢复筛选    ⌘L":@"暂停筛选    ⌘L",@selector(performReview:),PauseFilters,
+                b.filter().active()||b.paused());
+            add(@"防误标    ⌥⌘L",@selector(performReview:),Protect,true,b.locked);
+            add(@"快捷键与操作    F1",@selector(showHelp:),0);
+        }
+    }
+    _desktop->menu(page);
+    [self setNeedsDisplayInRect:button.frame];
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(button.frame),NSMaxY(button.frame)+2) inView:self];
+    _desktop->menu(Cmd::None);
+    [self setNeedsDisplayInRect:button.frame];
+}
+- (void)showHelp:(id)sender {
+    auto alert=[NSAlert new];
+    alert.messageText=@"快捷键与操作";
+    alert.informativeText=@"⌘O 打开文件夹    ⇧⌘O 打开照片    F5 刷新\n"
+        @"G 网格    E 单张    C 双图对比    F 全屏\n"
+        @"← → 翻片    Z 切换 100%    K 锁定缩放\n"
+        @"双击切换缩放，滚轮或捏合缩放，拖动平移\n"
+        @"对比时 Tab 切换当前图，↓ 交换，↑ 提升候选图\n"
+        @"J 查看焦点或切换网格样式    ⇧空格 切换同拍文件\n\n"
+        @"P 留用    U 无旗标    X 排除    0–5 星级\n"
+        @"6–9、V 颜色标签    ⌥⌘L 防误标\n"
+        @"⌘F 搜索    ⌘L 暂停或恢复筛选    ⌘Z 撤销标记\n"
+        @"F6 胶片带    F8 信息面板    \\ 筛选栏";
+    [alert beginSheetModalForWindow:self.window completionHandler:nil];
+}
+- (void)onlyCurrent:(id)sender {
+    _browser->pick(alpha::Pick::Only);
+    [self changed];
+}
+- (void)applyGrade:(int)look preset:(int)preset lut:(const CubePtr&)lut name:(const std::wstring&)name {
+    auto& b=*_browser;
+    ++_lutRequest;
+    _desktop->m.changeGrade(look,preset,lut,name);
+    if(b.inGrid())[self changeMode:alpha::Mode::Single];
+    if(look){
+        if(b.showingJpeg())b.toggleCompanion();
+        b.setRaw(true);
+    }
+    [self updatePhoto];
+}
+- (void)chooseCube {
+    auto dialog=[NSOpenPanel openPanel];
+    dialog.allowsMultipleSelection=NO;
+    dialog.canChooseDirectories=NO;
+    dialog.message=@"加载 sRGB 三维查找表，仅用于预览";
+    auto type=[UTType typeWithFilenameExtension:@"cube"];
+    if(type)dialog.allowedContentTypes=@[type];
+    if([dialog runModal]!=NSModalResponseOK || !dialog.URL.isFileURL)return;
+    auto path=fs::path(dialog.URL.fileSystemRepresentation);
+    auto request=++_lutRequest;
+    __weak ARViewer* weak=self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        @autoreleasepool {
+            CubePtr result;
+            NSString* failure=nil;
+            try{result=readLut(path);}catch(const std::exception& e){failure=string(wide(e.what()));}
+            dispatch_async(dispatch_get_main_queue(),^{
+                ARViewer* viewer=weak;
+                if(!viewer || viewer->_closed || viewer->_lutRequest!=request)return;
+                if(failure){[viewer notify:failure];return;}
+                auto& s=viewer->_desktop->m.state;
+                [viewer applyGrade:s.look preset:s.preset lut:result name:pathText(path.filename())];
+            });
+        }
+    });
+}
+- (void)performDesktop:(ARButton*)button {
+    [self.window makeFirstResponder:self];
+    auto& s=_desktop->m.state;
+    auto& b=*_browser;
+    auto arg=int(button.argument);
+    switch(button.command){
+    case Cmd::Menu:case Cmd::FolderMenu:case Cmd::MarkScope:[self showCommands:button];return;
+    case Cmd::OpenFolder:[self use:Folder];return;
+    case Cmd::OpenFile:[self use:File];return;
+    case Cmd::Recent:{
+        auto& recent=_desktop->m.recent;
+        if(!recent.empty())[self openURL:[NSURL fileURLWithFileSystemRepresentation:recent.front().path.c_str()
+            isDirectory:YES relativeToURL:nil]];
+        return;
+    }
+    case Cmd::Help:[self showHelp:button];return;
+    case Cmd::Stop:[self stopScan];return;
+    case Cmd::ResetFilter:[self performReview:_controls->buttons[ResetFilters]];return;
+    case Cmd::ClearSearch:_controls->search.stringValue=@"";[self searchSubmitted:_controls->search];return;
+    case Cmd::StackClear:[self onlyCurrent:button];return;
+    case Cmd::Focus:s.focus=!s.focus;[self updatePhoto];return;
+    case Cmd::Hand:[self.window makeFirstResponder:self];return;
+    case Cmd::Reveal:
+        if(b.display())[NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:
+            @[[NSURL fileURLWithFileSystemRepresentation:b.display()->path.c_str() isDirectory:NO relativeToURL:nil]]];
+        return;
+    case Cmd::HistChannel:_desktop->channel();[self setNeedsDisplayInRect:_layout.panel];return;
+    case Cmd::HistScope:[self fullHistogram];return;
+    case Cmd::Look:[self applyGrade:arg preset:s.preset lut:s.custom name:s.customName];return;
+    case Cmd::Preset:[self applyGrade:s.look preset:arg lut:s.custom name:s.customName];return;
+    case Cmd::LoadCube:[self chooseCube];return;
+    case Cmd::ClearCube:[self applyGrade:s.look preset:s.preset lut:CubePtr{} name:std::wstring{}];return;
+    case Cmd::ResetGrade:[self applyGrade:0 preset:0 lut:CubePtr{} name:std::wstring{}];return;
+    case Cmd::Compare:s.compare=arg!=0;[self updatePhoto];return;
+    default:return;
+    }
+}
+- (void)fullHistogram {
+    if(!_frame || !_histogram.sampled || _browser->inGrid() || _browser->split())return;
+    auto picture=_frame;
+    auto grade=_desktop->m.grade();
+    uint64_t tone=_histogramGrade;
+    __weak ARViewer* weak=self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        auto hist=analyzeCPU(*picture,{},grade);
+        dispatch_async(dispatch_get_main_queue(),^{
+            ARViewer* viewer=weak;
+            if(!viewer || viewer->_closed || viewer->_frame!=picture || viewer->_histogramGrade!=tone)return;
+            viewer->_histogram=hist;[viewer setNeedsDisplayInRect:viewer->_layout.panel];
+        });
+    });
+}
 - (void)performTool:(id)sender {
     [self.window makeFirstResponder:self];
     auto& b=*_browser;
@@ -804,9 +991,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(t!=FocusTool)_beforeFocus.reset();
     switch(t){
         case Folder:case File:case Welcome:[self choose:sender];return;
-        case Refresh:if(_url)[self openURL:_url refresh:YES];return;
+        case Refresh:if(_scanning)[self stopScan];else if(_url)[self openURL:_url refresh:YES];return;
         case Side:_sidebar=!_sidebar;[self arrange];break;
         case ShowOriginal:case ShowJpeg:
+            if(t==ShowJpeg && b.inGrid() && b.paired(p))[self changeMode:alpha::Mode::Single];
             if((t==ShowJpeg)!=b.showingJpeg() && b.toggleCompanion())[self changed];
             return;
         case Film:_film=!_film;[self arrange];break;
@@ -822,9 +1010,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         case Prev:[self step:-1];return;
         case Next:[self step:1];return;
         case Embedded:
+            if(b.inGrid())[self changeMode:alpha::Mode::Single];
+            if(_desktop->m.state.look){auto& s=_desktop->m.state;_desktop->m.changeGrade(0,s.preset,s.custom,s.customName);}
             if(b.showingJpeg())b.toggleCompanion();
             b.setRaw(false);if(b.wantsRaw())v.fit();b.detail(true);break;
         case Raw:
+            if(b.inGrid())[self changeMode:alpha::Mode::Single];
             if(b.showingJpeg())b.toggleCompanion();
             if(p && p->meta.raw)b.setRaw(true);
             break;
@@ -848,7 +1039,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     [self updatePhoto];
 }
 - (void)use:(Tool)t {
-    if(_buttons[t].enabled && !_buttons[t].hidden)[self performTool:_buttons[t]];
+    // A narrow header may collapse a tool, but its shortcut still works.
+    if(t==File || t==Folder || t==Full || (t==Pin && !_browser->inGrid()) ||
+       ((t==Minus || t==Plus) && _browser->current()) ||
+       (t==Film && !_browser->inGrid() && NSHeight(self.bounds)>=610) ||
+       (t==FocusTool && _desktop->m.focus() && !_browser->inGrid()) ||
+       (_buttons[t].enabled && !_buttons[t].hidden))[self performTool:_buttons[t]];
 }
 - (void)notify:(NSString*)notice {
     _notice=notice;
@@ -1130,6 +1326,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             [self mark:alpha::Field::Flag value:value step:NO flags:flags];break;
         }
         case '\\':[self performReview:_controls->buttons[FilterBar]];break;
+        case NSF1FunctionKey:[self showHelp:self];break;
+        case NSF10FunctionKey:{
+            auto button=_actions[@(int(Cmd::Menu)*256+16)];if(button)[self showCommands:button];break;
+        }
         case 'g':[self use:Grid];break;
         case 'e':[self use:Single];break;
         case 'c':[self use:Compare];break;
@@ -1141,6 +1341,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         case 'z':[self use:Actual];break;
         case 'k':[self use:Pin];break;
         case 'j':
+            if(shift && !b.inGrid()){
+                auto& s=_desktop->m.state;s.focus=!s.focus;[self updatePhoto];break;
+            }
             if(b.inGrid()){
                 b.adjustGrid(0,(b.grid.style+1)%3);
                 if(b.grid.style!=2)_simpleGridStyle=b.grid.style;
@@ -1194,10 +1397,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (int)thumbnailAt:(NSPoint)p {
     if(_browser->inGrid() && NSPointInRect(p,_layout.canvas))
         return _browser->grid.hit(p.x,p.y-NSMinY(_layout.canvas));
-    if(!NSPointInRect(p,_layout.strip) || p.x<9)return -1;
-    int cell=int((p.x-9)/_layout.pitch);
+    if(!NSPointInRect(p,_layout.strip) || p.x<_layout.pad)return -1;
+    int cell=int((p.x-_layout.pad)/_layout.pitch);
     int index=cell+_browser->first();
-    return cell<_layout.slots && index<_browser->count()?index:-1;
+    if(cell>=_layout.slots || index>=_browser->count())return -1;
+    auto& l=_desktop->layout;
+    Box region{l.pad+cell*(l.tileW+8),l.film.cy()-l.tileH/2,l.tileW,l.tileH};
+    return region.contains(p.x,p.y)?index:-1;
 }
 - (void)chooseThumbnail:(int)pos flags:(NSEventModifierFlags)flags {
     bool multi=flags&(NSEventModifierFlagCommand|NSEventModifierFlagControl);
@@ -1246,6 +1452,16 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     [self.window makeFirstResponder:self];
     auto p=[self point:event];
     auto& b=*_browser;
+    if(NSPointInRect(p,_layout.panel) && p.x>=NSMaxX(_layout.panel)-10 && _desktop->scrollMax()>0){
+        float h=NSHeight(_layout.panel),track=h-16,bar=track*h/(h+_desktop->scrollMax());
+        float y=p.y-NSMinY(_layout.panel)-2;
+        float top=_desktop->offset()*(track-bar)/_desktop->scrollMax();
+        _sidebarAnchor=y>=top && y<top+bar?y-top:bar/2;
+        _dragSidebar=YES;[self mouseDragged:event];return;
+    }
+    if(!_controls->search.hidden && NSPointInRect(p,NSInsetRect(_controls->search.frame,-22,-2))){
+        [self findPhotos:self];return;
+    }
     if(b.inGrid() && NSPointInRect(p,_layout.canvas)){
         auto& g=b.grid;
         auto knob=g.thumb();
@@ -1280,6 +1496,15 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 - (void)mouseDragged:(NSEvent*)event {
     auto p=[self point:event];
+    if(_dragSidebar){
+        float h=NSHeight(_layout.panel),track=h-16,bar=track*h/(h+_desktop->scrollMax());
+        if(track>bar){
+            float y=p.y-NSMinY(_layout.panel)-2-_sidebarAnchor;
+            _desktop->scroll(y*_desktop->scrollMax()/(track-bar)-_desktop->offset());
+            [self updateButtons];[self setNeedsDisplayInRect:_layout.panel];
+        }
+        return;
+    }
     if(_dragGrid){
         auto& g=_browser->grid;
         double span=g.height-g.thumb().h;
@@ -1295,7 +1520,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(!_renderer || (_browser->split() && !_peerRenderer))[self setNeedsDisplayInRect:_layout.canvas];
 }
 - (void)mouseUp:(NSEvent*)event {
-    _dragGrid=NO;
+    _dragGrid=_dragSidebar=NO;
     if(_pan){_pan=NO;[NSCursor.arrowCursor set];[self updateButtons];}
 }
 - (void)otherMouseDown:(NSEvent*)event {if(event.buttonNumber==2)[self mouseDown:event];}
@@ -1327,6 +1552,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 - (void)scrollWheel:(NSEvent*)event {
     auto p=[self point:event];
+    if(NSPointInRect(p,_layout.panel)){
+        _desktop->scroll(-event.scrollingDeltaY*(event.hasPreciseScrollingDeltas?1.:36.));
+        [self updateButtons];[self setNeedsDisplayInRect:_layout.panel];return;
+    }
     BOOL strip=NSPointInRect(p,_layout.strip);
     if(!strip && !NSPointInRect(p,_layout.canvas))return;
     auto dy=event.scrollingDeltaY,dx=event.scrollingDeltaX;
@@ -1376,7 +1605,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     desc.storageMode=[device supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
     desc.usage=MTLTextureUsageRenderTarget;
     auto target=[device newTextureWithDescriptor:desc];
-    if(!renderer->draw(peer?_peerFrame:_frame,[self drawableRect:peer],target))throw Problem("Metal screenshot failed");
+    if(!renderer->draw(peer?_peerFrame:_frame,[self drawableRect:peer],target,nil,_desktop->m.grade(peer)))throw Problem("Metal screenshot failed");
     pixels->pixels.resize(size_t(pixels->w)*pixels->h*4);
     [target getBytes:pixels->pixels.data() bytesPerRow:pixels->w*4
           fromRegion:MTLRegionMake2D(0,0,pixels->w,pixels->h) mipmapLevel:0];
@@ -1420,7 +1649,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         for(auto button:_buttons)validate(button);
         for(auto button:_controls->buttons)validate(button);
         validate(_controls->search);
-        if(_filterBar && _controls->countRect.size.width<86)throw Problem("narrow count label");
+        for(NSNumber* key in _actions)validate(_actions[key]);
+        if(_desktop->layout.filters.valid() && (_controls->search.hidden || NSWidth(_controls->search.frame)<26))
+            throw Problem("missing search field");
     };
     auto save=[&](int w,int h,NSString* name){
         [server.window setContentSize:NSMakeSize(w,h)];
@@ -1567,7 +1798,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         // Check the actual selection, histogram and visible cells together.
         auto gridReady=[&]{
             if(b.images.queued() || !_frame || _frame!=b.visible().frame ||
-               _frame->quality!=Quality::Thumb || _histogram.peak<=1)return false;
+               _frame->quality!=Quality::Thumb || !_histogram.count)return false;
             for(int i=b.grid.first();i<b.grid.end();++i)
                 if(!b.images.get(b.at(i),Quality::Thumb).frame)return false;
             return true;
@@ -1752,6 +1983,90 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         for(auto byte:packet.read(0,size_t(packet.version().size)))
             std::cout<<digits[byte>>4]<<digits[byte&15];
         std::cout<<std::endl;
+        // Drive the same six files, selection and seven viewport states as
+        // the original c2ui/WARP driver. Never mark a downloaded original.
+        auto compareDir=fs::path(output.fileSystemRepresentation)/"parity";
+        fs::create_directories(compareDir);
+        std::ofstream geometry(compareDir/"geometry.csv"),states(compareDir/"states.csv");
+        auto roll=gallery.parent_path()/"gallery";
+        if(!fs::create_directories(roll))throw Problem("cannot create reference roll");
+        for(int i=1;i<=3;i++){
+            auto dir=fs::path(samples.fileSystemRepresentation);
+            fs::copy_file(dir/"iss030e122639.NEF",roll/std::format("Nikon-{:02}.NEF",i));
+            fs::copy_file(dir/"IMG_0483_craw.CR3",roll/std::format("Canon-{:02}.CR3",i));
+        }
+        if(b.inGrid() || b.split())[self changeMode:alpha::Mode::Single];
+        [self openURL:[NSURL fileURLWithFileSystemRepresentation:roll.c_str() isDirectory:YES relativeToURL:nil]];
+        wait([&]{return !_scanning && b.count()==6 && _frame && !b.images.queued();});
+        key(NSHomeFunctionKey);
+        auto scene=[&](const char* name,int w=1366,int h=768){
+            [server.window setContentSize:NSMakeSize(w,h)];[server arrange];
+            idle();
+            wait([&]{
+                if(b.inGrid())return gridReady();
+                if(!_frame || _frame!=b.visible().frame || b.images.queued() ||
+                    (b.split() && (!_peerFrame || _peerFrame!=b.visible(true).frame)))return false;
+                for(int i=b.first();i<std::min(b.first()+b.slots(),b.count());++i)
+                    if(!b.images.get(b.at(i),Quality::Thumb).frame)return false;
+                return true;
+            });
+            _notice=nil;++_noticeVersion;
+            [self updateButtons];
+            save(w,h,[NSString stringWithFormat:@"parity/%s.png",name]);
+            auto& view=*_desktop;
+            if(!b.current() || view.hits().size()<30)throw Problem("incomplete UI capture");
+            parity::record(geometry,name,view.layout,view.hits());
+            auto mark=view.m.mark();
+            states<<name<<','<<b.current()->path.filename().string()<<','
+                  <<(b.split()?b.at(b.other())->path.filename().string():"-")<<','
+                  <<b.count()<<','<<b.index()<<','<<b.inGrid()<<','<<view.m.pickedCount()<<','
+                  <<mark.flag<<','<<mark.stars<<','<<mark.color<<'\n';
+            if(!states)throw Problem("cannot write scene states");
+        };
+        auto clickCommand=[&](Cmd command,int value=0){
+            [self updateButtons];
+            for(auto& h:_desktop->hits())if(h.action.id==command && h.action.value==value && h.enabled){
+                NSPoint center=NSMakePoint(h.box.cx(),h.box.cy());
+                auto target=[self hitTest:[self convertPoint:center toView:self.superview]];
+                if(![target isKindOfClass:ARButton.class] || ((ARButton*)target).command!=command)
+                    throw Problem(std::format("wrong native hit for command {}",int(command)));
+                auto a=(ARButton*)target;
+                if(![a sendAction:a.action to:a.target])throw Problem("command did not dispatch");
+                return;
+            }
+            throw Problem(std::format("missing shared command {}",int(command)));
+        };
+        scene("single");
+        scene("compact",900,650);
+        if(_desktop->scrollMax()<=0)throw Problem("missing inspector scroll range");
+        _desktop->scroll(900);[self updateButtons];checkControls();
+        _desktop->scroll(-900);
+        scene("wide",1920,1080);
+        clickCommand(Cmd::Flag,1);clickCommand(Cmd::Stars,4);clickCommand(Cmd::Color,3);
+        idle();check(0,{4,3,1});
+        scene("marked");
+        clickCommand(Cmd::Grid);wait(gridReady);
+        if(b.grid.style!=2)clickCommand(Cmd::GridDetails);
+        scene("grid");
+        clickCommand(Cmd::GridLarger);clickCommand(Cmd::GridSmaller);
+        if(b.grid.size!=194 || !b.mode(alpha::Mode::Pair,3))throw Problem("parity pair setup");
+        [self arrange];[self changed];scene("compare");
+        clickCommand(Cmd::Single);clickCommand(Cmd::FlagFilter,1);
+        if(b.count()!=1)throw Problem("parity filter");
+        scene("filtered");
+        clickCommand(Cmd::HistChannel);
+        if(_desktop->channelIndex()!=1)throw Problem("RGB channel");
+        clickCommand(Cmd::Preset,1);
+        if(!_desktop->m.grade() || _histogramGrade==0)throw Problem("preset preview");
+        clickCommand(Cmd::ResetGrade);
+        if(_desktop->m.grade() || _histogramGrade)throw Problem("reset preview");
+        clickCommand(Cmd::Look,1);
+        wait([&]{return _frame && _frame->quality==Quality::Develop && _desktop->m.grade();});
+        if(_renderer && ![self captureCanvas:NO])throw Problem("camera look");
+        clickCommand(Cmd::ResetGrade);
+        if(_desktop->m.grade())throw Problem("reset camera look");
+        std::cout<<"PASS shared C++ commands through native hit tests, inspector scroll, grade and histogram\n";
+        std::cout<<"PASS seven Windows parity scenes"<<std::endl;
         std::cout<<"PASS paired JPEG switch, shared RAW marks, matched filter, unchanged originals"<<std::endl;
         std::cout<<"PASS AppKit flags, stars, colors, grid/film/pair scope, filter/search, undo, XMP reopen"<<std::endl;
         std::cout<<"PASS grid, selection, scroll, dual Metal comparison, side activation, linked zoom and pan, promotion, exit"<<std::endl;

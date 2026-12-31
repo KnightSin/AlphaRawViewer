@@ -8,23 +8,15 @@ enum ReviewTool {
     MatchRed,MatchPurple=MatchRed+4,WithJpeg,ReverseOrder,PauseFilters,
     Protect,FilterBar,QuickMark,UndoMark,RedoMark,ControlCount
 };
-inline constexpr unsigned swatches[]{0x8592a8,0xf07375,0xf7c653,0x5ccc86,0x689ffe,0xb98afb};
 inline constexpr int flags[]{1,0,-1};
-inline constexpr unsigned flagInk[]{0x65d49a,0x96c0ff,0xf37c81};
-void stars(NSRect r,int count,double size);
+int reviewIndex(desktop::Action);
 }
-@interface ARReviewButton : NSButton
-@property BOOL active;
-@end
+
 @interface ARReviewControls : NSObject {
 @public
-    NSSearchField* search;
-    ARReviewButton* buttons[ui::ControlCount];
-    NSRect countRect,starLabel;
-    CGFloat folderEnd;
+    NSTextField* search;
+    ARButton* buttons[ui::ControlCount];
 }
-- (instancetype)initWithHost:(NSView<NSSearchFieldDelegate>*)view action:(SEL)action;
-- (void)arrange:(const ui::Layout&)l browser:(const alpha::Browser&)browser right:(CGFloat)right;
+- (instancetype)initWithHost:(NSView<NSTextFieldDelegate>*)view action:(SEL)action;
 - (void)sync:(const alpha::Browser&)browser busy:(BOOL)scanning;
-- (void)drawStrip:(const ui::Layout&)l browser:(const alpha::Browser&)browser;
 @end

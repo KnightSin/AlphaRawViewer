@@ -17,6 +17,14 @@ fragment float4 photoPixel(Varying in [[stage_in]],texture2d<float> image [[text
                                     filter::linear,mip_filter::linear);
     return float4(image.sample(linearSampler,in.uv).rgb,1);
 }
+fragment float4 gradePixel(Varying in [[stage_in]],texture2d<float> image [[texture(0)]],
+                           texture3d<float> table [[texture(1)]]) {
+    constexpr sampler preview(coord::normalized,address::clamp_to_edge,filter::linear,mip_filter::linear);
+    constexpr sampler linear(coord::normalized,address::clamp_to_edge,filter::linear);
+    float3 rgb=saturate(image.sample(preview,in.uv).rgb);
+    float n=table.get_width();
+    return float4(table.sample(linear,(rgb*(n-1)+.5)/n).rgb,1);
+}
 )metal";
 void require(id object,NSError* error) {
     if(!object)throw Problem(error?error.localizedDescription.UTF8String:"无法初始化 Metal");
@@ -27,6 +35,7 @@ Renderer::Renderer(id<MTLDevice> device):device_(device),queue_([device newComma
     NSError* err=nil;
     auto library=[device newLibraryWithSource:[NSString stringWithUTF8String:shader] options:nil error:&err];
     require(library,err);
+    library_=library;
     auto desc=[MTLRenderPipelineDescriptor new];
     desc.vertexFunction=[library newFunctionWithName:@"photoVertex"];
     desc.fragmentFunction=[library newFunctionWithName:@"photoPixel"];
@@ -35,8 +44,40 @@ Renderer::Renderer(id<MTLDevice> device):device_(device),queue_([device newComma
     require(pipeline_,err);
 }
 
-bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMetalDrawable> drawable) {
-    if(!target)return false;
+bool Renderer::uploadGrade(const Cube& cube){
+    if(!gradePipeline_){
+        auto shader=[MTLRenderPipelineDescriptor new];
+        shader.vertexFunction=[library_ newFunctionWithName:@"photoVertex"];
+        shader.fragmentFunction=[library_ newFunctionWithName:@"gradePixel"];
+        shader.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;
+        NSError* error=nil;
+        gradePipeline_=[device_ newRenderPipelineStateWithDescriptor:shader error:&error];
+        if(!gradePipeline_)return false;
+    }
+    if(gradeSerial_==cube.serial)return true;
+    // A filterable 16-bit normalized texture works on both Intel and Apple
+    // GPUs. Red is the innermost axis, matching the release C++ LUT builder.
+    auto desc=[MTLTextureDescriptor new];
+    desc.textureType=MTLTextureType3D;
+    desc.width=desc.height=desc.depth=cube.size;
+    desc.pixelFormat=MTLPixelFormatRGBA16Unorm;
+    desc.storageMode=[device_ supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
+    desc.usage=MTLTextureUsageShaderRead;
+    auto lut=[device_ newTextureWithDescriptor:desc];
+    if(!lut)return false;
+    std::vector<std::array<uint16_t,4>> texels;
+    texels.reserve(cube.values.size());
+    auto pack=[](float x){return uint16_t(std::round(std::clamp(x,0.f,1.f)*65535));};
+    for(auto& v:cube.values)texels.push_back({pack(v.color.r),pack(v.color.g),pack(v.color.b),65535});
+    auto stride=cube.size*sizeof(texels[0]);
+    [lut replaceRegion:MTLRegionMake3D(0,0,0,cube.size,cube.size,cube.size) mipmapLevel:0 slice:0
+             withBytes:texels.data() bytesPerRow:stride bytesPerImage:stride*cube.size];
+    lookup_=lut;gradeSerial_=cube.serial;
+    return true;
+}
+bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMetalDrawable> drawable,
+                    const CubePtr& grade) {
+    if(!target || (grade && !uploadGrade(*grade)))return false;
     auto cmd=[queue_ commandBuffer];
     if(!cmd)return false;
     if(!frame)clear();
@@ -70,7 +111,8 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     if(!encoder){clear();return false;}
     if(image_ && rect.valid()){
         float bounds[]{rect.x/target.width,rect.y/target.height,rect.w/target.width,rect.h/target.height};
-        [encoder setRenderPipelineState:pipeline_];
+        [encoder setRenderPipelineState:grade?gradePipeline_:pipeline_];
+        if(grade)[encoder setFragmentTexture:lookup_ atIndex:1];
         [encoder setVertexBytes:bounds length:sizeof(bounds) atIndex:0];
         [encoder setFragmentTexture:image_ atIndex:0];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
