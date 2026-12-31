@@ -811,6 +811,38 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto point=_checking?NSMakePoint(-1,-1):[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     _desktop->pointer(point.x,point.y,!_checking && (NSEvent.pressedMouseButtons&1));
     _desktop->setDragging(_dragGrid);
+#ifdef ALPHA_TRACE
+    if(probe::experiment.starts_with("full-")){
+        auto w=(size_t)NSWidth(self.bounds),h=(size_t)NSHeight(self.bounds);
+        auto mode=probe::experiment;
+        static std::vector<uint32_t> pixels(w*h);
+        if(w*h>pixels.size())throw Problem("unexpected window change");
+        auto cs=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        auto bgra=CGBitmapInfo(kCGImageAlphaPremultipliedFirst)|CGBitmapInfo(kCGBitmapByteOrder32Little);
+        auto ctx=CGBitmapContextCreate(pixels.data(),w,h,8,w*4,cs,
+            mode=="full-rgba"?CGBitmapInfo(kCGImageAlphaPremultipliedLast):bgra);
+        CGColorSpaceRelease(cs);
+        if(!ctx)throw Problem("bitmap context");
+        CGContextTranslateCTM(ctx,0,h);CGContextScaleCTM(ctx,1,-1);
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES];
+        fill(self.bounds,desktop::theme::canvas);
+        ui::Painter temp;
+        _desktop->draw(temp,&_histogram,box(self.bounds));
+        [NSGraphicsContext restoreGraphicsState];
+        auto snapshot=CGBitmapContextCreateImage(ctx);
+        auto dst=NSGraphicsContext.currentContext.CGContext;
+        CGContextSaveGState(dst);
+        CGContextTranslateCTM(dst,0,h);CGContextScaleCTM(dst,1,-1);
+        if(mode!="full-hidden"){
+            if(mode=="full-copy")CGContextSetBlendMode(dst,kCGBlendModeCopy);
+            CGContextDrawImage(dst,self.bounds,snapshot);
+        }
+        CGContextRestoreGState(dst);
+        CGImageRelease(snapshot);CGContextRelease(ctx);
+        return;
+    }
+#endif
     ui::Painter painter;
     _desktop->draw(painter,&_histogram,box(dirty));
 }
