@@ -46,7 +46,10 @@ def main():
     samples, dest, current = map(Path, sys.argv[1:4])
     probes = len(sys.argv) == 4
     variants = [("trace", current)] if probes else [("baseline", Path(sys.argv[4])), ("optimized", current)]
-    rounds = 6
+    if probes:
+        variants = [(case, current) for case in
+                    ('trace', 'pool', 'transaction', 'stable', 'direct', 'complete', 'txn-pool', 'no-chrome')]
+    rounds = 4 if probes else 6
     dest.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="burst-", dir=os.environ.get("RUNNER_TEMP")))
     roll, _ = navigation_roll(scratch, samples)
@@ -60,6 +63,8 @@ def main():
         writer = None
         for n in range(rounds):
             for label, exe in (variants if n % 2 == 0 else reversed(variants)):
+                if probes:
+                    os.environ['ALPHA_METAL_CASE'] = label
                 adapter, summary, keys, trace = capture(exe, roll, scratch)
                 adapters.add(adapter)
                 if writer is None:

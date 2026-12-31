@@ -79,6 +79,12 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
 #ifdef ALPHA_TRACE
     probe::stage={timing.drawing};
 #endif
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="pool" || probe::experiment=="direct" || probe::experiment=="txn-pool"){
+        @autoreleasepool {[super drawInMTKView:view];}
+        return;
+    }
+#endif
     [super drawInMTKView:view];
 }
 @end
@@ -157,6 +163,9 @@ int main(int argc,char** argv)try {
         }
         trial=std::make_unique<perf::Navigation>(argv[2]);
         if(mode=="decode"){trial->decodeOnly();return 0;}
+#ifdef ALPHA_TRACE
+        if(auto p=std::getenv("ALPHA_METAL_CASE"))probe::experiment=p;
+#endif
         launch=c2::Clock::now();
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];

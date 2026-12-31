@@ -284,6 +284,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     surface.colorPixelFormat=MTLPixelFormatBGRA8Unorm;
     surface.paused=YES;surface.enableSetNeedsDisplay=YES;
     surface.autoResizeDrawable=YES;surface.delegate=self;
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="transaction" || probe::experiment=="txn-pool")
+        ((CAMetalLayer*)surface.layer).presentsWithTransaction=YES;
+#endif
     surface.hidden=YES;
     auto space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     ((CAMetalLayer*)surface.layer).colorspace=space;
@@ -440,7 +444,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto& renderer=peer?_peerRenderer:_renderer;
     auto& frame=peer?_peerFrame:_frame;
     if(!renderer || !frame || (peer && !_browser->split()))return;
+#ifdef ALPHA_TRACE
+    probe::stage.before=probe::counts();
+    auto drawable=probe::experiment=="direct"?[(CAMetalLayer*)view.layer nextDrawable]:view.currentDrawable;
+    probe::stage.after=probe::counts();
+    if(!drawable)++probe::missed;
+#else
     auto drawable=view.currentDrawable;
+#endif
     PROBE_TIME(drawable);
     if(!drawable)return;
     if(!renderer->draw(frame,[self drawableRect:peer],drawable.texture,drawable,_desktop->m.grade(peer))){
@@ -460,7 +471,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _frame=std::move(frame);
     _desktop->m.frame=_frame;
     _fallback=_renderer?nil:image(_frame,_desktop->m.grade());
-    _surface.hidden=!_frame || !_renderer || _browser->inGrid();
+#ifdef ALPHA_TRACE
+    if(!_frame)++probe::blanks;
+    if(probe::experiment!="stable" || _frame)
+#endif
+        _surface.hidden=!_frame || !_renderer || _browser->inGrid();
     if(!_frame && _renderer)_renderer->clear();
     _surface.needsDisplay=YES;
 }
@@ -776,6 +791,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 
 - (void)drawRect:(NSRect)dirty {
     fill(self.bounds,desktop::theme::canvas);
+#ifdef ALPHA_TRACE
+    if(probe::experiment=="no-chrome")return;
+#endif
     if(!_desktop || _closed)return;
     auto& b=*_browser;
     const auto& l=_layout;

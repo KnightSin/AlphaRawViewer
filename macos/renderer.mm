@@ -119,6 +119,21 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     }
     [encoder endEncoding];
     PROBE_TIME(encoding);
+#ifdef ALPHA_TRACE
+    if(drawable){
+        ++probe::issued;
+        [cmd addScheduledHandler:^(id<MTLCommandBuffer>){++probe::scheduled;}];
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer>){++probe::completed;}];
+        [drawable addPresentedHandler:^(id<MTLDrawable>){++probe::presented;}];
+        if(drawable.layer.presentsWithTransaction){
+            [cmd commit];[cmd waitUntilScheduled];
+            PROBE_TIME(present);
+            [drawable present];
+            PROBE_TIME(commit);
+            return true;
+        }
+    }
+#endif
     if(drawable)[cmd presentDrawable:drawable];
     else if(target.storageMode==MTLStorageModeManaged) {
         auto sync=[cmd blitCommandEncoder];
@@ -127,6 +142,9 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     }
     PROBE_TIME(present);
     [cmd commit];
+#ifdef ALPHA_TRACE
+    if(drawable && probe::experiment=="complete")[cmd waitUntilCompleted];
+#endif
     PROBE_TIME(commit);
     if(drawable)return true;
     [cmd waitUntilCompleted];

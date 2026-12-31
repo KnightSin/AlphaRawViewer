@@ -6,8 +6,18 @@
 namespace probe {
 using namespace c2;
 using Time=Clock::time_point;
+inline std::string_view experiment;
+inline std::atomic<int> completed{0},presented{0},scheduled{0};
+inline int issued=0,blanks=0,missed=0;
+struct Counts {
+    int issued,scheduled,completed,presented,blanks,missed;
+};
+inline Counts counts(){
+    return {issued,scheduled.load(),completed.load(),presented.load(),blanks,missed};
+}
 struct Stages {
     Time begin{},drawable{},allocation{},upload{},mipmaps{},encoding{},present{},commit{};
+    Counts before{},after{};
 };
 inline Stages stage;
 struct Sample {
@@ -20,7 +30,7 @@ inline double duration(Time a,Time b){
     return std::chrono::duration<double,std::milli>(b-a).count();
 }
 inline void report(Time launch){
-    std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit\n";
+    std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit issued scheduled completed shown blanks missed scheduled_after completed_after shown_after\n";
     for(auto& s:samples){
         if(!s.index)continue;
         auto& d=s.draw;
@@ -32,6 +42,9 @@ inline void report(Time launch){
             std::cout<<" "<<duration(start,end);
             start=end;
         }
+        auto a=d.before,b=d.after;
+        for(int n:{a.issued,a.scheduled,a.completed,a.presented,a.blanks,a.missed,b.scheduled,b.completed,b.presented})
+            std::cout<<" "<<n;
         std::cout<<"\n";
     }
 }
