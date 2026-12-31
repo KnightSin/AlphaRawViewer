@@ -1,5 +1,9 @@
 #include "renderer.hpp"
 #include "perf/trace.hpp"
+#ifdef ALPHA_TRACE
+#import <QuartzCore/CAMediaTimingFunction.h>
+#import <QuartzCore/CABase.h>
+#endif
 using namespace c2;
 namespace alpha {
 namespace {
@@ -80,6 +84,19 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     if(!target || (grade && !uploadGrade(*grade)))return false;
     auto cmd=[queue_ commandBuffer];
     if(!cmd)return false;
+#ifdef ALPHA_TRACE
+    auto mode=probe::experiment;
+    bool direct=mode=="ordered" || mode=="composed" || mode=="manual";
+    auto visible=target;
+    if(drawable && mode=="offscreen"){
+        auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+            width:target.width height:target.height mipmapped:NO];
+        d.storageMode=MTLStorageModePrivate;d.usage=MTLTextureUsageRenderTarget;
+        target=[device_ newTextureWithDescriptor:d];
+    }
+    if(drawable && mode=="bare")clear();
+    else
+#endif
     if(!frame)clear();
     else if(frame->serial!=serial_){
         if(frame->w>16384 || frame->h>16384)return false;
@@ -87,18 +104,44 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
             width:frame->w height:frame->h mipmapped:YES];
         desc.storageMode=[device_ supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
         desc.usage=MTLTextureUsageShaderRead;
+#ifdef ALPHA_TRACE
+        if(mode=="private")desc.storageMode=MTLStorageModePrivate;
+        if(mode=="linear")desc.mipmapLevelCount=1;
+        if(mode=="unoptimized")desc.allowGPUOptimizedContents=NO;
+        if(mode=="writebuffer")desc.cpuCacheMode=MTLCPUCacheModeWriteCombined;
+#endif
         auto texture=[device_ newTextureWithDescriptor:desc];
         PROBE_TIME(allocation);
         if(!texture)return false;
+#ifdef ALPHA_TRACE
+        if(mode=="private" || mode=="transfer"){
+            auto source=[device_ newBufferWithBytes:frame->pixels.data() length:size_t(frame->w)*frame->h*4
+                    options:MTLResourceStorageModeShared];
+            auto upload=[cmd blitCommandEncoder];
+            [upload copyFromBuffer:source sourceOffset:0 sourceBytesPerRow:size_t(frame->w)*4
+                sourceBytesPerImage:size_t(frame->w)*4*frame->h sourceSize:MTLSizeMake(frame->w,frame->h,1)
+                toTexture:texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+            [upload endEncoding];
+        }else
+#endif
         [texture replaceRegion:MTLRegionMake2D(0,0,frame->w,frame->h) mipmapLevel:0
                      withBytes:frame->pixels.data() bytesPerRow:size_t(frame->w)*4];
         PROBE_TIME(upload);
         auto blit=[cmd blitCommandEncoder];
         if(!blit)return false;
+#ifdef ALPHA_TRACE
+        if(mode!="linear")
+#endif
         [blit generateMipmapsForTexture:texture];
         [blit endEncoding];
         image_=texture;
         serial_=frame->serial;
+#ifdef ALPHA_TRACE
+        if(mode=="split"){
+            [cmd commit];
+            cmd=[queue_ commandBuffer];
+        }
+#endif
         PROBE_TIME(mipmaps);
     }
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
@@ -118,6 +161,13 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
         [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     }
     [encoder endEncoding];
+#ifdef ALPHA_TRACE
+    if(drawable && mode=="offscreen"){
+        auto copy=[cmd blitCommandEncoder];
+        [copy copyFromTexture:target toTexture:visible];
+        [copy endEncoding];
+    }
+#endif
     PROBE_TIME(encoding);
 #ifdef ALPHA_TRACE
     if(drawable){
@@ -125,6 +175,12 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
         auto stamp=c2::Clock::now();
         if(size_t(i)<probe::commands.size()){
             probe::commands[i].submit=stamp;
+            const auto media=CACurrentMediaTime();
+            [drawable addPresentedHandler:^(id<MTLDrawable> shown){
+                auto& sample=probe::commands[i];
+                sample.presented=shown.presentedTime>0?1000.*(shown.presentedTime-media):0.;
+                sample.callback=probe::duration(stamp,c2::Clock::now());
+            }];
             [cmd addScheduledHandler:^(id<MTLCommandBuffer>){
                 probe::commands[i].scheduled=probe::duration(stamp,c2::Clock::now());
             }];
@@ -141,6 +197,10 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
         }];
     }
 #endif
+#ifdef ALPHA_TRACE
+    if(direct){}
+    else
+#endif
     if(drawable)[cmd presentDrawable:drawable];
     else if(target.storageMode==MTLStorageModeManaged) {
         auto sync=[cmd blitCommandEncoder];
@@ -149,6 +209,9 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     }
     PROBE_TIME(present);
     [cmd commit];
+#ifdef ALPHA_TRACE
+    if(direct && drawable){[cmd waitUntilScheduled];[drawable present];}
+#endif
     PROBE_TIME(commit);
     if(drawable)return true;
     [cmd waitUntilCompleted];

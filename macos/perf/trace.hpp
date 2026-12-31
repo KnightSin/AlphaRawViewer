@@ -13,7 +13,7 @@ inline std::string_view experiment;
 // Keep only scalars here, never references to command buffers or drawables.
 struct Command {
     Time submit{};
-    std::atomic<double> scheduled{-1},completed{-1},gpu{-1};
+    std::atomic<double> scheduled{-1},completed{-1},gpu{-1},presented{-1},callback{-1};
     std::atomic<int> success{-1};
 };
 inline std::array<Command,16> commands{};
@@ -48,13 +48,13 @@ inline void report(Time launch){
         }
         std::cout<<" "<<d.submitted<<" "<<d.finished<<" "<<d.after<<"\n";
     }
-    std::cout<<"BUFFER ordinal from_launch scheduled_ms completed_ms gpu_ms ok\n";
+    std::cout<<"BUFFER ordinal from_launch scheduled_ms completed_ms gpu_ms presented_ms callback_ms ok\n";
     int ordinal=0;
     for(auto& c:commands){
         if(!c.submit.time_since_epoch().count())break;
         std::cout<<"BUFFER "<<++ordinal<<" "<<duration(launch,c.submit)
                  <<" "<<c.scheduled.load()<<" "<<c.completed.load()<<" "<<c.gpu.load()
-                 <<" "<<c.success.load()<<"\n";
+                 <<" "<<c.presented.load()<<" "<<c.callback.load()<<" "<<c.success.load()<<"\n";
     }
 }
 } // namespace probe

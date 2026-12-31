@@ -100,26 +100,10 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
     auto rect=NSMakeRect(0,0,1366,768);
     _window=[[PerformanceWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled
                                                    backing:NSBackingStoreBuffered defer:NO];
-#ifdef ALPHA_TRACE
-    if(probe::experiment=="srgb")_window.colorSpace=NSColorSpace.sRGBColorSpace;
-    if(probe::experiment=="plain"){
-        _window.hasShadow=NO;_window.animationBehavior=NSWindowAnimationBehaviorNone;
-    }
-    if(probe::experiment=="title" || probe::experiment=="datalayer"){
-        _window.titlebarAppearsTransparent=YES;
-        _window.backgroundColor=ui::color(desktop::theme::top);
-        _window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-        [_window center];
-    }
-    if(probe::experiment=="background")_window.sharingType=NSWindowSharingNone;
-#endif
     _viewer=[[PerformanceViewer alloc] initWithFrame:rect];
     _window.contentView=_viewer;
     [_window makeFirstResponder:_viewer];
     [_window makeKeyAndOrderFront:nil];
-#ifdef ALPHA_TRACE
-    if(probe::experiment!="noactivate")
-#endif
     [NSApp activate];
     auto size=_viewer.bounds.size;
     std::cout<<"Adapter "<<device.name.UTF8String<<" viewport "<<size.width<<" x "<<size.height
