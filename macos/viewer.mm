@@ -233,6 +233,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     std::unique_ptr<Browser> _browser;
     std::unique_ptr<desktop::PhotoView> _desktop;
     ui::WindowBacking _backing;
+    NSUInteger _backingVersion;
     NSMutableDictionary<NSNumber*,ARButton*>* _actions;
     ARFocus* _focusLayer;
     ARFocus* _peerFocusLayer;
@@ -454,6 +455,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto& frame=peer?_peerFrame:_frame;
     if(!renderer || !frame || (peer && !_browser->split()))return;
 #ifdef ALPHA_TRACE
+    probe::stage.updates=_backingVersion;
+    probe::stage.copies=probe::fallback;
     probe::stage.submitted=probe::issued;
     probe::stage.finished=probe::completed.load();
 #endif
@@ -809,7 +812,15 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto bounds=self.bounds;
     if(_closed || !_desktop || NSIsEmptyRect(bounds))return;
     auto scale=self.window?self.window.backingScaleFactor:self.layer.contentsScale;
-    _backing.update(self.layer,bounds.size,scale,^{[self drawDesktop:bounds];});
+    if(!_backing.update(self.layer,bounds.size,scale,^{[self drawDesktop:bounds];})){
+        NSLog(@"Window redraw failed at %.0f x %.0f",NSWidth(bounds),NSHeight(bounds));
+        return;
+    }
+    ++_backingVersion;
+#ifdef ALPHA_TRACE
+    id content=self.layer.contents;
+    if(content && CFGetTypeID((__bridge CFTypeRef)content)==CGImageGetTypeID())++probe::fallback;
+#endif
 }
 - (void)drawRect:(NSRect)dirty {[self drawDesktop:dirty];}
 - (void)drawDesktop:(NSRect)dirty {
@@ -1719,11 +1730,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto& b=*_browser;
     auto server=self;
     _checking=YES;b.locked=false;
-    auto wait=[&](auto predicate){
+    auto wait=[&](auto predicate,const char* timeout="window timed out waiting for the selected image"){
         auto end=Clock::now()+30s;
         while(!predicate() && Clock::now()<end)
             [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.012]];
-        if(!predicate())throw Problem("window timed out waiting for the selected image");
+        if(!predicate())throw Problem(timeout);
     };
     auto mouse=[&](NSEventType type,NSPoint p,int clicks){
         return [NSEvent mouseEventWithType:type location:[server convertPoint:p toView:nil]
@@ -1756,8 +1767,15 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     };
     auto save=[&](int w,int h,NSString* name){
         [server.window setContentSize:NSMakeSize(w,h)];
+        auto version=_backingVersion;
         [server arrange];
         [server.window displayIfNeeded];
+        if(server.wantsUpdateLayer){
+            // A window display pass can return before the next layer update.
+            // Wait for this capture's repaint, including same-size changes.
+            [server.layer displayIfNeeded];
+            wait([&]{return _backingVersion!=version;},"window timed out waiting for the desktop layer");
+        }
         checkControls();
         auto bounds=server.bounds;
         if(NSWidth(bounds)!=w || NSHeight(bounds)!=h)
@@ -1765,19 +1783,26 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(server.wantsUpdateLayer){
             // Verify the live layer before taking an offscreen composite.
             // A capture alone may cause AppKit to call drawRect: directly.
-            auto content=server.layer.contents;
+            id content=server.layer.contents;
             if(!content)throw Problem("missing window backing");
+            auto validateSize=[&](size_t width,size_t height){
+                auto scale=server.window.backingScaleFactor;
+                if(width!=w*scale || height!=h*scale)
+                    throw Problem(std::format("live backing {}x{} for {}x{} at {}",width,height,w,h,scale));
+            };
             if(CFGetTypeID((__bridge CFTypeRef)content)==IOSurfaceGetTypeID()){
                 auto s=(__bridge IOSurfaceRef)content;
-                auto scale=server.window.backingScaleFactor;
-                if(IOSurfaceGetWidth(s)!=w*scale || IOSurfaceGetHeight(s)!=h*scale ||
-                   IOSurfaceLock(s,kIOSurfaceLockReadOnly,nullptr)!=0)throw Problem("window backing size or lock");
+                validateSize(IOSurfaceGetWidth(s),IOSurfaceGetHeight(s));
+                if(IOSurfaceLock(s,kIOSurfaceLockReadOnly,nullptr)!=0)throw Problem("window backing read lock");
                 auto pixel=*static_cast<const uint32_t*>(IOSurfaceGetBaseAddress(s));
                 IOSurfaceUnlock(s,kIOSurfaceLockReadOnly,nullptr);
                 if(pixel!=(0xff000000u|desktop::theme::top))throw Problem("window backing header color or direction");
                 std::cout<<"Verified live IOSurface "<<w<<" x "<<h<<std::endl;
-            }else if(CFGetTypeID((__bridge CFTypeRef)content)!=CGImageGetTypeID())
-                throw Problem("unknown window backing");
+            }else if(CFGetTypeID((__bridge CFTypeRef)content)==CGImageGetTypeID()){
+                auto image=(__bridge CGImageRef)content;
+                validateSize(CGImageGetWidth(image),CGImageGetHeight(image));
+                std::cout<<"Verified live bitmap "<<w<<" x "<<h<<std::endl;
+            }else throw Problem("unknown window backing");
         }
         _snapshot=[server captureCanvas:NO];
         if(b.split())_peerSnapshot=[server captureCanvas:YES];

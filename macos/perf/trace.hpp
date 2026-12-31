@@ -16,11 +16,12 @@ struct Command {
     std::atomic<int> success{-1};
 };
 inline std::array<Command,16> commands{};
-inline int issued=0;
+inline int issued=0,fallback=0;
 inline std::atomic<int> completed{0};
 struct Stages {
     Time begin{},drawable{},allocation{},upload{},mipmaps{},encoding{},present{},commit{};
     int submitted=0,finished=0,after=0;
+    size_t updates=0,copies=0;
 };
 inline Stages stage;
 struct Sample {
@@ -33,7 +34,7 @@ inline double duration(Time a,Time b){
     return std::chrono::duration<double,std::milli>(b-a).count();
 }
 inline void report(Time launch){
-    std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit submitted completed completed_after\n";
+    std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit submitted completed completed_after updates copies\n";
     for(auto& s:samples){
         if(!s.index)continue;
         auto& d=s.draw;
@@ -45,7 +46,8 @@ inline void report(Time launch){
             std::cout<<" "<<duration(start,end);
             start=end;
         }
-        std::cout<<" "<<d.submitted<<" "<<d.finished<<" "<<d.after<<"\n";
+        std::cout<<" "<<d.submitted<<" "<<d.finished<<" "<<d.after
+                 <<" "<<d.updates<<" "<<d.copies<<"\n";
     }
     std::cout<<"BUFFER ordinal from_launch scheduled_ms completed_ms gpu_ms presented_ms callback_ms ok\n";
     int ordinal=0;
