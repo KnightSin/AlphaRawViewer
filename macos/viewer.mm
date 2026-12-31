@@ -1767,15 +1767,18 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     };
     auto save=[&](int w,int h,NSString* name){
         [server.window setContentSize:NSMakeSize(w,h)];
-        auto version=_backingVersion;
+        auto refresh=[&]{
+            auto version=_backingVersion;
+            server.needsDisplay=YES;
+            [server.window displayIfNeeded];
+            if(server.wantsUpdateLayer){
+                // The window display pass can finish before its layer updates.
+                [server.layer displayIfNeeded];
+                wait([&]{return _backingVersion!=version;},"window timed out waiting for the desktop layer");
+            }
+        };
         [server arrange];
-        [server.window displayIfNeeded];
-        if(server.wantsUpdateLayer){
-            // A window display pass can return before the next layer update.
-            // Wait for this capture's repaint, including same-size changes.
-            [server.layer displayIfNeeded];
-            wait([&]{return _backingVersion!=version;},"window timed out waiting for the desktop layer");
-        }
+        refresh();
         checkControls();
         auto bounds=server.bounds;
         if(NSWidth(bounds)!=w || NSHeight(bounds)!=h)
@@ -1807,9 +1810,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         _snapshot=[server captureCanvas:NO];
         if(b.split())_peerSnapshot=[server captureCanvas:YES];
         _surface.hidden=YES;_peerSurface.hidden=YES;
+        // On a layer-backed capture AppKit can copy the last desktop image
+        // verbatim. Compose the Metal readbacks before asking for that copy.
+        if(server.wantsUpdateLayer && (_snapshot || _peerSnapshot))refresh();
         auto rep=[server bitmapImageRepForCachingDisplayInRect:bounds];
         [server cacheDisplayInRect:bounds toBitmapImageRep:rep];
         _snapshot=_peerSnapshot=nil;
+        if(server.wantsUpdateLayer)server.needsDisplay=YES;
         _surface.hidden=!_renderer || !_frame || b.inGrid();
         _peerSurface.hidden=!b.split() || !_peerRenderer || !_peerFrame;
         auto bytes=[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
