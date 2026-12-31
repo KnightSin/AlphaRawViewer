@@ -11,6 +11,14 @@
 using namespace c2;
 using namespace ui;
 namespace {
+#ifdef ALPHA_TRACE
+bool diagnostic(NSString* label){
+    static auto group=NSProcessInfo.processInfo.environment[@"ALPHA_REVIEW_TRACE"];
+    return [group isEqualToString:label];
+}
+#else
+#define diagnostic(label) false
+#endif
 enum Tool {Folder,File,Refresh,Grid,Single,Compare,Embedded,Raw,Fit,Actual,Minus,Plus,Pin,
            FocusTool,Film,Side,Full,Prev,Next,Welcome,Details,Swap,Promote,ToolCount};
 constexpr auto sizes=std::array{30,30,30,30,30,30,70,70,42,50,26,26,30,30,30,30,30};
@@ -242,6 +250,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         __weak ARViewer* viewer=weak;
         dispatch_async(dispatch_get_main_queue(),^{
             *queued=false;
+            if(diagnostic(@"unchanged") && viewer->_frame && viewer->_frame==viewer->_browser->visible().frame)return;
             // Keep thumbnail and primary-frame updates in the same AppKit
             // display pass. Strip-only invalidations during startup can stall
             // the first few Metal drawables. setPhoto skips unchanged frames.
@@ -711,11 +720,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             if(!p && !_scanning)text(b.total()?@"点击「全部」清除筛选，或按 ⌘L 暂停筛选":@"将 RAW、JPEG 或文件夹拖到此处",rect(40,y-14,w-80,24),12,0x9faabd,NSTextAlignmentCenter);
         }
     }
-    if(NSIntersectsRect(dirty,l.panel)){
+    if(!diagnostic(@"blank-panel") && NSIntersectsRect(dirty,l.panel)){
         ui::panel(l,p,_frame,_histogram,b);
     }
-    if(NSIntersectsRect(dirty,l.filters))[_controls drawStrip:l browser:b];
-    if(NSIntersectsRect(dirty,l.strip))ui::film(l,b);
+    if(!diagnostic(@"blank-bar") && NSIntersectsRect(dirty,l.filters))[_controls drawStrip:l browser:b];
+    if(!diagnostic(@"blank-film") && NSIntersectsRect(dirty,l.strip))ui::film(l,b);
     if(NSIntersectsRect(dirty,l.footer)){
         auto y=l.footer.origin.y;
         fill(l.footer,0x12151a);fill(rect(0,y,width,1),0x2a303b);
@@ -1597,7 +1606,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(b.count()!=1 || b.total()!=24 || b.current()->path!=rawPath)throw Problem("filter paired original");
         key(' ',NSEventModifierFlagShift);ready();
         if(b.inGrid() || !b.showingJpeg() || b.display()->path!=jpgPath)throw Problem("switch companion");
-        key('p');key('5');key('8');idle();check(0,{5,3,1});
+        key('p');key('5');key('8');
+        if(!_saving || [self mayLeave])throw Problem("pending XMP close guard");
+        idle();check(0,{5,3,1});
         if(b.review(b.display()).tags!=alpha::Tags{})throw Problem("independent JPEG mark");
         save(1366,768,@"paired-jpeg.png");
         key(' ',NSEventModifierFlagShift);ready();
@@ -1664,7 +1675,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(_controls->buttons[QuickMark].hidden || !_controls->buttons[Keep].hidden)
             throw Problem("compact marking menu");
         save(720,510,@"marks-compact.png");
-        key('p',NSEventModifierFlagShift);
+        key('p',NSEventModifierFlagCapsLock|NSEventModifierFlagShift);
+        if(b.index()!=0)throw Problem("shift must invert caps lock");
+        key('p',NSEventModifierFlagCapsLock);
         if(b.index()!=1)throw Problem("advance on unchanged flag");
         key('u',NSEventModifierFlagShift);idle();
         if(b.index()!=2)throw Problem("advance after marking");
@@ -1680,6 +1693,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         check(0,{5,3,1});check(1,{2,1,-1});
         for(int i=2;i<=4;++i)check(i,{4,3,1});
         check(5,{});
+        key('a',NSEventModifierFlagCommand|NSEventModifierFlagOption);
+        if(b.selectedCount()!=4 || !b.picked(0) || b.picked(1))throw Problem("flagged selection");
+        key('a',NSEventModifierFlagCommand);
+        key('d',NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift);
+        if(b.selectedCount()!=4 || b.picked(1))throw Problem("reduce to flagged");
+        key('d',NSEventModifierFlagCommand|NSEventModifierFlagShift);
+        if(b.selectedCount()!=1)throw Problem("primary only");
         for(int w:{720,821,822,929,930,1019,1020,1060,1138,1239,1240,1366}){
             [server.window setContentSize:NSMakeSize(w,510)];[server arrange];
             checkControls();
@@ -1694,6 +1714,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(!b.showingJpeg() || b.current()->path!=rawPath || b.display()->path!=jpgPath)
             throw Problem("direct companion open");
         check(b.index(),{5,3,1});
+        // Only publish the tiny synthetic sidecar created by this check.
+        Input packet(gallery/"Nikon-01.xmp");
+        if(packet.version().size>4096)throw Problem("unexpected synthetic sidecar size");
+        constexpr char digits[]="0123456789abcdef";
+        std::cout<<"INTEROP-APP ";
+        for(auto byte:packet.read(0,size_t(packet.version().size)))
+            std::cout<<digits[byte>>4]<<digits[byte&15];
+        std::cout<<std::endl;
         std::cout<<"PASS paired JPEG switch, shared RAW marks, matched filter, unchanged originals"<<std::endl;
         std::cout<<"PASS AppKit flags, stars, colors, grid/film/pair scope, filter/search, undo, XMP reopen"<<std::endl;
         std::cout<<"PASS grid, selection, scroll, dual Metal comparison, side activation, linked zoom and pan, promotion, exit"<<std::endl;

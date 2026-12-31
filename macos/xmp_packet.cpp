@@ -229,7 +229,12 @@ std::string patchTags(std::string xml,const Tags& desired,Field field){
         auto& prefix=packet.prefix[key/2];
         if(prefix.empty()){
             prefix=key/2?"xmpDM":"xmp";
-            while(xml.find("xmlns:"+prefix)!=xml.npos)prefix="arv"+prefix;
+            // Keep the stock Windows writer's namespace spelling when
+            // a flag is written first (xmlns:xmpDM precedes xmlns:xmp).
+            if(xml.find("xmlns:"+prefix)!=xml.npos){
+                prefix="c2"+prefix;
+                while(xml.find("xmlns:"+prefix)!=xml.npos)prefix+='x';
+            }
             attrs+=" xmlns:"+prefix+"=\""+std::string(domains[key/2])+"\"";
         }
         attrs+=" "+prefix+":"+std::string(names[key])+"=\""+escaped(value)+"\"";

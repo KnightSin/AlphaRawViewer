@@ -2,6 +2,7 @@
 #include "../tests/check.hpp"
 #include <fstream>
 #include <unistd.h>
+#include <sys/xattr.h>
 
 using namespace test;
 using namespace alpha;
@@ -87,9 +88,16 @@ void files(){
     auto xml=readFile(path);
     CHECK(readTags(xml).rating==5);
     // A different field has changed externally since the view was scanned.
+    constexpr char attr[]="org.alpharawviewer.test";
+    CHECK(::setxattr(path.c_str(),attr,"keep",4,0,0)==0);
+    fs::permissions(path,fs::perms::owner_read|fs::perms::owner_write|fs::perms::group_read);
+    auto mode=fs::status(path).permissions();
     auto flag=save(Field::Flag,{},Tags{-2,1});
     if(!flag.problem.empty())throw Problem(flag.problem);
     CHECK(flag.actual==Tags{5,1,{}});
+    char stored[4]{};
+    CHECK(::getxattr(path.c_str(),attr,stored,sizeof(stored),0,0)==4 && std::string_view(stored,4)=="keep");
+    CHECK(fs::status(path).permissions()==mode);
     auto outcome=save(Field::Color,{},Tags{-2,0,"绿色"});
     CHECK(outcome.problem.empty() && outcome.actual==Tags{5,1,"绿色"});
     list.add(path,true);

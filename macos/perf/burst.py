@@ -48,7 +48,8 @@ def main():
     variants = [("trace", current)] if probes else [("baseline", Path(sys.argv[4])), ("optimized", current)]
     rounds = 6
     if probes:
-        groups = ("review", "no-buttons", "no-search", "no-review", "flatten", "no-bar", "no-strip", "no-panel")
+        groups = ("review", "no-bar", "short-bare", "taller", "narrower", "blank-bar",
+                  "blank-panel", "blank-film", "unchanged", "no-animation")
         variants = [(group, current) for group in groups]
         rounds = 3
     dest.mkdir(parents=True, exist_ok=True)
@@ -68,6 +69,7 @@ def main():
                     os.environ["ALPHA_REVIEW_TRACE"] = label
                 adapter, summary, keys, trace = capture(exe, roll, scratch)
                 adapters.add(adapter)
+                if probes and n == 0: print("LAYOUT", label, adapter)
                 if writer is None:
                     writer = csv.DictWriter(g, fieldnames=["variant", "round", *summary])
                     writer.writeheader()
@@ -83,7 +85,7 @@ def main():
                 points.writerow([label, n+1, *keys])
                 f.flush()
                 g.flush()
-    if len(adapters) != 1:
+    if not probes and len(adapters) != 1:
         raise ValueError("different adapters or window sizes")
     (dest/"host.txt").write_text("\n".join([host, *adapters, os.environ.get("GITHUB_SHA", "local")])+"\n")
     for label, rows in results.items():

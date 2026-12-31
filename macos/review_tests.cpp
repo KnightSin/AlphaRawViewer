@@ -1,5 +1,7 @@
 #include "browser.hpp"
 #include "../tests/check.hpp"
+#include <fstream>
+#include <unistd.h>
 
 using namespace test;
 using namespace alpha;
@@ -17,15 +19,29 @@ void done(Browser& b,Changes c){
     b.complete(*c,results);
 }
 void largeSelection(){
-    // Directory-sized bookkeeping test. All photos are synthetic and no
-    // sidecar writes are submitted. Verify membership by file identity.
+    // 10k virtual catalog entries. The 1666 eligible records have actual
+    // XMPs and tiny stand-ins for originals in an isolated test directory.
+    auto dir=fs::temp_directory_path()/std::format("alpha-review-{}-{}",getpid(),Clock::now().time_since_epoch().count());
+    CHECK(fs::create_directory(dir));
+    Tags before{5,1,"Red"};
+    std::string packet;
+    for(auto field:{Field::Stars,Field::Flag,Field::Color})packet=patchTags(packet,before,field);
+    Sidecars sidecars;
     Browser b([]{});
     b.sizeGrid(1082,650);
     std::vector<PhotoPtr> files;
     for(int i=0;i<10000;++i){
-        auto p=photo(std::format("Frame-{:05}.NEF",i));
+        auto p=std::make_shared<Photo>(*photo(std::format("Frame-{:05}.NEF",i)));
+        p->path=dir/p->path;
+        if(i%6==5){
+            auto path=fs::path(p->path).replace_extension(".xmp");
+            std::ofstream(p->path,std::ios::binary)<<"synthetic file "<<i;
+            std::ofstream(path,std::ios::binary)<<packet;
+            p->file=Input(p->path).version();
+            sidecars.add(p->path,false);sidecars.add(path,true);
+            b.load(p,sidecars.read(*p));
+        }else b.load(p,{{i%6,i%3-1,i%2?"Red":"蓝色"}});
         files.push_back(p);
-        b.load(p,{{i%6,i%3-1,i%2?"Red":"蓝色"}});
     }
     b.append(files);b.finishScan();b.mode(Mode::Grid);
     b.pick(Pick::All);
@@ -37,9 +53,34 @@ void largeSelection(){
     CHECK(b.at(0)==files[5] && b.at(1665)==files[9995]);
     auto action=b.edit(Field::Flag,-1);
     CHECK(action && action->edits.size()==1666 && b.count()==0 && !b.canEdit());
-    done(b,action);
+    auto persist=[&](Changes op){
+        CHECK(op && op->edits.size()==1666);
+        auto begin=Clock::now();
+        std::vector<Outcome> results;
+        for(auto& edit:op->edits){
+            results.push_back(saveTags(edit,op->field));
+            if(!results.back().problem.empty())throw Problem(results.back().problem);
+        }
+        b.complete(*op,results);
+        double ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+        for(auto& edit:op->edits){
+            auto entry=sidecars.read(*edit.photo);
+            if(!entry.problem.empty() || entry.tags!=edit.after || Input(edit.photo->path).version()!=edit.photo->file)
+                throw Problem("XMP batch did not round-trip, or original changed");
+        }
+        return ms;
+    };
+    auto saving=persist(action);
     CHECK(b.review(files[4]).tags.flag==0 && b.review(files[5]).tags.flag==-1);
-    done(b,b.history(false));
+    auto undoing=persist(b.history(false));
+    for(auto& edit:action->edits){
+        std::ifstream in(edit.sidecar,std::ios::binary);
+        if(std::string(std::istreambuf_iterator<char>(in),{})!=packet)
+            throw Problem("undo did not restore the complete original XMP");
+    }
+    CHECK(!fs::exists(dir/"Frame-00004.xmp"));
+    std::cout<<"PASS 1666 XMP writes and 1666 undos, exact bytes restored, originals unchanged, save ms "
+             <<saving<<", undo ms "<<undoing<<std::endl;
     CHECK(b.count()==1666 && b.review(files[5]).tags.flag==1 && b.review(files[9995]).tags.flag==1);
     f.query=L"frame-000";b.filter(f);
     CHECK(b.count()==16 && b.total()==10000);
