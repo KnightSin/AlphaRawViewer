@@ -15,7 +15,7 @@
 | 恢复适应窗口 | ⌘0 或 Esc |
 | 连续对比同一位置 | K 开关保留倍率与相对位置，默认切图恢复适应窗口 |
 | 查看相机记录的焦点 | J 放大到焦点，再按恢复。需要照片含可读的焦点信息 |
-| 机内预览 / RAW 显影 | D 切换。连续翻片先显示快速预览，停留约 70 毫秒后请求全尺寸预览。缺少全尺寸预览时放大会自动显影 |
+| 机内预览 / RAW 显影 | D 切换。翻片先显示快速预览。普通选片停留约 70 毫秒，打开目录或快速连翻时停留约 180 毫秒，再请求全尺寸预览。主动放大可立即请求细节。缺少全尺寸预览时放大会自动显影 |
 | 胶片带、信息栏、全屏 | B / I 分别切换，Tab 同时切换。F、回车或 ⌃⌘F 切换全屏，F5 刷新 |
 
 AppKit 窗口使用 Metal 绘制主图。软件绘制时，右下角会标明当前绘制方式。窄窗口会自动隐藏右栏，矮窗口会隐藏胶片带。直方图基于当前预览采样，仅供参考。
@@ -61,9 +61,11 @@ mkdir -p "$work/ui"
 
 ## 云端构建
 
-两个工作流只在推送到 `macos` 时触发，复用[同一份构建脚本](../.github/workflows/macos-target.yml)。
+两个 macOS 构建工作流只在推送到 `macos` 时触发，复用[同一份构建脚本](../.github/workflows/macos-target.yml)。
 
 - [macOS](../.github/workflows/macos.yml) 在 Intel Mac 上运行全部测试，同时交叉编译 arm64 并用 `lipo` 核对测试程序和 LibRaw 动态库的架构。
 - [macOS Apple Silicon](../.github/workflows/macos-arm64.yml) 独立排队，在 ARM64 主机上原生编译和执行相同测试。交叉编译成功只能证明可以构建，原生运行结果请看这个工作流。
 
 两个原生任务会校验应用签名与依赖，解压预览包并启动应用做窗口测试。测试向查看器发送按键，核对当前帧和缩放状态，并检查重新打开照片时旧扫描的取消。报告保存 7 天，含 JUnit 和三种窗口尺寸的 PNG。有 Metal 设备时，窗口必须成功提交绘制帧。截图从相同的 Metal 渲染流程回读图像，与 AppKit 窗口控件合成，包含适应窗口和 100% 两档。预览 ZIP 保存 14 天。只使用上面两张公开样片，不上传 RAW 文件，也不创建正式 Release。
+
+性能测试独立于常规功能检查。详见[基准与复现步骤](https://github.com/KnightSin/AlphaRawViewer/blob/macos/macos/perf/README.md)和[与 Windows 3.2.0 的对照报告](https://github.com/KnightSin/AlphaRawViewer/tree/macos/docs/benchmarks/macos-3.2.0)。

@@ -2,7 +2,7 @@
 
 只在 `macos` 分支上运行。工作流读取推送中最后一条提交说明。
 
-- `[perf]` 在两台原生 Mac 上分别构建当前查看器和固定的 [优化前版本](https://github.com/KnightSin/AlphaRawViewer/commit/a4ebdc0d48d3846f9cb5d748d9fa5167de22e488)。同一任务内共用编译器、解码库、样片、测量代码和窗口尺寸。两版的窗口、浏览、绘制与队列代码来自各自源树。
+- `[perf]` 在两台原生 Mac 上分别构建当前查看器和固定的 [优化前版本](https://github.com/KnightSin/AlphaRawViewer/commit/a4ebdc0d48d3846f9cb5d748d9fa5167de22e488)。同一任务内共用编译器、编译选项、可执行文件名、解码库、样片、测量代码和窗口尺寸。两版的窗口、浏览、绘制与队列代码来自各自源树。
 - `[perf-win]` 另开 Windows 任务，取出 [Windows 3.2.0](https://github.com/KnightSin/AlphaRawViewer/tree/82318dd7ef9ce568b46dbe3c40ee16b6cdeb4e8d)，仅在一次性检出目录中给 CMake 添加测试目标，链接原版 `c2host`。Windows 程序源码、发布流程和用户数据保持原样。
 - 两个标记可同时使用。交叉编译只核对产物，无运行成绩。普通提交继续跑功能测试。测试程序与测量开关不进入分发的应用。
 
@@ -29,4 +29,8 @@
 python3 macos/perf/report.py results perf-arm64 perf-x86_64 perf-windows
 ```
 
-每轮按排序后第 ⌈n × p⌉ 个观测取分位数。报告按六个轮次的中位数汇总，超时次数按六轮求和。首段 `forward` 有 35 次，`return` 包含接下来的 105 次。查看 `trials.csv` 中每轮的峰值与总体用时，或在 `nav.csv` 和 `decode.csv` 中按操作序号复核延迟。
+每轮按排序后第 ⌈n × p⌉ 个观测取分位数。报告按六个轮次的中位数汇总，超过 16.667 ms 的次数按六轮求和。首段 `forward` 有 35 次，`return` 包含接下来的 105 次。查看 `trials.csv` 中每轮的峰值与总体用时，或在 `nav.csv` 和 `decode.csv` 中按操作序号复核延迟。
+
+Mac 还记录快速预览和全尺寸预览的解码启动次数，以及初始照片就绪后 Metal 的提交总数。每轮日志中的 `Longest key` 给出最慢一次的方向键序号、主线程排队、事件处理、等待绘制和绘制提交耗时。日志用于定位停顿，计时边界与跨平台总延迟有少量差异。单次超出 5 秒或测试缺帧会令任务失败。
+
+[本轮对照结果及逐次记录](../../docs/benchmarks/macos-3.2.0/README.md)
