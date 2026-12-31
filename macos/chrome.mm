@@ -107,7 +107,38 @@ NSRect Layout::pane(bool left) const{
     return NSInsetRect(rect(left?0:half+1,NSMinY(canvas),left?half-1:NSWidth(canvas)-half-1,
                             NSHeight(canvas)),paneInset,paneInset);
 }
-Painter::Painter():context_(NSGraphicsContext.currentContext.CGContext){}
+Painter::Painter():context_(NSGraphicsContext.currentContext.CGContext){
+#ifdef ALPHA_TRACE
+    const auto mode=probe::experiment;
+    if(mode=="alpha" || mode=="gray" || mode=="rgba" || mode=="tiny"){
+        static uint32_t pixels[1440*900]{};
+        static CGContextRef ctx=[mode](){
+            auto kind=mode=="rgba" ? kCGImageAlphaPremultipliedLast:
+                mode=="gray"?kCGImageAlphaNone:kCGImageAlphaOnly;
+            CGColorSpaceRef cs=mode=="rgba"?CGColorSpaceCreateWithName(kCGColorSpaceSRGB):
+                mode=="gray"?CGColorSpaceCreateDeviceGray():nullptr;
+            auto side=mode=="tiny"?48:1440;
+            auto c=CGBitmapContextCreate(pixels,side,mode=="tiny"?48:900,8,side*(mode=="rgba"?4:1),cs,kind);
+            if(cs)CGColorSpaceRelease(cs);
+            return c;
+        }();
+        if(!ctx)throw Problem("scratch drawing");
+        context_=ctx;
+    }
+    static bool once=false;
+    if(!once){
+        once=true;
+        if(mode=="one-rect")CGContextFillRect(context_,CGRectMake(10,10,20,20));
+        if(mode=="one-line"){
+            CGContextMoveToPoint(context_,1,1);CGContextAddLineToPoint(context_,24,17);
+            CGContextStrokePath(context_);
+        }
+        if(mode=="one-round"){
+            rounded(context_,{10,10,45,30},5);CGContextFillPath(context_);
+        }
+    }
+#endif
+}
 void Painter::clip(Box b){
     CGContextSaveGState(context_);
     CGContextClipToRect(context_,rect(b));
@@ -115,7 +146,14 @@ void Painter::clip(Box b){
 void Painter::unclip(){CGContextRestoreGState(context_);}
 void Painter::fill(Box b,unsigned c,float radius,float alpha){
 #ifdef ALPHA_TRACE
-    if(probe::skip())return;
+    auto mode=probe::experiment;
+    if(mode=="no-shapes" || mode.starts_with("one-"))return;
+    if(mode=="solid" || mode=="squares" || mode=="ellipses" || mode=="lines"){
+        if(mode=="solid"||mode=="squares"){
+            paintColor(context_,c,alpha,false);CGContextFillRect(context_,rect(b));
+        }
+        return;
+    }
 #endif
     if(!b.valid())return;
     paintColor(context_,c,alpha,false);
@@ -124,7 +162,14 @@ void Painter::fill(Box b,unsigned c,float radius,float alpha){
 }
 void Painter::stroke(Box b,unsigned c,float width,float radius,float alpha){
 #ifdef ALPHA_TRACE
-    if(probe::skip())return;
+    auto mode=probe::experiment;
+    if(mode=="no-shapes" || mode.starts_with("one-"))return;
+    if(mode=="solid" || mode=="squares" || mode=="ellipses" || mode=="lines"){
+        if(mode=="squares"){
+            paintColor(context_,c,alpha,true);CGContextStrokeRectWithWidth(context_,rect(b),width);
+        }
+        return;
+    }
 #endif
     if(!b.valid())return;
     paintColor(context_,c,alpha,true);
@@ -134,7 +179,16 @@ void Painter::stroke(Box b,unsigned c,float width,float radius,float alpha){
 }
 void Painter::line(float x,float y,float x2,float y2,unsigned c,float width,float alpha){
 #ifdef ALPHA_TRACE
-    if(probe::skip())return;
+    auto mode=probe::experiment;
+    if(mode=="no-shapes" || mode.starts_with("one-"))return;
+    if(mode=="solid" || mode=="squares" || mode=="ellipses" || mode=="lines"){
+        if(mode=="lines"){
+            paintColor(context_,c,alpha,true);CGContextSetLineWidth(context_,width);
+            CGPoint p[]={{x,y},{x2,y2}};
+            CGContextStrokeLineSegments(context_,p,2);
+        }
+        return;
+    }
 #endif
     paintColor(context_,c,alpha,true);
     CGContextSetLineWidth(context_,width);
@@ -144,7 +198,17 @@ void Painter::line(float x,float y,float x2,float y2,unsigned c,float width,floa
 }
 void Painter::circle(float x,float y,float radius,unsigned c,float width,float alpha){
 #ifdef ALPHA_TRACE
-    if(probe::skip())return;
+    auto mode=probe::experiment;
+    if(mode=="no-shapes" || mode.starts_with("one-"))return;
+    if(mode=="solid" || mode=="squares" || mode=="ellipses" || mode=="lines"){
+        if(mode=="ellipses"){
+            auto r=rect(x-radius,y-radius,radius*2,radius*2);
+            paintColor(context_,c,alpha,width>0);
+            if(width>0){CGContextSetLineWidth(context_,width);CGContextStrokeEllipseInRect(context_,r);}
+            else CGContextFillEllipseInRect(context_,r);
+        }
+        return;
+    }
 #endif
     auto b=rect(x-radius,y-radius,radius*2,radius*2);
     paintColor(context_,c,alpha,width>0);
@@ -155,7 +219,12 @@ void Painter::circle(float x,float y,float radius,unsigned c,float width,float a
 }
 void Painter::path(std::span<const desktop::Vec> points,unsigned c,float width,float alpha,bool closed){
 #ifdef ALPHA_TRACE
-    if(probe::skip())return;
+    auto mode=probe::experiment;
+    if(mode=="no-shapes" || mode.starts_with("one-"))return;
+    if(mode=="solid" || mode=="squares" || mode=="ellipses" || mode=="lines"){
+
+        return;
+    }
 #endif
     if(points.size()<2)return;
     paintColor(context_,c,alpha,width>0);

@@ -89,9 +89,9 @@ def main():
     probes = len(sys.argv) == 4
     variants = [("trace", current)] if probes else [("baseline", Path(sys.argv[4])), ("optimized", current)]
     if probes:
-        variants = [(case,current) for case in ["trace","empty","clear","blit","picture","full","sync","no-before","after-submit","after-complete","before-only"]]
+        variants = [(case,current) for case in ["trace","alpha","gray","rgba","tiny","one-rect","one-line","one-round","solid","squares","ellipses","lines","no-shapes"]]
     base = os.environ.get("ALPHA_BURST_BASE", "")
-    rounds = 4 if probes else 6
+    rounds = 3 if probes else 12 if not probes and base == "88d86b531e79f43648cdf871559d2a29859131db" else 6
     dest.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="burst-", dir=os.environ.get("RUNNER_TEMP")))
     roll, _ = navigation_roll(scratch, samples)

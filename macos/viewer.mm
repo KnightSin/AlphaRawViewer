@@ -465,9 +465,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)setPhoto:(FramePtr)frame {
     if(_frame==frame)return;
     _frame=std::move(frame);
-#ifdef ALPHA_TRACE
-    if(_frame)probe::ready=true;
-#endif
     _desktop->m.frame=_frame;
     _fallback=_renderer?nil:image(_frame,_desktop->m.grade());
     _surface.hidden=!_frame || !_renderer || _browser->inGrid();

@@ -19,14 +19,6 @@ struct Command {
 inline std::array<Command,16> commands{};
 inline int issued=0;
 inline std::atomic<int> completed{0};
-inline std::atomic<double> primerFinished{-1},primerGPU{-1};
-inline bool ready=false;
-inline bool skip(){
-    return (experiment=="no-before" && !ready)
-        || (experiment=="after-submit" && !issued)
-        || (experiment=="after-complete" && !completed.load())
-        || (experiment=="before-only" && issued);
-}
 struct Stages {
     Time begin{},drawable{},allocation{},upload{},mipmaps{},encoding{},present{},commit{};
     int submitted=0,finished=0,after=0;
@@ -56,13 +48,13 @@ inline void report(Time launch){
         }
         std::cout<<" "<<d.submitted<<" "<<d.finished<<" "<<d.after<<"\n";
     }
-    std::cout<<"BUFFER ordinal from_launch scheduled_ms completed_ms gpu_ms primer_ms primer_gpu ok\n";
+    std::cout<<"BUFFER ordinal from_launch scheduled_ms completed_ms gpu_ms ok\n";
     int ordinal=0;
     for(auto& c:commands){
         if(!c.submit.time_since_epoch().count())break;
         std::cout<<"BUFFER "<<++ordinal<<" "<<duration(launch,c.submit)
                  <<" "<<c.scheduled.load()<<" "<<c.completed.load()<<" "<<c.gpu.load()
-                 <<" "<<primerFinished.load()<<" "<<primerGPU.load()<<" "<<c.success.load()<<"\n";
+                 <<" "<<c.success.load()<<"\n";
     }
 }
 } // namespace probe
