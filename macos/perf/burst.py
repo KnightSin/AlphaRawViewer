@@ -11,8 +11,8 @@ import tempfile
 from run import navigation_roll, summarize
 
 
-def capture(exe, mode, roll, scratch):
-    result = subprocess.run([exe, mode, roll, scratch], stdout=subprocess.PIPE,
+def capture(exe, roll, scratch):
+    result = subprocess.run([exe, "nav", roll, scratch], stdout=subprocess.PIPE,
                             text=True, timeout=90, check=True)
     metrics, trace = {}, []
     adapter = None
@@ -33,21 +33,20 @@ def capture(exe, mode, roll, scratch):
     if not adapter or len(keys) != 140 or not all(0 < k <= 5000 for k in keys):
         raise ValueError("incomplete navigation or invalid latency")
     summary = summarize(metrics)
+    if summary["submissions"] < 141 or summary["initial_ms"] <= 0 or summary["elapsed_ms"] < sum(keys)-0.001:
+        raise ValueError("inconsistent timing or missing frame")
     summary.update(slowest=keys.index(max(keys))+1, first10=max(keys[:10]),
                    over250=sum(k > 250 for k in keys))
     return adapter, summary, keys, trace
 
 
 def main():
+    if len(sys.argv) not in (4, 5):
+        sys.exit("burst.py SAMPLES OUTPUT CURRENT [BASELINE]")
     samples, dest, current = map(Path, sys.argv[1:4])
     probes = len(sys.argv) == 4
-    if probes:
-        variants = [(s, current) for s in ("control", "noMip", "noSync", "two", "buttons",
-                                           "visibility", "repaint", "noStrip", "noSidebar")]
-        rounds = 3
-    else:
-        variants = [("baseline", Path(sys.argv[4])), ("optimized", current)]
-        rounds = 6
+    variants = [("trace", current)] if probes else [("baseline", Path(sys.argv[4])), ("optimized", current)]
+    rounds = 6
     dest.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="burst-", dir=os.environ.get("RUNNER_TEMP")))
     roll, _ = navigation_roll(scratch, samples)
@@ -61,7 +60,7 @@ def main():
         writer = None
         for n in range(rounds):
             for label, exe in (variants if n % 2 == 0 else reversed(variants)):
-                adapter, summary, keys, trace = capture(exe, label if probes else "nav", roll, scratch)
+                adapter, summary, keys, trace = capture(exe, roll, scratch)
                 adapters.add(adapter)
                 if writer is None:
                     writer = csv.DictWriter(g, fieldnames=["variant", "round", *summary])
@@ -83,7 +82,7 @@ def main():
     (dest/"host.txt").write_text("\n".join([host, *adapters, os.environ.get("GITHUB_SHA", "local")])+"\n")
     for label, rows in results.items():
         print("MEDIAN", label, {k: round(statistics.median(r[k] for r in rows), 2)
-              for k in ("key_p50", "key_p95", "key_p99", "key_p100", "first10", "elapsed_ms")})
+              for k in ("initial_ms", "key_p50", "key_p95", "key_p99", "key_p100", "first10", "elapsed_ms")})
 
 
 if __name__ == "__main__":

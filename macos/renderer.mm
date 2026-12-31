@@ -42,12 +42,8 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     if(!frame)clear();
     else if(frame->serial!=serial_){
         if(frame->w>16384 || frame->h>16384)return false;
-        bool mipmapped=true;
-#ifdef ALPHA_TRACE
-        mipmapped=probe::mode!="noMip";
-#endif
         auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-            width:frame->w height:frame->h mipmapped:mipmapped];
+            width:frame->w height:frame->h mipmapped:YES];
         desc.storageMode=[device_ supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
         desc.usage=MTLTextureUsageShaderRead;
         auto texture=[device_ newTextureWithDescriptor:desc];
@@ -58,7 +54,7 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
         PROBE_TIME(upload);
         auto blit=[cmd blitCommandEncoder];
         if(!blit)return false;
-        if(mipmapped)[blit generateMipmapsForTexture:texture];
+        [blit generateMipmapsForTexture:texture];
         [blit endEncoding];
         image_=texture;
         serial_=frame->serial;

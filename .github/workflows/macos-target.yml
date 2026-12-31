@@ -37,6 +37,11 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install nasm
+      - name: Check for conflicting benchmark modes
+        if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') && (contains(github.event.head_commit.message, '[perf]') || contains(github.event.head_commit.message, '[trace]')) }}
+        run: |
+          echo "::error::Run [burst] separately from [perf] or [trace]."
+          exit 1
       - name: Fetch unoptimized macOS viewer
         if: ${{ !inputs.cross && contains(github.event.head_commit.message, '[perf]') }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

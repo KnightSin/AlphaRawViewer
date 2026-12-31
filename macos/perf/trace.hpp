@@ -1,15 +1,11 @@
 #pragma once
-#include "core.hpp"
-#include <cstdlib>
-#include <iostream>
-
 #ifdef ALPHA_TRACE
+#include "core.hpp"
+#include <iostream>
 // Main-thread only. These probes are compiled only into the diagnostic driver.
 namespace probe {
 using namespace c2;
-inline std::string_view mode;
 using Time=Clock::time_point;
-inline Time launch;
 struct Stages {
     Time begin{},drawable{},allocation{},upload{},mipmaps{},encoding{},present{},commit{};
 };
@@ -23,7 +19,7 @@ inline std::array<Sample,140> samples{};
 inline double duration(Time a,Time b){
     return std::chrono::duration<double,std::milli>(b-a).count();
 }
-inline void report(){
+inline void report(Time launch){
     std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit\n";
     for(auto& s:samples){
         if(!s.index)continue;

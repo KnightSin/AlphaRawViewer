@@ -7,6 +7,8 @@
 // benchmark switch or an alternate scheduler in the distributed .app.
 namespace {
 std::unique_ptr<perf::Navigation> trial;
+c2::Clock::time_point launch;
+double initialMs=0;
 // Sample on the main thread. Write diagnostics only after the last key.
 struct Timing {
     c2::Clock::time_point posted,received,handled,drawing;
@@ -31,6 +33,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
     if(!trial->started()){
         perf::require(b.count()==perf::count && b.index()==0 &&
                       b.current()->path==trial->expected.front()->path,"initial selection");
+        initialMs=perf::ms(launch);
         trial->start([window](bool forward){
             auto posted=c2::Clock::now();
             dispatch_async(dispatch_get_main_queue(),^{
@@ -54,10 +57,11 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
         if(!trial->presented(b.index(),b.current(),frame,b.images))return;
         std::cout<<std::format("Longest key {}: queue {:.2f}, input {:.2f}, waiting {:.2f}, draw {:.2f} ms\n",
             timing.worstKey,timing.queue,timing.input,timing.waiting,timing.draw);
+        perf::metric("initial_ms",0,initialMs);
         perf::metric("submissions",0,submissions);
         perf::metric("full_starts",0,b.images.starts()[int(c2::Quality::Full)]);
 #ifdef ALPHA_TRACE
-        probe::report();
+        probe::report(launch);
 #endif
         std::cout.flush();
         dispatch_async(dispatch_get_main_queue(),^{[NSApp terminate:nil];});
@@ -153,10 +157,7 @@ int main(int argc,char** argv)try {
         }
         trial=std::make_unique<perf::Navigation>(argv[2]);
         if(mode=="decode"){trial->decodeOnly();return 0;}
-#ifdef ALPHA_TRACE
-        probe::mode=mode;
-        probe::launch=c2::Clock::now();
-#endif
+        launch=c2::Clock::now();
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
