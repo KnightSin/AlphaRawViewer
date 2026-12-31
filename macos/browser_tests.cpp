@@ -75,6 +75,12 @@ void gallery(const fs::path& dir){
     CHECK(b.grid.end()==10000 && b.grid.first()>9950);
     auto t=b.grid.tile(9999);
     CHECK(b.grid.hit(t.cx(),t.cy())==9999);
+    auto gap=b.grid.tile(9998);
+    CHECK(b.grid.hit(gap.x+gap.w+3,gap.cy())==-1);
+    CHECK(b.grid.hit(t.cx(),t.y+t.h+8)==9999);
+    CHECK(b.grid.hit(t.cx(),b.grid.height+1)==-1);
+    auto handle=b.grid.thumb();
+    CHECK(handle.valid() && std::abs(handle.y+handle.h-b.grid.height)<.01);
     b.scrollGrid(0);
     b.select(0);
     b.pick(Pick::Range,12);
@@ -83,6 +89,10 @@ void gallery(const fs::path& dir){
     CHECK(b.selectedCount()==5 && b.picked(4) && !b.picked(5));
     b.pick(Pick::Toggle,0);
     CHECK(b.index()==1 && b.selectedCount()==4);
+    b.pick(Pick::AddRange,8);
+    CHECK(b.selectedCount()==8 && b.picked(8) && b.index()==1);
+    b.pick(Pick::Extend,0);
+    CHECK(b.selectedCount()==2 && b.picked(0) && b.picked(1));
     b.pick(Pick::All);
     CHECK(b.selectedCount()==10000);
     b.pick(Pick::None);
@@ -103,6 +113,7 @@ void gallery(const fs::path& dir){
     CHECK(b.images.starts()[int(Quality::Full)]==starts[int(Quality::Full)]);
     CHECK(b.mode(Mode::Pair) && b.left()==2 && b.right()==7);
     CHECK(b.stepTo(8,1)==15 && b.stepTo(6,-1)==7);
+    CHECK(b.stepTo(0,1)==7 && b.stepTo(9999,-1)==15);
     b.promote();
     CHECK(b.left()==7 && b.right()==15 && !b.activeLeft());
     CHECK(b.stepTo(14,-1)==2);
@@ -110,6 +121,10 @@ void gallery(const fs::path& dir){
     CHECK(b.left()==2 && b.right()==7 && b.activeLeft());
     b.mode(Mode::Single);
     CHECK(!b.split() && b.index()==2 && !b.visible(true).frame);
+    CHECK(!b.mode(Mode::Pair,2) && !b.mode(Mode::Pair,10000));
+    CHECK(b.mode(Mode::Pair,27) && b.left()==2 && b.right()==27);
+    CHECK(b.selectedCount()==1 && b.stepTo(28,1)==28);
+    b.mode(Mode::Single);
     b.pick(Pick::Only);b.select(9999);
     CHECK(b.mode(Mode::Pair) && b.left()==9999 && b.right()==9998);
     b.reset();

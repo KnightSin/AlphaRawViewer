@@ -76,7 +76,7 @@ void Histogram::sample(const Frame& frame){
     }
     if(count)mean=int(sum/(count*256));
 }
-void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogram& hist,NSString* suffix){
+void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogram& hist,const Browser& browser){
     if(!l.panel.size.width)return;
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(l.panel);
@@ -87,7 +87,8 @@ void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogr
         fill(rect(x-12,y,w+24,1),0x2a303b);
         text(name,rect(x,y+1,w,29),12,0xe6eaf0,NSTextAlignmentLeft,true);
     };
-    title([@"RGB 直方图" stringByAppendingString:suffix],40);
+    auto side=browser.split()?(browser.activeLeft()?@" · X":@" · Y"):@"";
+    title([@"RGB 直方图" stringByAppendingString:browser.inGrid()?@" · 缩略图":side],40);
     text(frame?[NSString stringWithFormat:@"采样均值  %d",hist.mean]:@"—",rect(x,41,w,29),11,0x9faabd,NSTextAlignmentRight);
     NSRect graph=rect(x,72,w,88);
     fill(graph,0x0d1015,4);
@@ -109,7 +110,7 @@ void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogr
     stroke(graph,0x2a303b,4);
     Meta empty;
     auto& m=p?p->meta:empty;
-    title([@"曝光参数" stringByAppendingString:suffix],171);
+    title([@"曝光参数" stringByAppendingString:side],171);
     text(string(m.focalText()),rect(x,172,w,29),12,0xb2bfd2,NSTextAlignmentRight);
     NSArray* values=@[string(m.apertureText()),string(m.shutterText()),string(m.isoText()),string(m.evText())];
     NSArray* labels=@[@"光圈",@"快门",@"ISO",@"补偿 EV"];
@@ -156,7 +157,7 @@ static NSImage* thumbnail(const FramePtr& frame){
     if(picture)[cache setObject:picture forKey:key cost:frame->size()];
     return picture;
 }
-static void tile(Browser& b,int pos,NSRect r,bool grid){
+static void tile(Browser& b,int pos,NSRect r,bool grid,const FramePtr& primary={},bool failed=false){
     auto p=b.at(pos);
     if(!p)return;
     bool current=b.index()==pos && (b.picked(pos)||b.split());
@@ -169,13 +170,16 @@ static void tile(Browser& b,int pos,NSRect r,bool grid){
         fill(cell,current?0x395475:0x1c304a,4);
     }
     fill(r,0x1d222b,3);
-    auto thumb=b.images.get(p,Quality::Thumb);
-    if(auto f=thumb.frame){
+    // Use the same primary snapshot as the sidebar. The next main-thread
+    // callback publishes the thumbnail and its histogram in one display pass.
+    bool mainCell=grid && b.index()==pos;
+    auto thumb=mainCell?Loaded{}:b.images.get(p,Quality::Thumb);
+    if(auto f=mainCell?primary:thumb.frame){
         double k=std::min((r.size.width-2)/f->w,(r.size.height-2)/f->h);
         auto dest=rect(NSMidX(r)-k*f->w/2,NSMidY(r)-k*f->h/2,k*f->w,k*f->h);
         [thumbnail(f) drawInRect:dest fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1
                  respectFlipped:YES hints:nil];
-    }else text(thumb.ready()?@"无缩略图":@"正在读取…",r,11,0x9faabd,NSTextAlignmentCenter);
+    }else text((mainCell?failed:thumb.ready())?@"无缩略图":@"正在读取…",r,11,0x9faabd,NSTextAlignmentCenter);
     double x=NSMinX(r),y=NSMinY(r),w=r.size.width;
     if(extras){
         auto number=pair?(pos==b.left()?@"X":@"Y"):[NSString stringWithFormat:@"%d",pos+1];
@@ -212,14 +216,14 @@ static void tile(Browser& b,int pos,NSRect r,bool grid){
     stroke(r,current?0xe7f1ff:pair?0xe6eaf0:multi?0x7298ca:0x2a303b,3,current?1.6:1);
     if(current)stroke(NSInsetRect(r,-2,-2),0x5798ff,4,1.5);
 }
-void contactSheet(const Layout& l,Browser& b,NSRect dirty){
+void contactSheet(const Layout& l,Browser& b,NSRect dirty,const FramePtr& primary,bool failed){
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(l.canvas);
     const auto& g=b.grid;
     for(int i=g.first();i<g.end();++i){
         auto t=g.tile(i);
         auto r=rect(t.x,l.canvas.origin.y+t.y,t.w,t.h);
-        if(NSIntersectsRect(dirty,rect(t.x-3,r.origin.y-3,t.w+6,t.h+g.caption+6)))tile(b,i,r,true);
+        if(NSIntersectsRect(dirty,rect(t.x-3,r.origin.y-3,t.w+6,t.h+g.caption+6)))tile(b,i,r,true,primary,failed);
     }
     if(auto t=g.thumb();t.valid())fill(rect(t.x,l.canvas.origin.y+t.y,t.w,t.h),0x59687e,2.5);
     [NSGraphicsContext restoreGraphicsState];
@@ -279,6 +283,21 @@ void compareBar(const Layout& l,Browser& b,NSString* issue,NSString* peerIssue){
     auto bg=[self.cell isHighlighted]?0x333e50:self.active?0x26354d:_hover?0x252c38:0x1d222b;
     fill(r,bg,4,self.floating && !_hover?.55:1);
     if(self.active)stroke(r,0x577baa,4);
+    if([self.glyph isEqualToString:@"compareXY"]){
+        auto icon=rect(NSMidX(r)-10,NSMidY(r)-6,20,12);
+        stroke(icon,ink,1);
+        fill(rect(NSMidX(r),NSMinY(icon),1,12),ink);
+        text(@"X",rect(NSMinX(icon),0,10,r.size.height),8,ink,NSTextAlignmentCenter,true);
+        text(@"Y",rect(NSMidX(icon),0,10,r.size.height),8,ink,NSTextAlignmentCenter,true);
+        return;
+    }
+    if([self.glyph isEqualToString:@"gridDetails"]){
+        text(self.title,rect(0,0,r.size.width-34,r.size.height),12,ink,NSTextAlignmentCenter,self.active);
+        auto track=rect(NSMaxX(r)-34,NSMidY(r)-6,26,12);
+        fill(track,self.active?0x488cf1:0x515e70,6);
+        fill(rect(NSMinX(track)+(self.active?15:1),NSMinY(track)+1,10,10),0xffffff,5);
+        return;
+    }
     if(self.glyph.length){
         auto icon=[NSImage imageWithSystemSymbolName:self.glyph accessibilityDescription:self.title];
         auto config=[NSImageSymbolConfiguration configurationWithPaletteColors:@[color(ink)]];

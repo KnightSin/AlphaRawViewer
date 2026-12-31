@@ -228,9 +228,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     NSArray* labels=@[@"打开文件夹",@"打开照片",@"刷新",@"网格",@"单张",@"双图对比",@"机内预览",@"RAW预览",
         @"适应",@"100%",@"缩小",@"放大",@"保留缩放和位置",@"查看焦点",@"胶片带",@"拍摄信息",@"全屏",
         @"上一张",@"下一张",@"打开文件夹",@"详细参数",@"交换左右",@"Y → X"];
-    NSArray* icons=@[@"folder",@"photo",@"arrow.clockwise",@"square.grid.3x3.fill",@"rectangle",@"rectangle.split.2x1",
+    NSArray* icons=@[@"folder",@"photo",@"arrow.clockwise",@"square.grid.3x3.fill",@"rectangle",@"compareXY",
         @"",@"",@"",@"",@"minus",@"plus",@"pin",@"viewfinder",@"rectangle.bottomthird.inset.filled",
-        @"sidebar.right",@"arrow.up.left.and.arrow.down.right",@"chevron.left",@"chevron.right",@"",@"",
+        @"sidebar.right",@"arrow.up.left.and.arrow.down.right",@"chevron.left",@"chevron.right",@"",@"gridDetails",
         @"arrow.left.arrow.right",@""];
     NSArray* keys=@[@"⌘O",@"⇧⌘O",@"F5",@"G",@"E",@"C  ·  至少需要两张照片",@"D",@"D",@"⌘0",@"Z",@"−",@"+",
         @"K",@"J",@"F6",@"F8",@"F",@"←",@"→",@"⌘O",@"J  ·  轮换网格样式",@"↓ / S",@"↑  ·  将右图固定到左侧，继续对比"];
@@ -277,6 +277,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     v.w=frame.size.width;v.h=frame.size.height;
     v.scale=self.window?self.window.backingScaleFactor:1;
     _surface.frame=frame;
+    _surface.hidden=!_frame || !_renderer || b.inGrid();
     if(b.split())_peerSurface.frame=_layout.pane(!b.activeLeft());
     else _peerSurface.hidden=YES;
 }
@@ -297,7 +298,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         x+=sizes[i]+3;
     }
     auto mid=std::floor(NSMidX(_layout.tools));
-    _buttons[Details].frame=rect(NSMinX(_buttons[Embedded].frame),7,102,26);
+    auto details=rect(NSMinX(_buttons[Embedded].frame),7,136,26);
+    _buttons[Details].frame=details;
+    if(b.inGrid()){
+        _buttons[Minus].frame=rect(NSMaxX(details)+9,7,sizes[Minus],26);
+        _buttons[Plus].frame=rect(NSMaxX(details)+12+sizes[Minus],7,sizes[Plus],26);
+    }
     _buttons[Swap].frame=rect(mid-44,44,32,26);
     _buttons[Promote].frame=rect(mid-8,44,52,26);
     auto y=NSMidY(_layout.canvas)-24;
@@ -338,10 +344,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     }
 }
 - (void)setPhoto:(FramePtr)frame {
-    if(_frame==frame){
-        _surface.hidden=!_frame || !_renderer || _browser->inGrid();
-        return;
-    }
+    if(_frame==frame)return;
     _frame=std::move(frame);
     if(_frame){
         auto hit=_recentHistograms.find(_frame->serial);
@@ -577,7 +580,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     }
     if(NSIntersectsRect(dirty,l.canvas)){
         if(b.inGrid() && p){
-            ui::contactSheet(l,b,dirty);
+            ui::contactSheet(l,b,dirty,_frame,_problem.length>0);
         }else if(b.split()){
             auto active=l.pane(b.activeLeft());
             fill(NSInsetRect(active,-2,-2),0x5798ff);
@@ -619,8 +622,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         }
     }
     if(NSIntersectsRect(dirty,l.panel)){
-        auto suffix=b.split()?(b.activeLeft()?@" · X":@" · Y"):(b.inGrid()?@" · 缩略图":@"");
-        ui::panel(l,p,_frame,_histogram,suffix);
+        ui::panel(l,p,_frame,_histogram,b);
     }
     if(NSIntersectsRect(dirty,l.strip))ui::film(l,b);
     if(NSIntersectsRect(dirty,l.footer)){
@@ -733,7 +735,19 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
                 if(!b.current() || b.split())return NO;
                 b.pick(key=='a'?alpha::Pick::All:shift?alpha::Pick::Only:alpha::Pick::None);
                 [self updatePhoto];return YES;
-            case '0':[self use:(flags&NSEventModifierFlagOption)?Actual:Fit];return YES;
+            case 'h':
+                if(!b.inGrid() || !shift)return NO;
+                if(!event.isARepeat){
+                    _simpleGridStyle=b.grid.style?0:1;
+                    b.adjustGrid(0,_simpleGridStyle);[self updatePhoto];
+                }
+                return YES;
+            case '0':
+                if(flags&NSEventModifierFlagOption){
+                    if(b.inGrid())[self use:Single];
+                    if(b.view.zoom!=1)[self use:Actual];
+                }else [self use:Fit];
+                return YES;
             case NSLeftArrowFunctionKey:case NSRightArrowFunctionKey:
             case '+':case '=':case '-':break;
             default:return NO;
@@ -748,8 +762,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
                 if(!event.isARepeat)[self use:key==NSUpArrowFunctionKey?Promote:Swap];
                 return YES;
             }
+            // Home/End search inward when the end photo is fixed or not picked.
             int direction=key==NSLeftArrowFunctionKey || key==NSUpArrowFunctionKey ||
-                          key==NSPageUpFunctionKey || key==NSHomeFunctionKey?-1:1;
+                          key==NSPageUpFunctionKey || key==NSEndFunctionKey?-1:1;
             int step=1;
             if(key==NSPageDownFunctionKey || key==NSPageUpFunctionKey)
                 step=b.inGrid()?b.grid.columns*std::max(1,int(b.grid.height/b.grid.row)):10;
@@ -780,7 +795,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
                 [self updatePhoto];
             }else [self use:FocusTool];
             break;
-        case 'd':[self use:b.wantsRaw()?Embedded:Raw];break;
+        case 'd':
+            if(b.inGrid()){
+                [self use:Single];
+                [self use:Raw];
+            }else [self use:b.wantsRaw()?Embedded:Raw];
+            break;
         case 'b':case NSF6FunctionKey:[self use:Film];break;
         case 'i':case NSF8FunctionKey:[self use:Side];break;
         case NSF5FunctionKey:[self use:Refresh];break;
@@ -792,6 +812,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             else if(b.inGrid() && b.selectedCount()!=1){b.pick(alpha::Pick::Only);[self updatePhoto];}
             else if(b.view.zoom)[self use:Fit];
             else if(self.window.styleMask&NSWindowStyleMaskFullScreen)[self use:Full];
+            else if(!b.inGrid() && b.current())[self use:Grid];
             else return NO;
             break;
         case '\t':
@@ -1095,7 +1116,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         };
         clickTile(1,2,0);
         if(b.index()!=1 || b.inGrid())throw Problem("grid double click");
-        key('g');clickTile(0,1,0);clickTile(1,1,NSEventModifierFlagCommand);
+        key(27);if(!b.inGrid())throw Problem("escape to grid");
+        clickTile(0,1,0);clickTile(1,1,NSEventModifierFlagCommand);
         if(b.selectedCount()!=2 || b.index()!=0)throw Problem("grid primary");
         key('j');if(b.grid.style!=2)throw Problem("grid details");
         key('+');key('-');
@@ -1136,19 +1158,47 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         wait([&]{return !_scanning && b.count()==24 && b.inGrid() && _frame && !b.images.queued();});
         key(NSHomeFunctionKey);clickTile(2,1,NSEventModifierFlagShift);
         if(b.index()!=0 || b.selectedCount()!=3)throw Problem("grid range");
+        // The worker queue can empty before the final AppKit notification.
+        // Check the actual selection, histogram and visible cells together.
+        auto gridReady=[&]{
+            if(b.images.queued() || !_frame || _frame!=b.visible().frame ||
+               _frame->quality!=Quality::Thumb || _histogram.peak<=1)return false;
+            for(int i=b.grid.first();i<b.grid.end();++i)
+                if(!b.images.get(b.at(i),Quality::Thumb).frame)return false;
+            return true;
+        };
+        wait(gridReady);
         save(720,510,@"grid-compact.png");
         [server.window setContentSize:NSMakeSize(1366,768)];[server arrange];
-        wait([&]{return !b.images.queued();});
+        wait(gridReady);
         save(1366,768,@"grid.png");
+        auto knob=b.grid.thumb();
+        if(!knob.valid())throw Problem("grid scrollbar missing");
+        auto handle=NSMakePoint(knob.cx(),NSMinY(_layout.canvas)+knob.cy());
+        [self mouseDown:mouse(NSEventTypeLeftMouseDown,handle,1)];
+        handle.y=NSMaxY(_layout.canvas);
+        [self mouseDragged:mouse(NSEventTypeLeftMouseDragged,handle,1)];
+        [self mouseUp:mouse(NSEventTypeLeftMouseUp,handle,1)];
+        if(b.grid.end()!=24 || b.index()!=0 || b.selectedCount()!=3)throw Problem("scrollbar selection");
         key(NSEndFunctionKey);
         if(b.grid.end()!=24 || b.index()!=23 || b.grid.scroll<=0)throw Problem("grid reveal");
         key(NSHomeFunctionKey);
         if(b.grid.scroll!=0)throw Problem("grid return");
-        key('c');key(NSRightArrowFunctionKey);
+        clickTile(2,1,NSEventModifierFlagShift);
+        key('c');key(NSEndFunctionKey);
+        if(b.left()!=0 || b.right()!=2)throw Problem("comparison selection end");
+        key(NSHomeFunctionKey);
+        if(b.left()!=0 || b.right()!=1)throw Problem("comparison skip fixed");
+        key(NSRightArrowFunctionKey);
         if(b.left()!=0 || b.right()!=2)throw Problem("fixed left on advance");
         key(NSUpArrowFunctionKey);
+        if(b.left()!=2 || b.right()!=1)throw Problem("candidate within selection");
+        key('g');clickTile(4,1,0);clickTile(0,1,0);
+        key('c');key(NSRightArrowFunctionKey);key(NSUpArrowFunctionKey);
         if(b.left()!=2 || b.right()!=3)throw Problem("candidate advance");
         key('\r');if(b.split() || b.inGrid() || b.index()!=3)throw Problem("enter single");
+        key('g');key('d');
+        wait([&]{return !b.inGrid() && b.raw && _frame && _frame->quality==Quality::Develop;});
         std::cout<<"PASS grid, selection, scroll, dual Metal comparison, side activation, linked zoom and pan, promotion, exit"<<std::endl;
         std::cout<<"PASS AppKit open, 64 arrows, double click, pan, pin, zoom, film strip selection, cancelled scan, renderer "
                  <<(_renderer?"Metal":"Core Graphics")<<", drawable submissions "<<_presented<<std::endl;

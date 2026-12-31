@@ -37,7 +37,7 @@ enum class Pick {Toggle,Range,AddRange,Extend,All,None,Only};
 class Browser {
     std::vector<PhotoPtr> items_;
     int index_=-1,direction_=1,first_=0,slots_=0;
-    bool detail_=false,requestedRaw_=false,activeLeft_=false;
+    bool detail_=false,requestedRaw_=false,peerRaw_=false,activeLeft_=false;
     Mode mode_=Mode::Single;
     int other_=-1,rangeEnd_=-1;
     // Distinguish directory entries even if they share a file ID. Pointers

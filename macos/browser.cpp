@@ -250,7 +250,7 @@ void Browser::scrollStrip(int steps) {
     demand();
 }
 void Browser::detail(bool value) {
-    if(inGrid() || (detail_==value && requestedRaw_==wantsRaw() && !split()))return;
+    if(inGrid() || (detail_==value && requestedRaw_==wantsRaw() && peerRaw_==needsRaw(at(other_))))return;
     detail_=value;demand();
 }
 void Browser::setRaw(bool value) {
@@ -281,6 +281,7 @@ void Browser::demand() {
     auto peer=at(other_);
     if(peer)tasks.push_back({peer,Quality::Fast});
     requestedRaw_=wantsRaw();
+    peerRaw_=needsRaw(peer);
     auto request=[&](const PhotoPtr& photo){
         if(needsRaw(photo))tasks.push_back({photo,Quality::Develop});
         else if(hasFull(photo))tasks.push_back({photo,Quality::Full,!detail_});

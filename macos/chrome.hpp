@@ -24,9 +24,9 @@ struct Histogram {
     int peak=1,mean=0;
     void sample(const Frame& frame);
 };
-void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogram& hist,NSString* suffix);
+void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogram& hist,const Browser& browser);
 void film(const Layout& l,Browser& browser);
-void contactSheet(const Layout& l,Browser& browser,NSRect dirty);
+void contactSheet(const Layout& l,Browser& browser,NSRect dirty,const FramePtr& primary,bool failed);
 void compareBar(const Layout& l,Browser& browser,NSString* issue,NSString* peerIssue);
 }
 
