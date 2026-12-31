@@ -350,12 +350,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         button.tag=i;button.target=self;button.action=@selector(performTool:);
         button.arrow=i==Prev?-1:i==Next?1:0;
         button.photoView=_desktop.get();
-#ifdef ALPHA_TRACE
-        if(button.arrow && button.wantsUpdateLayer){
-            button.wantsLayer=YES;
-            button.layerContentsRedrawPolicy=NSViewLayerContentsRedrawOnSetNeedsDisplay;
-        }
-#endif
         button.focusRingType=NSFocusRingTypeExterior;
         _buttons[i]=button;
         [self addSubview:button];
@@ -595,10 +589,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     }
     for(int t=0;t<ToolCount;t++)if(!tools[t] && !_buttons[t].hidden)_buttons[t].hidden=YES;
     for(int i=0;i<ControlCount;i++)if(!marks[i] && !_controls->buttons[i].hidden)_controls->buttons[i].hidden=YES;
-#ifdef ALPHA_TRACE
-    auto m=probe::experiment;
-    if(m=="no-search" || m=="no-native" || m=="both" || m=="full-none")searchVisible=false;
-#endif
     if(_controls->search.hidden==searchVisible)_controls->search.hidden=!searchVisible;
     _buttons[ShowOriginal].active=model.raw() && !b.showingJpeg();
     _buttons[ShowJpeg].active=b.showingJpeg();
