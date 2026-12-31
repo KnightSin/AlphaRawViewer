@@ -166,6 +166,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)changed;
 - (void)performReview:(id)sender;
 - (void)notify:(NSString*)notice;
+- (void)markHistory:(BOOL)redo;
 @end
 
 @implementation ARViewer {
@@ -603,7 +604,19 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         }else if(p){
             auto nameWidth=std::min(w*.40,320.);
             fill(rect(10,45,nameWidth+98,24),0x171c23,4);
-            text(nameOf(p->path),rect(18,45,nameWidth-8,24),12,0xe6eaf0,NSTextAlignmentLeft,true);
+            auto mark=b.review(p).tags.mark();
+            double right=nameWidth+8;
+            if(mark.stars){
+                ui::stars(rect(right-60,45,60,24),mark.stars,12);
+                right-=12*mark.stars+6;
+            }
+            if(mark.color){fill(rect(right-11,52,10,10),ui::swatches[mark.color],5);right-=17;}
+            if(mark.flag){
+                text(mark.flag>0?@"✓":@"×",rect(right-18,40,17,34),13,
+                     mark.flag>0?ui::flagInk[0]:ui::flagInk[2],NSTextAlignmentCenter,true);
+                right-=18;
+            }
+            text(nameOf(p->path),rect(18,45,right-20,24),12,0xe6eaf0,NSTextAlignmentLeft,true);
             text([NSString stringWithFormat:@"%d / %d",b.index()+1,b.count()],
                 rect(12+nameWidth,45,89,24),11,0xb4c0d3,NSTextAlignmentRight);
             NSString* mode=@"正在读取…";
@@ -855,9 +868,18 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(!_frame && !b.batch()){[self notify:@"请等待当前照片显示"];return;}
     bool advance=bool(mods&NSEventModifierFlagShift)!=bool(mods&NSEventModifierFlagCapsLock);
     if(field==alpha::Field::Color && b.commonMark().color==value)value=0;
-    auto description=field==alpha::Field::Flag?@"旗标":field==alpha::Field::Stars?@"星级":@"颜色标签";
-    [self submit:b.edit(field,value,step,advance) description:description];
+    auto action=b.edit(field,value,step,advance);
+    NSString* description=field==alpha::Field::Flag?@"旗标":field==alpha::Field::Stars?@"星级":@"颜色标签";
+    if(action && !action->edits.empty() && (!step || action->edits.size()==1)){
+        auto mark=action->edits.front().after.mark();
+        if(field==alpha::Field::Flag)description=mark.flag==1?@"留用":mark.flag==-1?@"排除":@"无旗标";
+        if(field==alpha::Field::Stars)description=mark.stars?[NSString stringWithFormat:@"%d 星",mark.stars]:@"清除星级";
+        if(field==alpha::Field::Color)description=_controls->buttons[Color0+mark.color].title;
+    }
+    [self submit:action description:description];
 }
+- (void)undoMark:(id)sender {[self markHistory:NO];}
+- (void)redoMark:(id)sender {[self markHistory:YES];}
 - (void)markHistory:(BOOL)redo {
     if(!_browser->canUndo(redo)){
         [self notify:_browser->locked?@"防误标已开启":redo?@"没有可重做的标记":@"没有可撤销的标记"];
@@ -1292,10 +1314,26 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
                                 charactersIgnoringModifiers:str isARepeat:NO keyCode:0];
         [server keyDown:event];
     };
+    auto checkControls=[&]{
+        std::vector<NSRect> occupied;
+        auto validate=[&](NSView* item){
+            if(item.hidden)return;
+            auto r=NSInsetRect(item.frame,.5,.5);
+            if(!NSContainsRect(server.bounds,r))throw Problem("control outside window");
+            for(auto other:occupied)if(NSIntersectsRect(r,other))
+                throw Problem(std::format("overlapping controls near {},{}",NSMinX(r),NSMinY(r)));
+            occupied.push_back(r);
+        };
+        for(auto button:_buttons)validate(button);
+        for(auto button:_controls->buttons)validate(button);
+        validate(_controls->search);
+        if(_filterBar && _controls->countRect.size.width<86)throw Problem("narrow count label");
+    };
     auto save=[&](int w,int h,NSString* name){
         [server.window setContentSize:NSMakeSize(w,h)];
         [server arrange];
         [server.window displayIfNeeded];
+        checkControls();
         auto bounds=server.bounds;
         _snapshot=[server captureCanvas:NO];
         if(b.split())_peerSnapshot=[server captureCanvas:YES];
@@ -1543,6 +1581,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         check(0,{5,3,1});check(1,{2,1,-1});
         for(int i=2;i<=4;++i)check(i,{4,3,1});
         check(5,{});
+        for(int w:{720,821,822,929,930,1019,1020,1060,1138,1239,1240,1366}){
+            [server.window setContentSize:NSMakeSize(w,510)];[server arrange];
+            checkControls();
+        }
         if(b.canUndo(false))throw Problem("history survived folder reload");
         for(int i=0;i<5;++i)if(!fs::is_regular_file(fs::path(b.at(i)->path).replace_extension(".xmp")))
             throw Problem("missing XMP after reopen");

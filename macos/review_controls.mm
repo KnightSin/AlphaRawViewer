@@ -175,10 +175,14 @@ void ui::stars(NSRect r,int count,double size){
         return;
     }
     double span=area.size.width,cy=NSMidY(area),x=10;
-    bool small=span<810;
-    double tw=std::clamp(span*(small?.16:.20),105.,264.);
+    bool small=span<880;
+    // Allow a five-digit numerator and denominator even when the
+    // information panel first appears at a 930-point window width.
+    double tw=std::min(std::clamp(span*(small?.16:.20),96.,264.),span-586.);
+    tw=std::max(tw,80.);
     search.frame=rect(x,cy-11,tw,22);
-    search.placeholderString=small?@"搜索":@"文件名 / 镜头…";
+    auto placeholder=small?@"搜索":@"文件名 / 镜头…";
+    if(![search.placeholderString isEqualToString:placeholder])search.placeholderString=placeholder;
     x+=tw+9;
     auto cell=[&](int i,double width){
         frame(i,rect(x,cy-12,width,24));x+=width;

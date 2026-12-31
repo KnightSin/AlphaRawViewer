@@ -16,6 +16,39 @@ void done(Browser& b,Changes c){
     for(auto& e:c->edits)results.push_back({e.after,{}});
     b.complete(*c,results);
 }
+void largeSelection(){
+    // Directory-sized bookkeeping test. All photos are synthetic and no
+    // sidecar writes are submitted. Verify membership by file identity.
+    Browser b([]{});
+    b.sizeGrid(1082,650);
+    std::vector<PhotoPtr> files;
+    for(int i=0;i<10000;++i){
+        auto p=photo(std::format("Frame-{:05}.NEF",i));
+        files.push_back(p);
+        b.load(p,{{i%6,i%3-1,i%2?"Red":"蓝色"}});
+    }
+    b.append(files);b.finishScan();b.mode(Mode::Grid);
+    b.pick(Pick::All);
+    Filter f;f.toggle(1);f.toggle(0);f.stars=4;f.color=1;
+    auto start=Clock::now();
+    b.filter(f);
+    auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    CHECK(b.count()==1666 && b.selectedCount()==1666 && b.batch());
+    CHECK(b.at(0)==files[5] && b.at(1665)==files[9995]);
+    auto action=b.edit(Field::Flag,-1);
+    CHECK(action && action->edits.size()==1666 && b.count()==0 && !b.canEdit());
+    done(b,action);
+    CHECK(b.review(files[4]).tags.flag==0 && b.review(files[5]).tags.flag==-1);
+    done(b,b.history(false));
+    CHECK(b.count()==1666 && b.review(files[5]).tags.flag==1 && b.review(files[9995]).tags.flag==1);
+    f.query=L"frame-000";b.filter(f);
+    CHECK(b.count()==16 && b.total()==10000);
+    b.pick(Pick::All);
+    b.filter({});CHECK(b.count()==10000 && b.selectedCount()==16);
+    b.pick(Pick::KeepFlagged);CHECK(b.selectedCount()==16);
+    b.pick(Pick::Flagged);CHECK(b.selectedCount()==3333);
+    std::cout<<"PASS 10000 entries, 1666 filtered edits, undo and search, filter ms "<<elapsed<<std::endl;
+}
 void exercise(){
     auto a=photo("A.NEF"),b=photo("B.NEF"),c=photo("C.CR3"),d=photo("D.ARW"),jpg=photo("B.jpg",false);
     Browser view([]{});
@@ -93,5 +126,5 @@ void exercise(){
 }
 }
 int main()try{
-    exercise();std::cout<<"PASS "<<passes<<" marker, scope, history and filter checks\n";
+    exercise();largeSelection();std::cout<<"PASS "<<passes<<" marker, scope, history and filter checks\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}

@@ -47,6 +47,9 @@
     }
     [fileMenu addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"w"];
     auto edit=submenu(@"编辑");
+    [edit addItemWithTitle:@"撤销选片标记" action:@selector(undoMark:) keyEquivalent:@""].target=_viewer;
+    [edit addItemWithTitle:@"重做选片标记" action:@selector(redoMark:) keyEquivalent:@""].target=_viewer;
+    [edit addItem:NSMenuItem.separatorItem];
     [edit addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
     [edit addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];
     [edit addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
