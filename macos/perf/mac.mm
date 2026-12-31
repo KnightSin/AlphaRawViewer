@@ -6,6 +6,23 @@
 // benchmark switch or an alternate scheduler in the distributed .app.
 namespace {
 std::unique_ptr<perf::Navigation> trial;
+// Sample on the main thread. Write diagnostics only after the last key.
+struct Timing {
+    c2::Clock::time_point posted,received,handled,drawing;
+    double worst=0,queue=0,input=0,waiting=0,draw=0;
+    int key=0,worstKey=0,sequence=0;
+    void finish(){
+        auto now=c2::Clock::now();
+        auto elapsed=[](auto start,auto end){
+            return std::chrono::duration<double,std::milli>(end-start).count();
+        };
+        if(elapsed(posted,now)>worst && handled>=received && drawing>=handled){
+            worst=elapsed(posted,now);worstKey=key;
+            queue=elapsed(posted,received);input=elapsed(received,handled);
+            waiting=elapsed(handled,drawing);draw=elapsed(drawing,now);
+        }
+    }
+} timing;
 void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePtr& frame){
     static int submissions=0;
     if(scanning || !frame)return;
@@ -14,16 +31,24 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
         perf::require(b.count()==perf::count && b.index()==0 &&
                       b.current()->path==trial->expected.front()->path,"initial selection");
         trial->start([window](bool forward){
+            auto posted=c2::Clock::now();
             dispatch_async(dispatch_get_main_queue(),^{
+                timing.posted=posted;timing.received=c2::Clock::now();timing.key=++timing.sequence;
                 unichar c=forward?NSRightArrowFunctionKey:NSLeftArrowFunctionKey;
                 auto s=[NSString stringWithCharacters:&c length:1];
                 auto event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
                     timestamp:0 windowNumber:window.windowNumber context:nil characters:s
                     charactersIgnoringModifiers:s isARepeat:NO keyCode:forward?124:123];
                 [window sendEvent:event];
+                timing.handled=c2::Clock::now();
             });
         });
-    }else if(trial->presented(b.index(),b.current(),frame,b.images)){
+    }else {
+        if(timing.key)timing.finish();
+        timing.key=0;
+        if(!trial->presented(b.index(),b.current(),frame,b.images))return;
+        std::cout<<std::format("Longest key {}: queue {:.2f}, input {:.2f}, waiting {:.2f}, draw {:.2f} ms\n",
+            timing.worstKey,timing.queue,timing.input,timing.waiting,timing.draw);
         perf::metric("submissions",0,submissions);
         std::cout.flush();
         dispatch_async(dispatch_get_main_queue(),^{[NSApp terminate:nil];});
@@ -32,6 +57,15 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
 }
 #define ALPHA_PERF 1
 #include "viewer.mm"
+
+@interface PerformanceViewer : ARViewer
+@end
+@implementation PerformanceViewer
+- (void)drawInMTKView:(MTKView*)view {
+    timing.drawing=c2::Clock::now();
+    [super drawInMTKView:view];
+}
+@end
 
 @interface PerformanceWindow : NSWindow
 @end
@@ -50,7 +84,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
     auto rect=NSMakeRect(0,0,1366,768);
     _window=[[PerformanceWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled
                                                    backing:NSBackingStoreBuffered defer:NO];
-    _viewer=[[ARViewer alloc] initWithFrame:rect];
+    _viewer=[[PerformanceViewer alloc] initWithFrame:rect];
     _window.contentView=_viewer;
     [_window makeFirstResponder:_viewer];
     [_window makeKeyAndOrderFront:nil];

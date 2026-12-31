@@ -109,7 +109,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
                 catch(const std::exception& e){errors[i]=e.what();}
             }
         };
-        if(count<12 || readers==1)readBatch();
+        if(count<64 || readers==1)readBatch();
         else dispatch_apply(readers,queue,^(size_t){@autoreleasepool {readBatch();}});
         if(*cancel)return;
         batch.photos.reserve(count);
@@ -148,6 +148,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     ARButton* _buttons[ToolCount];
     ui::Layout _layout;
     Histogram _histogram;
+    // Bounded by entry count, with no ownership of the decoded photos.
+    std::unordered_map<uint64_t,Histogram> _recentHistograms;
     FramePtr _frame;
     NSImage* _fallback;
     NSImage* _snapshot;
@@ -159,7 +161,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     dispatch_queue_t _scanner;
     dispatch_source_t _pressure;
     NSUInteger _generation,_presented;
-    BOOL _sidebar,_film,_scanning,_pan,_closed,_drawPending,_imageDirty;
+    BOOL _sidebar,_film,_scanning,_pan,_closed;
     int _skipped;
     double _scroll;
     NSPoint _last;
@@ -246,7 +248,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     v.w=_layout.canvas.size.width;v.h=_layout.canvas.size.height;
     v.scale=self.window?self.window.backingScaleFactor:1;
     _surface.frame=_layout.canvas;
-    _imageDirty=YES;_surface.needsDisplay=YES;
+    _surface.needsDisplay=YES;
     CGFloat x=size.width<840?12:182;
     for(int i=0;i<=Full;++i){
         if(i==Film)x=std::max(x,size.width-116);
@@ -264,16 +266,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)viewDidMoveToWindow {[super viewDidMoveToWindow];[self arrange];}
 - (void)viewDidChangeBackingProperties {[super viewDidChangeBackingProperties];[self arrange];}
 - (void)setFrameSize:(NSSize)size {[super setFrameSize:size];[self arrange];}
-- (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {_imageDirty=YES;view.needsDisplay=YES;}
+- (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {view.needsDisplay=YES;}
 - (c2::Box)drawableRect {
     auto r=_browser->view.rect();
     auto scale=_browser->view.scale;
     return {float(r.x*scale),float(r.y*scale),float(r.w*scale),float(r.h*scale)};
 }
 - (void)drawInMTKView:(MTKView*)view {
-    // A parent invalidation may ask MTKView to redraw a frame we have just
-    // submitted. The layer keeps its last drawable until the image or view changes.
-    if(!_renderer || !_frame || _closed || !_imageDirty)return;
+    if(!_renderer || !_frame || _closed)return;
     auto drawable=view.currentDrawable;
     if(!drawable)return;
     if(!_renderer->draw(_frame,[self drawableRect],drawable.texture,drawable)){
@@ -282,7 +282,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         _fallback=image(_frame);
         self.needsDisplay=YES;
     }else {
-        _imageDirty=NO;
         ++_presented;
 #ifdef ALPHA_PERF
         onSubmit(self.window,*_browser,_scanning,_frame);
@@ -291,37 +290,20 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 - (void)setPhoto:(FramePtr)frame {
     if(_frame==frame)return;
-    const bool replacingVisibleFrame=bool(_frame) && !_surface.hidden;
     _frame=std::move(frame);
-    _imageDirty=YES;
-    if(_frame)_histogram.sample(*_frame);
+    if(_frame){
+        auto hit=_recentHistograms.find(_frame->serial);
+        if(hit!=_recentHistograms.end())_histogram=hit->second;
+        else {
+            _histogram.sample(*_frame);
+            if(_recentHistograms.size()>=128)_recentHistograms.clear();
+            _recentHistograms.emplace(_frame->serial,_histogram);
+        }
+    }
     _fallback=_renderer?nil:image(_frame);
     _surface.hidden=!_frame || !_renderer;
     if(!_frame && _renderer)_renderer->clear();
-    if(!_frame || !_renderer || _drawPending)return;
-    // While revealing the surface or filling the read-ahead window, let AppKit
-    // commit its layer transaction before requesting another drawable. Forcing
-    // a draw here can block the main queue during the first burst of key events.
-    if(!replacingVisibleFrame || _scanning || _browser->images.queued()){
-        _surface.needsDisplay=YES;
-        return;
-    }
-    // When browsing cached frames, coalesce repeated keys into one submission.
-    _drawPending=YES;
-    __weak ARViewer* weak=self;
-    dispatch_async(dispatch_get_main_queue(),^{
-        ARViewer* viewer=weak;
-        if(!viewer || viewer->_closed)return;
-        viewer->_drawPending=NO;
-        if(!viewer->_frame || !viewer->_renderer || !viewer->_imageDirty)return;
-        if(viewer->_scanning || viewer->_browser->images.queued()){
-            viewer->_surface.needsDisplay=YES;
-            return;
-        }
-        auto before=viewer->_presented;
-        [viewer->_surface draw];
-        viewer->_surface.needsDisplay=viewer->_presented==before;
-    });
+    _surface.needsDisplay=YES;
 }
 - (void)updateButtons {
     auto& b=*_browser;
@@ -370,14 +352,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     [self setPhoto:result.frame];
     _problem=string(result.error);
     [self updateButtons];
-    if(_renderer && _frame){
-        // Let the Metal surface handle the image. The header buttons update
-        // themselves only when their state changes.
-        [self setNeedsDisplayInRect:_layout.tools];
-        [self setNeedsDisplayInRect:_layout.panel];
-        [self setNeedsDisplayInRect:_layout.strip];
-        [self setNeedsDisplayInRect:_layout.footer];
-    }else self.needsDisplay=YES;
+    self.needsDisplay=YES;
 }
 - (void)changed {
     _beforeFocus.reset();
@@ -408,7 +383,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         _scanning=NO;
         _browser->finishScan();
 #ifdef ALPHA_PERF
-        _imageDirty=YES;_surface.needsDisplay=YES;
+        _surface.needsDisplay=YES;
 #endif
         if(!_browser->count() && !_message.length)_message=@"文件夹中没有可浏览的 RAW 或 JPEG";
     }
@@ -425,6 +400,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _scroll=0;
     ++_generation;
     _browser->reset();
+    _recentHistograms.clear();
     auto path=fs::path(_url.fileSystemRepresentation);
     _folder=nameOf(_url.hasDirectoryPath?path:path.parent_path());
     [self updatePhoto];
@@ -558,7 +534,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         [self setNeedsDisplayInRect:_layout.tools];
         if(!_renderer)[self setNeedsDisplayInRect:_layout.canvas];
     }
-    _imageDirty=YES;_surface.needsDisplay=YES;
+    _surface.needsDisplay=YES;
 }
 - (void)performTool:(id)sender {
     [self.window makeFirstResponder:self];
@@ -685,7 +661,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _beforeFocus.reset();
     _browser->view.pan(p.x-_last.x,p.y-_last.y);
     _last=p;
-    if(_renderer){_imageDirty=YES;_surface.needsDisplay=YES;}
+    if(_renderer)_surface.needsDisplay=YES;
     else [self setNeedsDisplayInRect:_layout.canvas];
 }
 - (void)mouseUp:(NSEvent*)event {
