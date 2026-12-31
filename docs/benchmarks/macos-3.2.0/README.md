@@ -1,5 +1,7 @@
 # Alpha RAW Viewer · macOS 连续翻片与万张目录测试
 
+> 后续已针对首次连翻的长停顿实施修复。参见 [Apple Silicon 两种系统的同机复测](../macos-metal-startup/README.md)。下文保留当时的原始对照结果。
+
 以 Windows 3.2.0 为对照，在 `macos` 独立分支上用同一个测试程序驱动两版 Mac 窗口。每台 Mac 在一次 GitHub Actions 任务中轮换先后顺序，各跑六轮。下表的百分比是优化后相对同机优化前的变化，负值表示耗时缩短。
 
 | 环境 | 翻片 P50 | 翻片 P95 | 翻片 P99 | 140 次总耗时 | RAW 扫描 | JPEG 扫描 |
