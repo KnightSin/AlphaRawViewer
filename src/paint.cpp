@@ -94,6 +94,28 @@ IDWriteTextFormat* Graphics::textFormat(float size,Align align,bool bold,bool wr
 void Graphics::text(std::wstring_view label,Box r,float size,Ink c,Align align,bool bold,float alpha,bool wrap,bool pathEllipsis) {
     if(label.empty()||!r.valid()) return;
     auto format=textFormat(size,align,bold,wrap,pathEllipsis);
+    // Bounded four-way cache. Evict one label at a time instead of clearing
+    // the entire grid when scrolling across a capacity boundary.
+    if(label.size()<=192){
+        if(textRuns_.empty())textRuns_.resize(512);
+        auto hash=std::hash<std::wstring_view>{}(label)^std::hash<IDWriteTextFormat*>{}(format);
+        auto& set=textRuns_[hash%textRuns_.size()];
+        auto* slot=&set.front();
+        for(auto& entry:set){
+            if(entry.format==format && entry.w==r.w && entry.h==r.h && entry.label==label){
+                entry.used=++textStamp_;
+                paint_->DrawTextLayout({r.x,r.y},entry.layout.Get(),ink(c,alpha),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                return;
+            }
+            if(entry.used<slot->used)slot=&entry;
+        }
+        ComPtr<IDWriteTextLayout> run;
+        if(SUCCEEDED(write_->CreateTextLayout(label.data(),UINT32(label.size()),format,r.w,r.h,&run))){
+            *slot={std::wstring(label),format,r.w,r.h,++textStamp_,std::move(run)};
+            paint_->DrawTextLayout({r.x,r.y},slot->layout.Get(),ink(c,alpha),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            return;
+        }
+    }
     paint_->DrawText(label.data(),UINT32(label.size()),format,rect(r),ink(c,alpha),D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 void Graphics::editText(std::wstring_view value,Box r,float size,Ink color,Ink caretColor,Ink selectionColor,

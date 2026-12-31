@@ -224,7 +224,8 @@ void PhotoView::classicHelp(Box card){
         {L"Ctrl + = / −",L"放大或缩小，网格中也可用 = / −"},
         {L"PgUp / PgDn",L"翻页，放大后上下平移"},
         {L"Shift + J  /  J",L"显示对焦框 / 查看焦点或返回"},
-        {L"K",L"切图时保持缩放和位置"},
+        {L"K",L"切图保留缩放和位置，默认开启"},
+        {L"中键单击 / 拖动",L"适应窗口 / 平移照片"},
         {L"Shift + 空格",L"切换同拍 RAW / JPEG"},
         {L"F5",L"刷新当前来源"},
         {L"D  /  Ctrl+Alt+2",L"进入 RAW 预览"},
@@ -242,8 +243,7 @@ void PhotoView::classicHelp(Box card){
         {L"O  /  Shift + O",L"浏览时预览裁切 / 显隐裁切框"},
         {L"Shift + H",L"切换全图和局部直方图"},
         {L"Ctrl + Alt + Shift + B",L"备份标记缓存"},
-        {L"Ctrl + /  或 F1",L"打开或关闭快捷键帮助"},
-        {L"←  /  →   帮助中",L"切换快捷键页"}
+        {L"Ctrl + /  或 F1",L"快捷键帮助，按 ← / → 翻页"}
     };
     static_assert(std::size(library)==rows*2&&std::size(display)==rows*2);
     auto keys=helpPage_?display:library;

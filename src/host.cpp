@@ -34,6 +34,9 @@ void Native::initialize() {
     model_=starting_.get();
     trace("model");
     ui_=std::make_unique<PhotoView>(*model_);
+    model_->prepareDetails=[this](const FramePtr& current,const FramePtr& other){
+        return gpu_?gpu_->prepareDetails(current,other):std::array<bool,2>{true,true};
+    };
     ui_->external=[this](Action action){command(action);};
     ui_->pickMoveFolder=[this](const fs::path& start){return choose(Command::MoveExisting,start);};
     // Avoid serializing JPEG workers behind the driver's DLL loader lock.
@@ -73,6 +76,7 @@ void Native::device(bool software) {
     frameWidth_=std::max(1L,r.right);frameHeight_=std::max(1L,r.bottom);
     if(prepared_.valid())gpu_=std::make_unique<Graphics>(window_,frameWidth_,frameHeight_,dpi_,prepared_.get());
     else gpu_=std::make_unique<Graphics>(window_,frameWidth_,frameHeight_,dpi_,software);
+    gpu_->enableBackgroundUploads([this]{if(auto h=target_.load())PostMessageW(h,wakeMessage,0,0);});
 }
 void Native::timer() {
     if(!ui_||quit_)return;
@@ -337,17 +341,22 @@ LRESULT Native::message(UINT msg,WPARAM w,LPARAM l) {
             return 0;
         }
         break;
-    case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:case WM_MBUTTONDOWN:
+    case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:case WM_MBUTTONDOWN:case WM_MBUTTONDBLCLK:
+        // Only the button that started the gesture may move or finish it.
+        if(heldButton_)return 0;
         SetFocus(hwnd);SetCapture(hwnd);
+        heldButton_=(msg==WM_MBUTTONDOWN || msg==WM_MBUTTONDBLCLK)?MK_MBUTTON:MK_LBUTTON;
         view.capsState(!options_.test&&(GetKeyState(VK_CAPITAL)&1)!=0);
-        view.press(x,y,msg==WM_LBUTTONDBLCLK,msg==WM_MBUTTONDOWN,
+        view.press(x,y,msg==WM_LBUTTONDBLCLK,heldButton_==MK_MBUTTON,
             (w&MK_SHIFT)!=0||(model_->state.classic&&model_->quickCrop()&&pressed(VK_MENU)),(w&MK_CONTROL)!=0);
         drawSoon();return 0;
     case WM_MBUTTONUP:case WM_LBUTTONUP:
+        if(heldButton_!=unsigned(msg==WM_MBUTTONUP?MK_MBUTTON:MK_LBUTTON))return 0;
+        heldButton_=0;
         view.release(x,y,(w&MK_SHIFT)!=0||(model_->state.classic&&model_->quickCrop()&&pressed(VK_MENU)));
         if(GetCapture()==hwnd)ReleaseCapture();
         drawSoon();return 0;
-    case WM_RBUTTONUP:view.right(x,y);drawSoon();return 0;
+    case WM_RBUTTONUP:if(!heldButton_){view.right(x,y);drawSoon();}return 0;
     case WM_NCMOUSEMOVE: {
         POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ScreenToClient(hwnd,&p);
         if(view.pointer(p.x*96.f/dpi_,p.y*96.f/dpi_,false))drawSoon();
@@ -358,7 +367,7 @@ LRESULT Native::message(UINT msg,WPARAM w,LPARAM l) {
             TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT),TME_LEAVE,hwnd,0};
             tracking_=TrackMouseEvent(&track)!=FALSE;
         }
-        if(view.pointer(x,y,(w&(MK_LBUTTON|MK_MBUTTON))!=0,
+        if(view.pointer(x,y,(w&heldButton_)!=0,
             (w&MK_SHIFT)!=0||(model_->state.classic&&model_->quickCrop()&&pressed(VK_MENU))))drawSoon();
         return 0;
     case WM_MOUSELEAVE:tracking_=false;if(view.pointer(-100,-100,false))drawSoon();return 0;
@@ -380,25 +389,44 @@ LRESULT Native::message(UINT msg,WPARAM w,LPARAM l) {
             SetCursor(LoadCursorW(nullptr,cursor));return TRUE;
         }
         break;
-    case WM_CANCELMODE:view.dismissMainMenu();[[fallthrough]];
+    case WM_CANCELMODE:
+        view.dismissMainMenu();
+        if(GetCapture()==hwnd)ReleaseCapture();
+        [[fallthrough]];
     case WM_CAPTURECHANGED:
+        heldButton_=0;
         view.cancelDrag();drawSoon();return 0;
     case WM_SETFOCUS:
         view.capsState(!options_.test&&(GetKeyState(VK_CAPITAL)&1)!=0);drawSoon();return 0;
     case WM_KILLFOCUS:
+        heldArrow_=heldButton_=0;
+        if(GetCapture()==hwnd)ReleaseCapture();
         view.cancelDrag();view.dismissCropMenu();view.dismissFolderMenu();view.dismissMainMenu();
         if(model_->state.compare)view.action({Command::Compare});
         drawSoon();return 0;
     case WM_SYSKEYDOWN:
         if(w!=VK_F10||pressed(VK_MENU))break;
         [[fallthrough]];
-    case WM_KEYDOWN:
-        if(view.key(unsigned(w),pressed(VK_CONTROL),pressed(VK_SHIFT),(l&(1u<<30))!=0,pressed(VK_MENU),
+    case WM_KEYDOWN:{
+        int before=model_->index();
+        bool repeat=(l&(1u<<30))!=0;
+        if(view.key(unsigned(w),pressed(VK_CONTROL),pressed(VK_SHIFT),repeat,pressed(VK_MENU),
                     !options_.test&&(GetKeyState(VK_CAPITAL)&1)!=0)) {
+            if(repeat && (w==VK_LEFT||w==VK_RIGHT) && model_->index()!=before)heldArrow_=unsigned(w);
             drawSoon();return 0;
         }
         break;
+    }
     case WM_KEYUP:
+        // Releasing a held arrow gives a precise stop signal. Separate taps
+        // and the mouse wheel still use the repeat-interval timer.
+        if(heldArrow_ && w==heldArrow_){
+            heldArrow_=0;
+            if(model_->rapidNavigation() && (model_->state.zoom>0 || model_->developing())){
+                model_->askFull();drawSoon();
+            }
+            return 0;
+        }
         if((w==VK_SHIFT || w==VK_LSHIFT || w==VK_RSHIFT) && view.modifier(false)){drawSoon();return 0;}
         if(w==VK_OEM_5 && !model_->state.classic && model_->state.compare){view.action({Command::Compare});drawSoon();return 0;}break;
     case WM_CHAR:

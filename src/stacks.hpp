@@ -37,6 +37,7 @@ public:
     explicit Stacks(const fs::path&);
     void remapIds(const std::unordered_map<std::string,std::string>& ids);
     void rebuild(std::span<const Item>,bool reversed);
+    void reverse(std::span<const Item>,bool reversed);
     const Stack* get(int i) const;
     int count() const {return int(groups_.size());}
     void project(std::span<const Item>,bool reverse,const std::function<bool(const Item&)>&,

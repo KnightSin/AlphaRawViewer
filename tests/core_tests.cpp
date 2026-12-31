@@ -40,15 +40,19 @@ void geometry() {
     CHECK(isRaw(L"sample.ArW")); CHECK(isJpeg(L"旅行.JPG")); CHECK(isJpeg(L"旅行.JPEG"));
     CHECK(extendedPath(L"D:/照片/2026/../DSC00001.ARW")==L"\\\\?\\D:\\照片\\DSC00001.ARW");
     CHECK(extendedPath(L"//nas/profile/照片/DSC00001.ARW")==L"\\\\?\\UNC\\nas\\profile\\照片\\DSC00001.ARW");
-    for(int o=1;o<=8;o++){
+    for(auto [w,h]:std::array{std::pair{6,4},std::pair{1,9},std::pair{7,1},
+            std::pair{32,64},std::pair{65,37},std::pair{19,49}})for(int o=1;o<=8;o++){
         Frame f;
-        f.w=6; f.h=4; f.pixels.resize(6*4*4);
-        for(int i=0;i<24;i++) f.pixels[4*i]=uint8_t(i);
+        f.w=w; f.h=h; f.pixels.resize(w*h*4);
+        for(int i=0;i<w*h;i++)memcpy(f.pixels.data()+4*i,&i,4);
         rotatePixels(f,o);
-        for(int y=0;y<4;y++) for(int x=0;x<6;x++) {
-            Box point=orient({(x+.5f)/6,(y+.5f)/4,0,0},o);
+        CHECK(f.w==(o>=5?h:w) && f.h==(o>=5?w:h));
+        for(int y=0;y<h;y++) for(int x=0;x<w;x++) {
+            Box point=orient({(x+.5f)/w,(y+.5f)/h,0,0},o);
             int i=int(point.y*f.h)*f.w+int(point.x*f.w);
-            CHECK(f.pixels.at(4*i)==y*6+x);
+            int actual;
+            memcpy(&actual,&f.pixels.at(4*i),4);
+            CHECK(actual==y*w+x);
         }
     }
     Focus f{7008,4672,2398,1567,1095,769,4,true};

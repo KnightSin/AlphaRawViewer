@@ -1,9 +1,97 @@
 #include "graphics_fixture.hpp"
+#include <atomic>
 #include <iostream>
 #include <random>
+#include <thread>
 using namespace c2;
 namespace {
 #define VERIFY(test) do { if(!(test)) throw Problem(std::format("line {}: {}",__LINE__,#test)); } while(false)
+void uploadChecks(Graphics& g){
+    auto make=[](int seed){
+        auto f=std::make_shared<Frame>();
+        f->w=f->h=2048;f->quality=Quality::Full;
+        f->pixels.resize(size_t(f->w)*f->h*4);
+        for(int y=0;y<f->h;++y)for(int x=0;x<f->w;++x){
+            auto d=f->pixels.data()+(y*f->w+x)*4;
+            d[0]=uint8_t(x+seed);d[1]=uint8_t(y-seed);d[2]=uint8_t(x/17+y/5+seed);d[3]=255;
+        }
+        return f;
+    };
+    auto render=[&](const FramePtr& f){
+        g.clear();g.image(*f,g.bounds(),g.bounds());
+        return g.readback()->pixels;
+    };
+    auto reference=render(make(13));
+    auto wakes=std::make_shared<std::atomic_uint>(0);
+    g.enableBackgroundUploads([wakes]{++*wakes;});
+    auto stale=make(75),active=make(13),other=make(201);
+    active->quality=Quality::Develop;
+    GraphicsFixture::limit(g,64*MiB);
+    VERIFY(g.prepareDetails(active,{})[0]); // insufficient staging budget
+    GraphicsFixture::limit(g,512*MiB);
+    if(!GraphicsFixture::background(g)){
+        VERIFY(g.prepareDetails(active,{})[0] && !wakes->load());
+    }else{
+        VERIFY(!g.software());
+        GraphicsFixture::limit(g,128*MiB);
+        auto cached=make(30);
+        render(cached);
+        for(int i=1;i<6;++i)render(make(30+i));
+        VERIFY(g.gpuBytes()>110*MiB && g.gpuBytes()<=g.budget());
+        auto budget=[&]{
+            VERIFY(g.gpuBytes()+GraphicsFixture::staging(g)<=g.budget());
+            GraphicsFixture::verifyState(g);
+        };
+        auto wait=[&](auto complete){
+            auto until=Clock::now()+10s;
+            while(!complete()){
+                VERIFY(Clock::now()<until);
+                std::this_thread::sleep_for(1ms);
+            }
+        };
+        VERIFY(!g.prepareDetails(stale,cached)[0]);
+        budget();
+        VERIFY(GraphicsFixture::cached(g,*cached));
+        VERIFY(g.prepareDetails({},{})[0]); // cancel even during CreateTexture2D
+        wait([&]{return !GraphicsFixture::staging(g);});
+        // Switch back to the displayed Full before a staged RAW is consumed.
+        auto duplicate=g.prepareDetails(active,active);
+        VERIFY(!duplicate[0] && !duplicate[1] && GraphicsFixture::staging(g)==active->size());
+        wait([&]{return g.prepareDetails(active,cached)[0];});
+        VERIFY(g.prepareDetails(cached,active)[1]); // swap with a cached pane
+        VERIFY(g.prepareDetails(cached,{})[0]);
+        VERIFY(!GraphicsFixture::staging(g) && !GraphicsFixture::cached(g,*active));
+        auto pair=g.prepareDetails(active,other);
+        VERIFY(!pair[0] && !pair[1]);
+        budget();
+        // Swapping panes must follow the frame serial, not the old slot.
+        wait([&]{
+            auto ready=g.prepareDetails(other,active);
+            return ready[0] && ready[1] && wakes->load()>=3;
+        });
+        VERIFY(GraphicsFixture::staging(g)==active->size()+other->size());
+        render(make(88)); // unrelated upload while both panes are staged
+        budget();
+        VERIFY(!GraphicsFixture::cached(g,*stale));
+        // Idle collection can run between the worker's wake and Present.
+        // Both requested textures must survive until the window consumes them.
+        g.trimIdle();
+        auto ready=g.prepareDetails(other,active);
+        VERIFY(ready[0] && ready[1]);
+    }
+    VERIFY(render(active)==reference);
+    VERIFY(g.prepareDetails(other,active)[1] && GraphicsFixture::cached(g,*active));
+    VERIFY(g.gpuBytes()+GraphicsFixture::staging(g)<=g.budget());
+    VERIFY(render(other)!=reference);
+    VERIFY(!GraphicsFixture::staging(g));
+    VERIFY(g.requestHistogram(*other,{}, {},9191,3));
+    auto histogram=g.collect(9191,true);
+    VERIFY(histogram && histogram->bins==analyzeCPU(*other,{}, {},3).bins);
+    GraphicsFixture::verifyState(g);
+    if(GraphicsFixture::background(g))VERIFY(!g.prepareDetails(stale,{})[0]); // destroy during upload
+    std::cout<<"PASS upload replacement, reference swap, pixels, mips and histogram (background="
+             <<GraphicsFixture::background(g)<<")"<<std::endl;
+}
 void check(bool software) {
     Graphics g(nullptr,513,401,96,software);
     std::cout<<"D3D11 "<<utf8(g.deviceName())<<" "<<utf8(g.diagnostics())<<" · "<<g.budget()/MiB<<" MiB"<<std::endl;
@@ -136,6 +224,7 @@ void check(bool software) {
     VERIFY(GraphicsFixture::cached(g,*missingSmall) && g.gpuBytes()==keptBytes+missingSmall->size()*4/3);
     GraphicsFixture::verifyState(g);
     std::cout<<"PASS 1:1 render, GPU histogram/ROI vs CPU, LUT x 88, DPI, stale results"<<std::endl;
+    uploadChecks(g);
 }
 }
 int main() {

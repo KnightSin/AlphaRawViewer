@@ -258,9 +258,15 @@ struct Viewer {
         ui.release(canvas.cx()+890,canvas.cy()+460);
         draw(L"region-pan-1366");
         CHECK(!s.hand && s.zoom==1 && s.roi==edited && ui.layout.image.x>oldImage.x && ui.layout.image.y>oldImage.y);
+        float x=canvas.cx(),y=canvas.cy();
+        ui.press(x,y,false,true);ui.pointer(x+20,y,true);ui.release(x,y);
+        CHECK(s.zoom==1); // Returning to the press point is still a drag.
+        ui.press(x,y,false,true);ui.cancelDrag();ui.release(x,y);CHECK(s.zoom==1);
+        ui.press(x,y,false,true);ui.pointer(x+1,y-1,true);CHECK(s.zoom==1);
+        ui.release(x+1,y-1);draw();
+        CHECK(!s.zoom && s.cx==.5f && s.cy==.5f && !s.hand && s.roi==edited && !ui.dragging());
         undo();CHECK(s.roi!=edited);redo();CHECK(s.roi==edited);
-        press('Z');
-        std::cout<<"PASS middle-button pan at 100% moves the viewport without changing the selection, tool or history\n";
+        std::cout<<"PASS middle click fits and middle drag pans without changing the selection, tool or history\n";
         std::cout<<"PASS 16 choices, original, swap, custom input validation, focus isolation and persistence, Shift+R, ratio undo, constrained drag and 4K 150% / 100% zoom\n";
     }
     void history(){

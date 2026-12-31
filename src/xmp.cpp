@@ -116,9 +116,19 @@ bool XmpSync::submit(PhotoPtr p,Metadata local,SyncOp op,Metadata base,unsigned 
     auto& id=p->file.id;
     auto& lane=lanes_[std::hash<std::string>{}(id)%lanes_.size()];
     std::unique_lock l(lock_);
-    Work w{p,std::move(local),std::move(base),fields,op,{},{},serial_};
     auto existing=intents_.find(id);
-    bool inspecting=op==SyncOp::Check||op==SyncOp::Watch;
+    const bool inspecting=op==SyncOp::Check||op==SyncOp::Watch;
+    if(inspecting && existing==intents_.end()){
+        bool wake=lane.checks.empty();
+        if(op==SyncOp::Watch&&!wake&&lane.checks.front().op==SyncOp::Watch&&lane.checks.front().photo==p)return false;
+        Check check{std::move(p),{},serial_,op};
+        if(!local.empty())check.local=std::make_unique<Metadata>(std::move(local));
+        if(op==SyncOp::Check)lane.checks.push_back(std::move(check));
+        else lane.checks.push_front(std::move(check));
+        if(wake)lane.signal.notify_one();
+        return false;
+    }
+    Work w{p,std::move(local),std::move(base),fields,op,{},{},serial_};
     if(existing!=intents_.end()){
         const auto& prior=existing->second;
         auto& version=prior.photo?prior.photo->cache:prior.version;
@@ -144,16 +154,7 @@ bool XmpSync::submit(PhotoPtr p,Metadata local,SyncOp op,Metadata base,unsigned 
             }
             w.fields|=prior.fields;
             w.op=SyncOp::Edit;
-            inspecting=false;
         }
-    }
-    if(inspecting){
-        bool wake=lane.checks.empty();
-        if(op==SyncOp::Watch&&!wake&&lane.checks.front().op==SyncOp::Watch&&lane.checks.front().photo==p)return false;
-        if(op==SyncOp::Check)lane.checks.push_back(std::move(w));
-        else lane.checks.push_front(std::move(w));
-        if(wake)lane.signal.notify_one();
-        return false;
     }
     w.serial=++serial_;w.due=Clock::now()+(op==SyncOp::Edit?110ms:0ms);
     persist(id,w);intents_[id]=w;
@@ -209,7 +210,9 @@ void XmpSync::loop(Lane& lane){
         }
         bool editing=bool(w.photo);
         if(!editing){
-            w=std::move(lane.checks.front());lane.checks.pop_front();
+            auto check=std::move(lane.checks.front());lane.checks.pop_front();
+            w.photo=std::move(check.photo);w.op=check.op;w.serial=check.serial;
+            if(check.local)w.local=std::move(*check.local);
             auto last=latest_.find(w.photo->file.id);
             if(last!=latest_.end()&&last->second>w.serial){idle_.notify_all();continue;}
             lane.checking=w.photo;

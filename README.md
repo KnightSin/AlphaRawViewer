@@ -8,20 +8,20 @@
 
 **Windows 10 / 11 x64** · 便携版 ZIP 约 3 MB · [操作手册](docs/guide.md) · [从源码构建](#从源码构建) · [反馈机型兼容问题](https://github.com/KnightSin/AlphaRawViewer/issues/new?template=camera-compatibility.md) · [MIT](LICENSE)
 
-## 下载 v3.2.0
+## 下载 v3.2.1
 
-[官网下载区](https://www.letmeseesee.cn/alpharawviewer/#downloads)与 [GitHub 发布页](https://github.com/KnightSin/AlphaRawViewer/releases/tag/v3.2.0)提供相同的文件和 SHA-256 校验值。[维护日志](CHANGELOG.md)
+3.2.1 安装包、便携包与同名 `.sha256` 校验文件发布在 [GitHub 发布页](https://github.com/KnightSin/AlphaRawViewer/releases/tag/v3.2.1)。[官网下载区](https://www.letmeseesee.cn/alpharawviewer/#downloads)可作为常规下载入口。[维护日志](CHANGELOG.md)
 
-| 版本 | 怎么选 | 官网下载 | GitHub 下载 |
+| 版本 | 怎么选 | GitHub 下载 | 校验文件 |
 | --- | --- | --- | --- |
-| 安装版（Setup） | 从开始菜单启动，可在系统设置中卸载 | [安装程序 EXE](https://www.letmeseesee.cn/downloads/alpharawviewer/AlphaRawViewer-3.2.0-win-x64-Setup.exe) | [安装程序 EXE](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.2.0/AlphaRawViewer-3.2.0-win-x64-Setup.exe) |
-| 便携版（ZIP） | 完整解压后直接运行，无需安装 | [便携包 ZIP](https://www.letmeseesee.cn/downloads/alpharawviewer/AlphaRawViewer-3.2.0-win-x64.zip) | [便携包 ZIP](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.2.0/AlphaRawViewer-3.2.0-win-x64.zip) |
+| 安装版（Setup） | 从开始菜单启动，可在系统设置中卸载 | [安装程序 EXE](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.2.1/AlphaRawViewer-3.2.1-win-x64-Setup.exe) | [EXE 校验 (.sha256)](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.2.1/AlphaRawViewer-3.2.1-win-x64-Setup.exe.sha256) |
+| 便携版（ZIP） | 完整解压后直接运行，无需安装 | [便携包 ZIP](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.2.1/AlphaRawViewer-3.2.1-win-x64.zip) | [ZIP 校验 (.sha256)](https://github.com/KnightSin/AlphaRawViewer/releases/download/v3.2.1/AlphaRawViewer-3.2.1-win-x64.zip.sha256) |
 
-**从 3.1.4 及更早版本升级**　请先退出旧版，手动升级一次。安装版运行安装程序，便携版解压到新文件夹。两种版本共用当前 Windows 用户的本地数据。
+**升级方式**　升级前请先退出旧版，3.1.4 及更早版本需要手动升级一次。安装版运行安装程序，便携版解压到新目录，本地数据、标记和索引都会保留。两种版本共用当前 Windows 用户的本地数据。
 
-**从 3.2.0 起**　按 `F10`，在「工具 → 检查更新」中获取新版。安装版只下载安装程序，便携版只下载 ZIP。默认启动约 8 秒后在后台检查，每 24 小时最多自动检查一次，可关闭。日常选片无需联网。
+**从 3.2.0 起**　按 `F10`，在「工具 → 检查更新」中获取官网发布的新版。安装版只下载安装程序，便携版只下载 ZIP。默认启动约 8 秒后在后台检查，每 24 小时最多自动检查一次，可关闭。日常选片无需联网。
 
-应用内更新会验证官网清单签名、文件大小和 SHA-256。EXE 尚未做 Windows 代码签名。[更新说明](docs/guide.md#检查更新) · [发布流程](docs/updates.md)
+应用内更新继续验证官网签名清单、文件大小和 SHA-256，GitHub 与官网的版本发布可能有时间差。EXE 尚未做 Windows 代码签名。[更新说明](docs/guide.md#检查更新) · [发布流程](docs/updates.md)
 
 ![Alpha RAW Viewer 双图对比。左侧固定组封面，右侧蓝框标出当前候选照片。](docs/images/compare.png)
 
@@ -46,7 +46,7 @@
 
 1. **打开照片**　把文件夹拖进窗口，或按 `Ctrl+O`。默认只扫描当前层。要浏览下级目录，点击顶栏的文件夹名，开启「包含子文件夹」。按 `Ctrl+Alt+Shift+F` 可在本机各盘查找支持的 RAW。缩略图优先取自机内预览，放大时查看细节。
 2. **收起相近的照片**　网格和胶片带共用连拍分组。相邻组的数字角标用深浅两种蓝色交替显示，点角标展开，右键可指定封面。可以调整自动分组间隔，也可以按住 `Ctrl` 多选后手动分组。配对的 RAW 和 JPEG 计作一张。
-3. **比较细节**　右键选择「组内对比」，左侧固定封面，右侧用方向键换片。滚轮和拖动会让两张照片同步缩放、平移。单张查看时按 `J` 放大到相机记录的对焦位置，再按一次返回原视图，对比时按 `J` 也可快速跳到对焦点，清晰度由你判断。
+3. **比较细节**　右键选择「组内对比」，左侧固定封面，右侧用方向键换片。滚轮和拖动会让两张照片同步缩放、平移，单击鼠标中键可让两侧一起恢复适应窗口并居中。单张浏览时，切图默认保留缩放倍率和图中相对位置，按 `K` 关闭，再按一次开启。按住中键拖动可临时平移放大画面。单张查看时按 `J` 放大到相机记录的对焦位置，再按一次返回原视图，对比时按 `J` 也可快速跳到对焦点，清晰度由你判断。
 4. **做出选择**　`P` 留用，`U` 清除旗标，`X` 排除。按 `1–5` 打星，`0` 清除星级。底部同时选「留用」和「无旗标」就能隐藏已排除的照片。排除不会删除文件。
 
 ## Lightroom Classic 键位
@@ -89,7 +89,8 @@
 | 组合照片、解除分组 | `Ctrl+G` / `Ctrl+Shift+G` |
 | 设置红、黄、绿、蓝、紫标签，再按一次清除 | `6` / `7` / `8` / `9` / `V` |
 | RAW 预览、切换同拍 RAW 与 JPEG | `D` / `Shift+空格` |
-| 切图时保持放大位置、有选框时切换全图与局部直方图 | `K` / `Shift+H` |
+| 切换是否保留缩放与位置、有选框时切换全图与局部直方图 | `K` / `Shift+H` |
+| 恢复适应窗口并居中（双图同步复位）、临时平移放大画面 | 单击中键 / 按住中键拖动 |
 | 胶片带、右侧栏、照片信息 | `F6` / `F8` / `I` |
 | 筛选栏、暂停或恢复筛选 | `\` / `Ctrl+L` |
 | 单张查看焦点（再按返回）、Classic 网格轮换样式 | `J` |
@@ -113,6 +114,14 @@
 ## 测试与样片
 
 应用采用 C++20、Win32 和 Direct3D 11，另提供软件渲染。浏览大图时会使用内存和显存缓存解码结果。
+
+3.2.1 连续翻图时优先显示快速预览和已有高清缓存，停下后再补齐完整细节。放大查看或处于 RAW 预览时，长按左右方向键翻图，松开时立即请求高清细节。切换外观模拟时，立即请求 RAW 显影。
+
+显卡和驱动支持时，程序会在后台上传大图，按需腾出显存。交换对比照片时可以复用已上传的图像。显存不足或使用软件渲染时，沿用常规加载方式。开启详细参数后，滚动网格更顺畅，旋转大图更快，十万级目录的筛选、连拍分组与倒序响应也更轻快，减少后台检查 XMP 带来的卡顿。
+
+3.2.1 已通过 26 项发布版回归测试和 13 项 AddressSanitizer 内存安全专项。在隔离环境中，从 3.2.0 升级到 3.2.1 后，15 个安装文件逐一核对无误。便携版通过硬件加速和软件渲染两种模式的自检。
+
+同机开发预览版对照中，每版各测 4,044 次切图，按键到可浏览画面提交超过 16.67 毫秒的次数从 105 次降至 0 次。3.2.1 发布前另测 12 个场景，2,005 次切图中有 1 次超过该阈值。该计时不含完整显影和屏幕刷新，少数场景停下后等待完整细节的时间略长。实际表现受原片规格和本机显卡、硬盘等硬件影响，详见[开发预览版性能测试与 3.2.1 复测](docs/benchmarks/performance-preview-3.2.0.md)。
 
 3.1.4 发布前已通过 25 项回归测试，74 张公开样片的 222 份解码结果和 80 张外观表与基准一致。批量移动与撤销在 NTFS 上使用 424 个模拟 RAW 稀疏文件和 424 个 XMP 通过验证，文件 ID 变化为模拟测试，尚未在 exFAT 实盘上验证。
 

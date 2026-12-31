@@ -201,7 +201,9 @@ bool PhotoView::tick(Graphics* timerDevice) {
 int PhotoView::timer() const {
     int ms=m.timer();
     auto shortest=[&](int n){if(!ms||n<ms)ms=n;};
-    if(histWaiting_)shortest(10);
+    // A repeated key will repaint the next photo anyway. Avoid submitting a
+    // second whole window just for the previous frame's transient histogram.
+    if(histWaiting_)shortest(m.rapidNavigation()?32:10);
     for(auto t:{tipTime_,idleTrim_.at})if(t!=never)
         shortest(std::max(1,int(std::chrono::duration_cast<std::chrono::milliseconds>(t-Clock::now()).count())));
     return ms;
@@ -238,16 +240,21 @@ bool PhotoView::pointer(float x,float y,bool left,bool shift) {
                 s.roiAngle=regionDrag_.angle;
             }
             s.syncRegionScope();
-        }else if(layout.image.valid()){
-            auto r=layout.image;
-            if(drag_==Drag::Pan) {
-                if(s.zoom>0) {
-                    if(x!=startX_||y!=startY_)s.leaveFocus();
-                    auto& c=layout.viewport;
-                    float dx=std::min(.5f,c.w/r.w/2),dy=std::min(.5f,c.h/r.h/2);
-                    s.cx=std::clamp(startCX_-(x-startX_)/r.w,dx,1-dx);
-                    s.cy=std::clamp(startCY_-(y-startY_)/r.h,dy,1-dy);
-                }
+        }else if(drag_==Drag::MiddlePress || drag_==Drag::Pan){
+            if(drag_==Drag::MiddlePress){
+                // Wait out small click jitter in DIPs. Once panning, even a
+                // return to the press point must not turn the drag into a fit.
+                if(std::abs(x-startX_)<4 && std::abs(y-startY_)<4)return true;
+                drag_=Drag::Pan;
+            }
+            bool other=m.split() && layout.otherViewport.contains(startX_,startY_);
+            auto& r=other?layout.otherImage:layout.image;
+            auto& c=other?layout.otherViewport:layout.viewport;
+            if(s.zoom>0 && r.valid()){
+                if(x!=startX_||y!=startY_)s.leaveFocus();
+                float dx=std::min(.5f,c.w/r.w/2),dy=std::min(.5f,c.h/r.h/2);
+                s.cx=std::clamp(startCX_-(x-startX_)/r.w,dx,1-dx);
+                s.cy=std::clamp(startCY_-(y-startY_)/r.h,dy,1-dy);
             }
         }
         return true;
@@ -370,14 +377,20 @@ bool PhotoView::press(float x,float y,bool twice,bool middle,bool shift,bool ctr
         if(down_.id==Command::Compare && !s.compare)action(down_);
         return true;
     }
-    if(m.split() && layout.otherViewport.contains(x,y)){
+    // Middle-button gestures control the linked view without selecting a pane.
+    if(middle && (s.grid || s.survey || h))return true;
+    bool other=m.split() && layout.otherViewport.contains(x,y);
+    if(other && !middle){
         action({Command::SwitchSide});
         std::swap(layout.viewport,layout.otherViewport);
         std::swap(layout.image,layout.otherImage);
+        other=false;
     }
-    auto im=layout.image;
+    auto& viewport=other?layout.otherViewport:layout.viewport;
+    auto im=other?layout.otherImage:layout.image;
     auto grip=gripAt(x,y);
-    if(!layout.viewport.contains(x,y) || !m.frame || !im.valid() || (!im.contains(x,y)&&!grip.editing()))return true;
+    if(!viewport.contains(x,y) || !(other?m.otherFrame:m.frame) || !im.valid())return true;
+    if(!middle && !im.contains(x,y) && !grip.editing())return true;
     if(twice) {
         if(grip.turning()){action({Command::RotateCrop});return true;}
         if(s.zoom==1)s.fit();
@@ -386,7 +399,8 @@ bool PhotoView::press(float x,float y,bool twice,bool middle,bool shift,bool ctr
     }
     startX_=x;startY_=y;
     if(middle||s.hand||m.split()){
-        drag_=Drag::Pan;startCX_=(layout.viewport.cx()-im.x)/im.w;startCY_=(layout.viewport.cy()-im.y)/im.h;
+        drag_=middle?Drag::MiddlePress:Drag::Pan;
+        startCX_=(viewport.cx()-im.x)/im.w;startCY_=(viewport.cy()-im.y)/im.h;
     }else{
         if(grip.kind==Grip::None)return true;
         auto size=m.imageSize();
@@ -411,9 +425,11 @@ bool PhotoView::press(float x,float y,bool twice,bool middle,bool shift,bool ctr
 }
 bool PhotoView::release(float x,float y,bool shift) {
     if(drag_!=Drag::Idle)pointer(x,y,true,shift);
+    bool fit=drag_==Drag::MiddlePress && !m.state.grid && !m.state.survey;
     if(drag_==Drag::Roi && sameRegionPhoto())m.finishRegion(regionDrag_);
     drag_=Drag::Idle;regionPhoto_.clear();symmetric_=false;
     auto command=std::exchange(down_,{});
+    if(fit){action({Command::Fit});return true;}
     if(command.id==Command::Compare) {
         if(m.state.compare)action(command);
         return true;
@@ -740,7 +756,7 @@ void PhotoView::drawHelp(){
     constexpr int columnRows=19;
     std::array<std::pair<std::wstring_view,std::wstring_view>,columnRows*2> rows{{
         {L"Ctrl + O",L"打开文件夹"},{L"Ctrl + Shift + O",L"打开照片"},{L"Ctrl + Shift + F",L"搜索全盘 RAW"},
-        {L"Ctrl + F",L"在当前结果中查找"},{L"←   /   →",L"上一张 / 下一张"},{L"Shift + 滚轮",L"在照片上滚动切图"},
+        {L"Ctrl + F",L"在当前结果中查找"},{L"←   /   →",L"上一张 / 下一张"},{L"Shift + 滚轮 / K",L"切图 / 切图保留缩放和位置"},
         {L"G   /   E   /   C",L"网格 / 单张 / 对比视图"},
         {L"Shift + 单击",L"从主照片连选，Ctrl 追加范围"},
         {L"Ctrl + 单击",L"逐张增减，点已选照片切换主图"},
@@ -750,7 +766,7 @@ void PhotoView::drawHelp(){
         {L"Ctrl + G",L"组合照片，按 Ctrl+Shift+G 解组"},
         {L"Shift + 标记键",L"单张打标后前往下一张"},
         {L"Space",L"切换同拍 RAW / JPEG"},{L"D",L"机内预览 / RAW预览"},{L"Z   /   双击",L"适应窗口 / 100%"},
-        {L"F   /   J",L"显示对焦框 / 查看焦点或返回"},{L"R   /   Q",L"裁切 / 临时框选，再按退出"},{L"H   /   中键拖动",L"浏览 / 临时平移"},
+        {L"F   /   J",L"显示对焦框 / 查看焦点或返回"},{L"R   /   Q",L"裁切 / 临时框选，再按退出"},{L"H   /   中键",L"浏览 / 单击适应窗口，拖动平移"},
         {L"O   /   Shift + O",L"浏览时预览裁切 / 显隐裁切框"},{L"Shift+R / Shift+H",L"切换比例锁定 / 直方图范围"},
         {L"框内 / 边 / 角",L"移动 / 单轴 / 双轴缩放"},{L"Shift + 拖边角",L"以中心对称缩放"},
         {L"P   /   U   /   X",L"留用 / 无旗标 / 排除"},{L"0   –   5",L"清除星级 / 评星"},

@@ -81,6 +81,19 @@ class Graphics {
     ComPtr<ID2D1Bitmap1> output_;
     ComPtr<IDWriteFactory> write_;
     std::map<int,ComPtr<IDWriteTextFormat>> formats_;
+    // Layouts are immutable. Position, colour and opacity can change each
+    // frame without shaping the same labels and filenames again.
+    struct TextRun {
+        std::wstring label;
+        IDWriteTextFormat* format=nullptr; // owned by formats_
+        float w=0,h=0;
+        uint64_t used=0;
+        ComPtr<IDWriteTextLayout> layout;
+    };
+    std::vector<std::array<TextRun,4>> textRuns_;
+    uint64_t textStamp_=0;
+    struct UploadQueue;
+    std::unique_ptr<UploadQueue> uploads_;
     std::unordered_map<uint64_t,Surface> images_;
     struct TextureCache {
         std::list<uint64_t> lru;
@@ -98,6 +111,8 @@ class Graphics {
     float dpi_=96;
     void pipeline();
     void evict(TextureCache&,Surface* replacement=nullptr);
+    size_t stagingBytes() const;
+    void makeRoom(size_t bytes,Surface* replacement=nullptr);
     ID3D11ShaderResourceView* upload(const Frame& f);
     void lookup(Lookup& dest,const CubePtr& lut);
     ID2D1SolidColorBrush* ink(Ink c,float alpha=1);
@@ -116,6 +131,8 @@ public:
     Box bounds() const { return {0,0,width_/scale(),height_/scale()}; }
     void resize(int width,int height,float dpi);
     void clear();
+    void enableBackgroundUploads(std::function<void()> wake);
+    std::array<bool,2> prepareDetails(const FramePtr& current,const FramePtr& other);
     void warm(const FramePtr&,bool uploadMissing=true);
     bool trimIdle(bool keepThumbs=false);
     void image(const Frame& f,Box dest,Box clip,const CubePtr& grade={},const CubePtr& monitor={},Projection map={});

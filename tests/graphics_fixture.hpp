@@ -5,6 +5,8 @@ namespace c2 {
 struct GraphicsFixture {
     static void limit(Graphics& g,size_t bytes){g.limit_=bytes;}
     static bool cached(const Graphics& g,const Frame& f){return g.images_.contains(f.serial);}
+    static bool background(const Graphics& g){return bool(g.uploads_);}
+    static size_t staging(const Graphics& g){return g.stagingBytes();}
     static auto view(Graphics& g,const Frame& f){return g.images_.at(f.serial).view;}
     static size_t thumbs(const Graphics& g){return g.thumbs_.size();}
     static void verifyState(const Graphics& g){

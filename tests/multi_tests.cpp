@@ -1,5 +1,6 @@
 #include "fixtures.hpp"
 #include "capture.hpp"
+#include <future>
 using namespace test;
 
 namespace {
@@ -306,6 +307,26 @@ void exercise(const fs::path& src,const fs::path& out){
     CHECK(m.browse.linked.size()==1&&m.browse.linked.front()==nested.target()/first.filename());
     auto again=m.previewMove(m.index(),true);again.folder=L"二选";m.commitMove(again);wait();
     key('Z',true);wait();CHECK(m.browse.linked.size()==1&&m.browse.linked.front()==nested.target()/first.filename());
+    // Another window can be moving photos between two consecutive undos.
+    // Refuse the conflicting move without consuming the remaining undo.
+    {
+        std::promise<bool> ready;
+        auto acquired=ready.get_future();
+        std::jthread owner([&](std::stop_token stop){
+            Handle gate(CreateMutexW(nullptr,FALSE,L"Local\\AlphaRawViewer.PhotoMove"));
+            DWORD result=WaitForSingleObject(gate.get(),2000);
+            bool locked=result==WAIT_OBJECT_0 || result==WAIT_ABANDONED;
+            ready.set_value(locked);
+            if(!locked)return;
+            while(!stop.stop_requested())std::this_thread::sleep_for(1ms);
+            ReleaseMutex(gate.get());
+        });
+        CHECK(acquired.get());
+        key('Z',true);
+        CHECK(m.toast.find(L"另一个窗口")!=std::wstring::npos && m.canUndo());
+        CHECK(m.browse.linked.size()==1 && fs::exists(nested.target()/first.filename()));
+        CHECK(!fs::exists(leaf/first.filename()));
+    }
     key('Z',true);wait();CHECK(m.browse.linked.empty()&&fs::exists(leaf/first.filename()));
     click(Command::FolderMenu);click(Command::Subfolders);wait();
     CHECK(m.total()==1&&m.primary()->path==parent/second.filename());

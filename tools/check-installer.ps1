@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $Sample,
-    [string] $Setup = (Join-Path $PSScriptRoot '..\release\AlphaRawViewer-3.2.0-win-x64-Setup.exe')
+    [string] $Setup = (Join-Path $PSScriptRoot '..\release\AlphaRawViewer-3.2.1-win-x64-Setup.exe')
 )
 $ErrorActionPreference = 'Stop'
 if (![Environment]::Is64BitProcess) { throw 'Run this test in 64-bit PowerShell' }

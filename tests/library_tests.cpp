@@ -1,7 +1,31 @@
 #include "fixtures.hpp"
-#include "loader.hpp"
+#include "workspace.hpp"
 
 using namespace test;
+namespace c2 {
+struct WorkspaceFixture {
+    static void pacing(const fs::path& data,const PhotoPtr& photo){
+        Workspace m(data,{},512*MiB);
+        m.items_.push_back({photo});
+        m.project();m.index_=0;
+        m.state.develop=true;
+        // Simulate a 12 Hz wheel without relying on Windows timer precision.
+        m.lastSelection_=Clock::now()-83ms;
+        m.changed(false);
+        CHECK(m.rapidNavigation() && !m.settled());
+        CHECK(until([&]{return m.images.queued()==0;}));
+        CHECK(m.images.get(photo,Quality::Fast).frame);
+        auto starts=m.images.starts();
+        CHECK(!starts[int(Quality::Full)] && !starts[int(Quality::Develop)]);
+        // No new key arrives. The timer must resume the selected photo even
+        // when there is no decoder notification left to wake the window.
+        m.settled_=Clock::now();
+        m.tick();
+        CHECK(!m.rapidNavigation() && m.settled());
+        CHECK(until([&]{return m.images.starts()[int(Quality::Develop)]==1;}));
+    }
+};
+}
 static void marks(const fs::path& data) {
     Photo raw;raw.path=L"风景.ARW";raw.meta.raw=true;raw.file.id="one";
     Photo another=raw;another.file.id="two";
@@ -151,6 +175,7 @@ static void gallery(const fs::path& src,const fs::path& root) {
     try{scan(library,13,db,[]{return true;},[](Message&&){});}
     catch(const Cancelled&){cancelled=true;}
     CHECK(cancelled);
+    WorkspaceFixture::pacing(root/L"pacing",inspect(second/L"2025"/L"人像"/L"新相片.ArW"));
     std::atomic_uint notifications=0;
     {
         ImagePool loader([&]{++notifications;},64*MiB);
@@ -164,6 +189,22 @@ static void gallery(const fs::path& src,const fs::path& root) {
         loader.clearFailures();
         CHECK(!loader.get(p,Quality::Fast).ready());
     }
+    notifications=0;
+    {
+        ImagePool loader([&]{++notifications;},64*MiB);
+        auto a=list.front().photo,b=list.back().photo;
+        loader.demand({{a,Quality::Fast,false,false},{b,Quality::Full,true}});
+        CHECK(until([&]{return !loader.queued();}));
+        CHECK(loader.get(a,Quality::Fast).frame && !loader.get(b,Quality::Full).ready());
+        CHECK(loader.starts()[int(Quality::Full)]==0);
+        // One visible request must win over an overlapping silent prefetch,
+        // with no duplicate decode and no wake for an off-screen thumbnail.
+        loader.demand({{b,Quality::Thumb,false,false},{a,Quality::Thumb,false,false},{a,Quality::Thumb}});
+        CHECK(until([&]{return !loader.queued() && notifications.load();}));
+        CHECK(loader.get(a,Quality::Thumb).frame && loader.get(b,Quality::Thumb).frame);
+        CHECK(loader.starts()[int(Quality::Thumb)]==2);
+    }
+    CHECK(notifications==1);
     std::atomic_uint64_t completed=0,changed=0;
     {
         Browser watch(db,[&](Message&& m){

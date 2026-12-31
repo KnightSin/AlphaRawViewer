@@ -3,11 +3,153 @@
 #include "drawVertex.h"
 #include "drawPixel.h"
 #include "histogram.h"
+#include <condition_variable>
+#include <thread>
+#include <utility>
 
 namespace c2 {
 namespace {
 D2D1_COLOR_F color(Ink c,float a=1) {return D2D1::ColorF(c,a);}
 constexpr DXGI_FORMAT format=DXGI_FORMAT_B8G8R8A8_UNORM;
+}
+
+// Only use the thread-safe device here. Present, the immediate context, mip
+// generation and texture eviction stay on the window thread. There is no FIFO
+// of obsolete photos: the active and reference panes each get one slot.
+struct Graphics::UploadQueue {
+    struct Slot {
+        uint64_t serial=0;
+        size_t bytes=0;
+        FramePtr request;
+        ComPtr<ID3D11Texture2D> pixels;
+        bool done=false;
+    };
+    std::array<Slot,2> slots;
+    std::mutex mutex;
+    std::condition_variable available;
+    uint64_t inFlight=0;
+    size_t inFlightBytes=0;
+    bool stop=false;
+    std::thread worker;
+    UploadQueue(ID3D11Device* device,std::function<void()> wake)
+        :worker([this,device,wake=std::move(wake)]{
+            SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+            for(;;){
+                FramePtr frame;
+                {
+                    std::unique_lock lock(mutex);
+                    available.wait(lock,[&]{return stop || slots[0].request || slots[1].request;});
+                    if(stop)return;
+                    frame=std::move(slots[slots[0].request?0:1].request);
+                    inFlight=frame->serial;
+                    inFlightBytes=frame->size();
+                }
+                D3D11_TEXTURE2D_DESC d{};
+                d.Width=frame->w;d.Height=frame->h;d.MipLevels=d.ArraySize=1;
+                d.Format=format;d.SampleDesc.Count=1;
+                d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+                D3D11_SUBRESOURCE_DATA initial{frame->pixels.data(),UINT(frame->w*4),0};
+                ComPtr<ID3D11Texture2D> texture;
+                // If creation fails, unblock the normal synchronous path.
+                device->CreateTexture2D(&d,&initial,&texture);
+                bool publish=false;
+                {
+                    std::lock_guard lock(mutex);
+                    if(stop)return;
+                    inFlight=0;
+                    inFlightBytes=0;
+                    for(auto& slot:slots)if(slot.serial==frame->serial){
+                        slot.pixels=std::move(texture);slot.done=true;publish=true;
+                        break;
+                    }
+                }
+                if(publish)wake();
+            }
+        }){}
+    ~UploadQueue(){
+        {std::lock_guard lock(mutex);stop=true;}
+        available.notify_one();
+        worker.join();
+    }
+    size_t reserved(){
+        std::lock_guard lock(mutex);
+        // CreateTexture2D cannot be cancelled. Count an abandoned upload
+        // until the worker returns, but never count an active slot twice.
+        bool orphan=inFlight && inFlight!=slots[0].serial && inFlight!=slots[1].serial;
+        return slots[0].bytes+slots[1].bytes+(orphan?inFlightBytes:0);
+    }
+    std::array<bool,2> prepare(const std::array<FramePtr,2>& frames,Graphics& graphics){
+        std::array<Slot,2> retired{};
+        std::array<bool,2> ready{true,true},enqueue{};
+        {
+            std::lock_guard lock(mutex);
+            // Reconcile both panes at once. A cached pane must not cancel a
+            // pending or completed upload moving to the opposite pane.
+            if(!frames[0] && !frames[1] && !slots[0].serial && !slots[1].serial)return ready;
+            retired.swap(slots);
+            for(size_t i=0;i<slots.size();++i){
+                const auto& frame=frames[i];
+                if(!frame)continue;
+                if(i && slots[0].serial==frame->serial){ready[i]=ready[0];continue;}
+                auto& slot=slots[i];
+                for(auto& prior:retired)if(prior.serial==frame->serial){
+                    slot=std::exchange(prior,{});
+                    break;
+                }
+                if(!slot.serial){
+                    slot.serial=frame->serial;
+                    slot.bytes=frame->size();
+                    // A quick return can reattach to the worker's current job.
+                    enqueue[i]=slot.serial!=inFlight;
+                }
+                ready[i]=slot.done;
+            }
+        }
+        if(enqueue[0] || enqueue[1]){
+            // Release stale resources and evict cold cache entries outside
+            // the queue lock, before the worker can see the new requests.
+            retired={};
+            graphics.makeRoom(0);
+            {
+                std::lock_guard lock(mutex);
+                for(size_t i=0;i<slots.size();++i)if(enqueue[i])slots[i].request=frames[i];
+            }
+            available.notify_one();
+        }
+        return ready;
+    }
+    ComPtr<ID3D11Texture2D> take(uint64_t serial){
+        std::lock_guard lock(mutex);
+        for(auto& slot:slots)if(slot.serial==serial)
+            return std::exchange(slot,Slot{}).pixels;
+        return {};
+    }
+};
+
+void Graphics::enableBackgroundUploads(std::function<void()> wake){
+    D3D11_FEATURE_DATA_THREADING support{};
+    if(warp_ || !wake || FAILED(gpu_->CheckFeatureSupport(D3D11_FEATURE_THREADING,&support,sizeof support)) ||
+        !support.DriverConcurrentCreates)return;
+    try{uploads_=std::make_unique<UploadQueue>(gpu_.Get(),std::move(wake));}
+    catch(const std::system_error&){ /* Thread unavailable. Keep synchronous uploads. */ }
+}
+std::array<bool,2> Graphics::prepareDetails(const FramePtr& current,const FramePtr& other){
+    if(!uploads_)return {true,true};
+    const size_t allowance=std::min<size_t>(256*MiB,limit_/8);
+    auto stage=[&](const FramePtr& f)->FramePtr{
+        if(!f || f->size()<16*MiB || f->size()>allowance || images_.contains(f->serial))return {};
+        return f;
+    };
+    std::array<FramePtr,2> frames{stage(current),stage(other)};
+    if(frames[0] || frames[1]){
+        // Protect the cached pane when its partner needs staging space.
+        if(!frames[0])warm(current,false);
+        if(!frames[1])warm(other,false);
+    }
+    return uploads_->prepare(frames,*this);
+}
+size_t Graphics::stagingBytes() const {
+    return uploads_?uploads_->reserved():0;
 }
 
 void verify(HRESULT hr,const char* step) {
@@ -83,6 +225,7 @@ Graphics::Graphics(HWND window,int width,int height,float dpi,DeviceInit init)
     resize(width,height,dpi);
 }
 Graphics::~Graphics() {
+    uploads_.reset();
     if(paint_) paint_->SetTarget(nullptr);
     if(ctx_) {ctx_->ClearState();ctx_->Flush();}
 }
@@ -154,7 +297,7 @@ void Graphics::clear() {
         DXGI_QUERY_VIDEO_MEMORY_INFO info{};
         if(SUCCEEDED(adapter_->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)) && info.Budget>0) {
             auto remaining=info.Budget>info.CurrentUsage?info.Budget-info.CurrentUsage:0;
-            auto available=std::min<uint64_t>(info.Budget,remaining+used_);
+            auto available=std::min<uint64_t>(info.Budget,remaining+used_+stagingBytes());
             limit_=std::clamp<size_t>(size_t(available/4),256*MiB,8*GiB);
         }
     }
@@ -171,7 +314,20 @@ void Graphics::evict(TextureCache& cache,Surface* replacement) {
     cache.lru.pop_back();
     images_.erase(it);
 }
+void Graphics::makeRoom(size_t bytes,Surface* replacement) {
+    // Keep the hot cache usable right up to its budget. Only actual pending
+    // uploads need space, including while their mip chains are allocated.
+    bytes+=stagingBytes();
+    while(!images_.empty() && used_+bytes>limit_) {
+        auto earlier=[&](const TextureCache& c){return images_.at(c.lru.back()).stamp;};
+        bool full=previews_.lru.empty() || (!details_.lru.empty() && earlier(details_)<earlier(previews_));
+        evict(full?details_:previews_,replacement);
+    }
+}
 bool Graphics::trimIdle(bool keepThumbs) {
+    // The two staging slots belong to visible panes, not the texture cache.
+    // Only a new pane request or upload may retire them. Discarding a pending
+    // slot here could also swallow the last wakeup of a slow upload.
     // D3D resources belong to the render thread. Bound each batch and leave
     // room for the last comparison, a survey page and the warm neighbours.
     auto until=Clock::now()+(keepThumbs?250us:2ms);
@@ -207,11 +363,7 @@ ID3D11ShaderResourceView* Graphics::upload(const Frame& f) {
     // Leave fast browsing free to use the adapter's dynamic budget. A
     // smaller fixed ceiling here causes repeated uploads on long sweeps.
     if(detail)while(!cache.lru.empty() && cache.bytes+s.bytes>2*GiB)evict(cache,&s);
-    while(!images_.empty() && used_+s.bytes>limit_) {
-        auto earlier=[&](const TextureCache& c){return images_.at(c.lru.back()).stamp;};
-        bool full=previews_.lru.empty() || (!details_.lru.empty() && earlier(details_)<earlier(previews_));
-        evict(full?details_:previews_,&s);
-    }
+    makeRoom(s.bytes,&s);
     ComPtr<ID3D11Resource> texture;
     if(s.view)s.view->GetResource(&texture);
     else{
@@ -225,7 +377,9 @@ ID3D11ShaderResourceView* Graphics::upload(const Frame& f) {
         texture=std::move(fresh);
         verify(gpu_->CreateShaderResourceView(texture.Get(),nullptr,&s.view),"照片取样");
     }
-    ctx_->UpdateSubresource(texture.Get(),0,nullptr,f.pixels.data(),UINT(f.w*4),0);
+    auto staged=detail&&uploads_?uploads_->take(f.serial):ComPtr<ID3D11Texture2D>{};
+    if(staged)ctx_->CopySubresourceRegion(texture.Get(),0,0,0,0,staged.Get(),0,nullptr);
+    else ctx_->UpdateSubresource(texture.Get(),0,nullptr,f.pixels.data(),UINT(f.w*4),0);
     ctx_->GenerateMips(s.view.Get());
     auto& surface=images_.emplace(f.serial,std::move(s)).first->second;
     cache.lru.push_front(f.serial);

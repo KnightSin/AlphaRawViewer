@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AlphaRawViewer VERSION 3.2.0 LANGUAGES C CXX RC)
+project(AlphaRawViewer VERSION 3.2.1 LANGUAGES C CXX RC)
 # The in-app label, Windows properties and installer share the project version.
 set(app_manifest "${CMAKE_CURRENT_BINARY_DIR}/app.manifest")
 configure_file(src/app.manifest "${app_manifest}" @ONLY)
@@ -158,6 +158,8 @@ target_link_libraries(c2_organization_tests PRIVATE c2ui windowscodecs)
 if(C2_SAMPLES)
   add_test(NAME c2_organization COMMAND c2_organization_tests "${C2_SAMPLES}")
   add_test(NAME c2_multi COMMAND c2_multi_tests "${C2_SAMPLES}")
+  # Both exercises use the application's session-wide file move guard.
+  set_tests_properties(c2_organization c2_multi PROPERTIES RESOURCE_LOCK photo_move)
   add_test(NAME c2_classic COMMAND c2_classic_tests "${C2_SAMPLES}")
 endif()
 c2_target(c2_ui_tests)

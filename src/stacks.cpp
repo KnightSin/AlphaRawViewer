@@ -1,5 +1,6 @@
 #include "stacks.hpp"
 #include <bcrypt.h>
+#include <execution>
 namespace c2 {
 FileNo fileNumber(const fs::path& path) {
     auto stem=path.stem().native();
@@ -33,11 +34,24 @@ FileNo fileNumber(const fs::path& path) {
     }
     return result;
 }
+namespace {
+// Most consecutive shots use the exact same directory spelling. Compare
+// that prefix in-place before constructing paths for the Windows fallback.
+bool identicalFolder(const fs::path& a,const fs::path& b){
+    std::wstring_view l=a.native(),r=b.native();
+    auto n=l.find_last_of(L"/\\");
+    return n!=l.npos && n==r.find_last_of(L"/\\") && l.substr(0,n+1)==r.substr(0,n+1);
+}
+bool sameCamera(const Meta& l,const Meta& r){
+    return l.model==r.model && l.make==r.make && l.cameraSerial==r.cameraSerial;
+}
+}
 bool sameBurst(const Photo& a,const Photo& b,int ms) {
     auto& l=a.meta;auto& r=b.meta;
-    if(!l.raw||!r.raw||l.model.empty()||l.model!=r.model||l.make!=r.make||l.cameraSerial!=r.cameraSerial||
+    if(!l.raw||!r.raw||l.model.empty()||!sameCamera(l,r)||
         (l.burstId>=0 && r.burstId>=0 && l.burstId!=r.burstId)||
-        l.sequence==0||r.sequence==0||r.sequence==1|| !samePath(a.path.parent_path(),b.path.parent_path()))return false;
+        l.sequence==0||r.sequence==0||r.sequence==1||
+        (!identicalFolder(a.path,b.path)&&!samePath(a.path.parent_path(),b.path.parent_path())))return false;
     auto adjacent=[&]{
         auto x=fileNumber(a.path),y=fileNumber(b.path);
         return x.number>=0 && x.number+1==y.number && lower(x.prefix)==lower(y.prefix);
@@ -204,9 +218,37 @@ void Stacks::remapIds(const std::unordered_map<std::string,std::string>& ids){
 }
 void Stacks::rebuild(std::span<const Item> items,bool reversed){
     mapping_.assign(items.size(),-1);groups_.clear();pendingSamples=false;
+    if(!automatic && manual_.empty())return;
+    enum class Link:uint8_t {Unknown,Separate,Join,Sample};
+    auto compare=[&](const Photo& before,const Photo& p){
+        if(mode==StackMode::Time){
+            auto left=before.meta.captureTimeMs(),right=p.meta.captureTimeMs();
+            return left>=0 && right>=left && right-left<=interval?Link::Join:Link::Separate;
+        }
+        if(!sameBurst(before,p,interval))return Link::Separate;
+        return needsSample(before,p)?Link::Sample:Link::Join;
+    };
+    // Timestamp conversion and filename parsing are independent for adjacent
+    // shots. Apply the results in order, only if that photo is still the tail
+    // after manual groups, camera changes and counter resets are considered.
+    int step=reversed?-1:1;
+    std::vector<Link> links;
+    if(automatic && items.size()>=8192){
+        links.resize(items.size());
+        std::transform(std::execution::par,items.begin(),items.end(),links.begin(),[&](const Item& item){
+            int prev=int(&item-items.data())-step;
+            auto& p=*item.photo;
+            if(prev<0 || prev>=int(items.size()) || !p.meta.raw)return Link::Unknown;
+            auto& before=*items[prev].photo;
+            if(!before.meta.raw || !sameCamera(before.meta,p.meta) || !identicalFolder(before.path,p.path))
+                return Link::Unknown;
+            return compare(before,p);
+        });
+    }
     std::unordered_map<std::string,int> manual;
     struct Tail {int index=-1,burst=-1,frame=-1;};
     std::unordered_map<std::wstring,Tail> tails;
+    Tail* recent=nullptr;
     auto add=[&](std::string key,bool fixed){
         groups_.push_back({std::move(key),{},-1,true,fixed});
         return int(groups_.size())-1;
@@ -215,7 +257,7 @@ void Stacks::rebuild(std::span<const Item> items,bool reversed){
         int i=reversed?int(items.size())-1-n:n;
         auto& p=*items[i].photo;
         if(!p.meta.raw)continue;
-        auto it=manual_.find(p.file.id);
+        auto it=manual_.empty()?manual_.end():manual_.find(p.file.id);
         if(it!=manual_.end()&&(!automatic||!manualOnly_.contains(p.file.id))){
             if(it->second.empty())continue;
             // Moving just the selected members splits a manual stack by
@@ -226,26 +268,28 @@ void Stacks::rebuild(std::span<const Item> items,bool reversed){
         }
         if(!automatic)continue;
         if(mode==StackMode::Burst&&p.meta.sequence==0){
+            recent=nullptr;
             if(!tails.empty())tails.erase(cameraKey(p));
             continue;
         }
-        auto& tail=tails[cameraKey(p)];
+        // Reuse the last lane only on an exact match. Interleaved cameras,
+        // spelling differences and folder changes still use the normal key.
+        auto link=!links.empty() && recent && recent->index==i-step?links[i]:Link::Unknown;
+        if(link==Link::Unknown && (!recent || !sameCamera(items[recent->index].photo->meta,p.meta) ||
+           !identicalFolder(items[recent->index].photo->path,p.path)))recent=&tails[cameraKey(p)];
+        auto& tail=*recent;
         auto previous=std::exchange(tail,Tail{i,p.meta.burstId,p.meta.sequence});
         int prev=previous.index;
         if(prev<0)continue;
         auto& before=*items[prev].photo;
-        if(mode==StackMode::Time){
-            // Camera lanes and folders remain separate. In this mode a new
-            // shutter press or a single shot does not break the time chain.
-            auto left=before.meta.captureTimeMs(),right=p.meta.captureTimeMs();
-            if(left<0||right<left||right-left>interval)continue;
-        }else{
-            if(!sameBurst(before,p,interval))continue;
+        if(link==Link::Unknown)link=compare(before,p);
+        if(link==Link::Separate)continue;
+        if(mode==StackMode::Burst){
             // A frame with missing tags cannot bridge two known bursts or a
             // counter reset, even if both adjacent time gaps look plausible.
             if(previous.burst>=0&&tail.burst>=0&&previous.burst!=tail.burst)continue;
             if(previous.frame>0&&tail.frame>0&&tail.frame<=previous.frame)continue;
-            if(needsSample(before,p)){
+            if(link==Link::Sample){
                 auto& a=items[prev].burstSample;auto& b=items[i].burstSample;
                 if(a.empty()||b.empty())pendingSamples=true;
                 if(a.size()!=32||b.size()!=32||a==b)continue;
@@ -282,6 +326,16 @@ void Stacks::rebuild(std::span<const Item> items,bool reversed){
                 if(items[i].photo->file.id==choice->second.cover)group.cover=i;
             }
         }
+    }
+}
+void Stacks::reverse(std::span<const Item> items,bool reversed){
+    // During a scan, additional items may have arrived since the last build.
+    if(mapping_.size()!=items.size()){rebuild(items,reversed);return;}
+    std::reverse(mapping_.begin(),mapping_.end());
+    const int last=int(items.size())-1;
+    for(auto& group:groups_){
+        group.cover=last-group.cover;
+        for(int& index:group.members)index=last-index;
     }
 }
 const Stack* Stacks::get(int i) const {

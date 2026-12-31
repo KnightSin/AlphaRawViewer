@@ -24,8 +24,16 @@ class XmpSync {
         uint64_t serial=0;
         bool failed=false;
     };
+    // Read-only inspections need neither an edit journal nor a baseline.
+    // Most photos have no cached metadata at all.
+    struct Check {
+        PhotoPtr photo;
+        std::unique_ptr<Metadata> local;
+        uint64_t serial;
+        SyncOp op;
+    };
     struct Lane {
-        std::deque<Work> checks;
+        std::deque<Check> checks;
         PhotoPtr checking;
         std::deque<std::string> order;
         std::unordered_map<std::string,Work> edits;

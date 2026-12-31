@@ -12,6 +12,7 @@ struct Need {
     PhotoPtr photo;
     Quality quality;
     bool keepOnly=false; // Retain a running decode without starting a new one.
+    bool notify=true; // Off-screen prefetches don't require a repaint.
     std::string key() const;
     Quality lane() const {return photo->meta.rawPreviewOnly?Quality::Develop:quality;}
 };
@@ -46,7 +47,8 @@ class ImagePool {
     std::unordered_map<std::string,std::shared_ptr<std::atomic_bool>> active_;
     std::array<Bucket,4> buckets_;
     std::unordered_map<std::string,CacheEntry> cache_;
-    std::unordered_set<std::string> visible_;
+    // Current request wins if an in-flight prefetch becomes visible.
+    std::unordered_map<std::string,bool> wanted_;
     std::function<void()> changed_;
     size_t bytes_=0, limit_;
     bool closing_=false;

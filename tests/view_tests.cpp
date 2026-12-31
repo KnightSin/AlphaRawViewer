@@ -3,10 +3,45 @@
 
 using namespace test;
 namespace {
+void delayedDetail(const fs::path& gallery,const fs::path& data){
+    Workspace m(data,{},512*MiB);
+    m.open({gallery});
+    CHECK(until([&]{m.tick();return !m.scanning && m.frame && m.count()==5;},10000));
+    int target=-1;
+    for(int i=0;i<m.count();++i)
+        if(i!=m.index() && m.item(i)->photo->meta.fullPreview)target=i;
+    CHECK(target>=0);
+    auto p=m.item(target)->photo;
+    auto previous=m.frame;
+    bool ready=false;
+    m.prepareDetails=[&](const FramePtr& f,const FramePtr&){return std::array{!f || ready,true};};
+    m.select(target);m.askFull();
+    CHECK(until([&]{
+        m.tick();
+        return m.images.get(p,Quality::Full).frame && m.images.get(p,Quality::Fast).frame;
+    },10000));
+    m.tick();
+    CHECK(m.frame!=previous && m.frame==m.images.get(p,Quality::Fast).frame);
+    ready=true;m.tick();
+    CHECK(m.frame==m.images.get(p,Quality::Full).frame);
+    auto full=m.frame;
+    FramePtr requested;
+    m.prepareDetails=[&](const FramePtr& f,const FramePtr&){
+        requested=f;
+        return std::array{!f || f->quality!=Quality::Develop,true};
+    };
+    m.run({Command::Develop});
+    CHECK(until([&]{m.tick();return requested && requested->quality==Quality::Develop;},15000));
+    CHECK(m.frame==full);
+    m.run({Command::Embedded});
+    CHECK(m.frame==full && requested==full);
+    m.prepareDetails={};
+}
 void exercise(const fs::path& src,const fs::path& out,bool software) {
     Temp temp;
     auto gallery=temp.path/L"gallery";
     makeGallery(src,gallery);
+    if(!software)delayedDetail(gallery,temp.path/L"delayed");
     if(!out.empty())fs::create_directories(out);
     Graphics gpu(nullptr,1366,768,96,software);
     std::cout<<"Device "<<utf8(gpu.deviceName())<<std::endl;
@@ -99,6 +134,13 @@ void exercise(const fs::path& src,const fs::path& out,bool software) {
     draw();CHECK(s.zoom>1 && m.index()==2);
     auto z=s.zoom,cx=s.cx;
     key(VK_RIGHT);settle();CHECK(m.index()==3 && m.otherIndex()==1 && s.zoom==z && s.cx==cx);
+    auto other=l.otherViewport;
+    ui.press(other.cx(),other.cy(),false,true);ui.release(other.cx()+18,other.cy());draw();
+    CHECK(s.zoom==z && s.cx<cx && m.index()==3 && m.otherIndex()==1);
+    ui.press(other.cx(),other.cy(),false,true);ui.release(other.cx(),other.cy());draw();
+    CHECK(!s.zoom && s.cx==.5f && s.cy==.5f && m.index()==3 && m.otherIndex()==1);
+    CHECK(l.image.w<=l.viewport.w && l.otherImage.w<=other.w);
+    key('Z');draw();CHECK(s.zoom==1);
     key('0',true);draw();CHECK(s.zoom==0);
     click(Command::Preset,4);draw();CHECK(m.applied() && m.applied(true)==m.applied());
     auto hold=ui.find({Command::Compare})->box;

@@ -277,6 +277,7 @@ void PhotoView::footer() {
         g().text(L"未选择照片   ·   单击选择",{r.w*leftWidth,r.y,r.w*(.66f-leftWidth),r.h},11,mid,Align::Middle);
     }else if(m.frame) {
         std::wstring hint=r.w<1040?L"R 裁切   ·   Ctrl+Z 后退":L"拖动平移   ·   双击 100%   ·   滚轮缩放";
+        if(m.state.zoom>0)hint=r.w<1040?L"滚轮缩放   ·   中键适应窗口":L"拖动平移   ·   滚轮缩放   ·   中键适应窗口";
         if(m.browsingRaw()&&m.hasViewableCrop()){
             if(m.state.cropPreview)hint=L"已裁切   ·   O 查看全图   ·   R 编辑";
             else hint=m.state.showCropFrame?L"裁切框只读   ·   Shift+O 隐藏   ·   R 编辑":L"Shift+O 显示裁切框   ·   O 裁切预览";
@@ -303,7 +304,7 @@ void PhotoView::footer() {
         g().text(hint,{r.w*leftWidth,r.y,r.w*(.66f-leftWidth),r.h},11,mid,Align::Middle);
     }
     auto scale=m.state.zoom>0?std::format(L"{:.0f}%",m.state.zoom*100):L"适应";
-    if(m.state.keepZoom)scale+=L" 锁定";
+    if(m.state.keepZoom && m.state.zoom>0)scale+=L" 锁定";
     std::wstring right;
     if(m.frame && !m.state.grid&&!m.state.survey)
         right=std::format(L"{} × {}   ·   {}    ",m.imageSize().w,m.imageSize().h,scale);

@@ -153,10 +153,7 @@ void verifyInterop(const fs::path& fixtures){
     std::cout<<"Current writer in memory: Lightroom XMP "<<before.size()
         <<" bytes, "<<delta<<" changed byte, reversible. ARW "<<sample.size()<<" bytes, exact match.\n";
 }
-void stress(){
-    Temp tmp;
-    Stacks stacks(tmp.path);
-    constexpr int n=100000,files=2000;
+std::vector<Item> syntheticShots(const fs::path& folder,int n,bool searchable){
     std::vector<Item> shots;
     shots.reserve(n);
     for(int i=0;i<n;++i){
@@ -164,9 +161,17 @@ void stress(){
         p->file.id=std::to_string(i);p->meta.model=L"ILCE-7CM2";p->meta.make=L"SONY";
         p->meta.raw=true;p->meta.when=L"2026-12-27 15:30:25";p->meta.sequence=i%10+1;
         p->meta.subSecond=std::to_wstring(100+80*(i%10));
-        p->path=tmp.path/std::format(L"DSC{:06}.ARW",i);
+        p->path=folder/std::format(L"DSC{:06}.ARW",i);
+        if(searchable){p->file.size=i+1;p->prepare();}
         shots.push_back({p});
     }
+    return shots;
+}
+void stress(){
+    Temp tmp;
+    Stacks stacks(tmp.path);
+    constexpr int n=100000,files=2000;
+    auto shots=syntheticShots(tmp.path,n,false);
     std::cout<<"phase,count,wall_ms,per_second,cpu_pct,private_end_MiB,private_delta_MiB\n";
     std::vector<int> result;
     measure("group_camera",n,[&]{
@@ -210,8 +215,39 @@ void stress(){
         times[times.size()/2],times[times.size()*95/100],times[times.size()*99/100],sync.writes.load());
 }
 }
+namespace c2 {
+struct WorkspaceFixture {
+    static void timeline(int count){
+        Temp tmp;
+        Workspace m(tmp.path/L"db");
+        m.items_=syntheticShots(tmp.path,count,true);
+        auto& shots=m.items_;
+        measure("rebuild",count,[&]{m.stacks.rebuild(shots,false);});
+        measure("project",count,[&]{m.project();});
+        CHECK(m.count()==count/10 && m.stacks.count()==count/10);
+        auto first=m.item(0)->photo;
+        m.state.grid=true;
+        measure("reverse",count,[&]{m.run({Command::Sort});});
+        CHECK(m.item(m.count()-1)->photo==first);
+        measure("reverse2",count,[&]{m.run({Command::Sort});});
+        CHECK(m.item(0)->photo==first);
+        // Time the scanner's work separately from the UI. No actual RAW or
+        // sidecar files are created, and no edits are submitted.
+        measure("index_worker",count,[&]{m.bySidecar_=m.indexSidecars(shots);});
+        CHECK(m.bySidecar_.size()==shots.size());
+        measure("watch",count,[&]{m.watchRatings(true);});
+        measure("cancel",count,[&]{m.xmp.cancelChecks();});
+        measure("release_ui",count,[&]{m.retireCatalog(shots,m.bySidecar_);});
+        CHECK(shots.empty() && m.bySidecar_.empty());
+    }
+};
+}
 int wmain(int argc,wchar_t** argv)try{
-    if(argc==3 && std::wstring_view(argv[1])==L"--large")large(absolutePath(argv[2]));
+    if(argc==2 && std::wstring_view(argv[1])==L"--timeline"){
+        std::cout<<"phase,count,wall_ms,per_second,cpu_pct,private_end_MiB,private_delta_MiB\n";
+        for(int n:{2500,10000,100000})WorkspaceFixture::timeline(n);
+    }
+    else if(argc==3 && std::wstring_view(argv[1])==L"--large")large(absolutePath(argv[2]));
     else if(argc==3 && std::wstring_view(argv[1])==L"--matrix")matrix(absolutePath(argv[2]));
     else if(argc==3 && std::wstring_view(argv[1])==L"--lightroom")interop(absolutePath(argv[2]));
     else if(argc==3 && std::wstring_view(argv[1])==L"--verify-lightroom")verifyInterop(absolutePath(argv[2]));

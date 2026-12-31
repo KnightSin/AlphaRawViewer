@@ -58,7 +58,7 @@ class PhotoView {
     float scroll_=0,scrollMax_=0,gridScroll_=0,gridSize_=194;
     int stripStart_=0,lastIndex_=-1,previousCount_=0,histMode_=0;
     bool lastGrid_=false;
-    enum class Drag { Idle, Roi, Pan, Scroll, GridScroll };
+    enum class Drag { Idle, Roi, MiddlePress, Pan, Scroll, GridScroll };
     Drag drag_=Drag::Idle;
     Action down_{};
     float startX_=0,startY_=0,startCX_=0,startCY_=0;

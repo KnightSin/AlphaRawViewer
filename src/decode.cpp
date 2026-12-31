@@ -1,4 +1,5 @@
 #include "cameras.hpp"
+#include <emmintrin.h>
 #include <turbojpeg.h>
 #include <lcms2.h>
 #include <libraw/libraw.h>
@@ -269,23 +270,72 @@ std::shared_ptr<Frame> decodeJPEG(View data,int edge,int colorSpace,const Cancel
     return frame;
 }
 
+namespace {
+// Four BGRA pixels fit one SSE2 register on every Windows x64 target.
+__m128i loadFour(const uint8_t* p){return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));}
+void storeFour(uint8_t* p,__m128i v){_mm_storeu_si128(reinterpret_cast<__m128i*>(p),v);}
+void reflectRow(uint8_t* row,int width){
+    auto end=row+width*4;
+    while(end-row>=32){
+        end-=16;
+        auto left=loadFour(row),right=loadFour(end);
+        storeFour(row,_mm_shuffle_epi32(right,_MM_SHUFFLE(0,1,2,3)));
+        storeFour(end,_mm_shuffle_epi32(left,_MM_SHUFFLE(0,1,2,3)));
+        row+=16;
+    }
+    while(end-row>=8){end-=4;std::swap_ranges(row,row+4,end);row+=4;}
+}
+void transposeFour(const uint8_t* src,int pitch,uint8_t* dst,int step){
+    auto a=loadFour(src),b=loadFour(src+pitch),c=loadFour(src+2*pitch),d=loadFour(src+3*pitch);
+    auto ab=_mm_unpacklo_epi32(a,b),cd=_mm_unpacklo_epi32(c,d);
+    storeFour(dst,_mm_unpacklo_epi64(ab,cd));
+    storeFour(dst+step,_mm_unpackhi_epi64(ab,cd));
+    ab=_mm_unpackhi_epi32(a,b);cd=_mm_unpackhi_epi32(c,d);
+    storeFour(dst+2*step,_mm_unpacklo_epi64(ab,cd));
+    storeFour(dst+3*step,_mm_unpackhi_epi64(ab,cd));
+}
+}
 void rotatePixels(Frame& f,int o,const Cancel& cancel) {
     if(o<2||o>8) return;
-    int w=f.w, h=f.h;
-    if(o>=5) std::swap(f.w,f.h);
-    bool mx=o==2||o==3||o==6||o==7, my=o==3||o==4||o==7||o==8;
-    Bytes out(f.size());
-    for(int yy=0; yy<h; yy+=32) {
-        checkpoint(cancel);
-        for(int xx=0; xx<w; xx+=32)
-            for(int y=yy; y<std::min(yy+32,h); ++y)
-                for(int x=xx; x<std::min(xx+32,w); ++x) {
-                    int dx=o>=5?y:x,dy=o>=5?x:y;
-                    if(mx) dx=f.w-1-dx;
-                    if(my) dy=f.h-1-dy;
-                    memcpy(&out[(size_t(dy)*f.w+dx)*4],&f.pixels[(size_t(y)*w+x)*4],4);
-                }
+    const int w=f.w,h=f.h;
+    if(o<=4){
+        // Non-transposed orientations need no second full-size frame.
+        if(o!=2)for(int y=0;y<h/2;++y){
+            if(!(y%32))checkpoint(cancel);
+            auto row=f.pixels.data()+size_t(y)*w*4;
+            std::swap_ranges(row,row+w*4,f.pixels.data()+size_t(h-y-1)*w*4);
+        }
+        if(o!=4)for(int y=0;y<h;++y){
+            if(!(y%32))checkpoint(cancel);
+            reflectRow(f.pixels.data()+size_t(y)*w*4,w);
+        }
+        return;
     }
+    const bool mx=o==6||o==7,my=o==7||o==8;
+    const int pitch=mx?-4*w:4*w,step=my?-4*h:4*h;
+    Bytes out(f.size());
+    // Keep both sides of the transpose cache-local. Signed strides handle
+    // the mirrors without a separate pass or reordering color channels.
+    for(int yy=0;yy<h;yy+=32){
+        checkpoint(cancel);
+        for(int xx=0;xx<w;xx+=32){
+            int bottom=std::min(yy+32,h),right=std::min(xx+32,w);
+            for(int y=yy;y<bottom;y+=4){
+                int x=xx;
+                if(y+4<=bottom)for(;x+4<=right;x+=4){
+                    auto src=f.pixels.data()+(size_t(mx?y+3:y)*w+x)*4;
+                    auto dst=out.data()+(size_t(my?w-1-x:x)*h+(mx?h-y-4:y))*4;
+                    transposeFour(src,pitch,dst,step);
+                }
+                // Odd-sized crops can leave a partial row or column.
+                for(;x<right;++x)for(int row=y;row<std::min(y+4,bottom);++row){
+                    auto to=size_t(my?w-1-x:x)*h+(mx?h-1-row:row);
+                    memcpy(out.data()+to*4,f.pixels.data()+(size_t(row)*w+x)*4,4);
+                }
+            }
+        }
+    }
+    std::swap(f.w,f.h);
     f.pixels.swap(out);
 }
 

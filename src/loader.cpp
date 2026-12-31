@@ -71,7 +71,7 @@ void ImagePool::prefetch(const PhotoPtr& photo) {
     const auto lane=int(need.lane());
     {
         std::lock_guard l(lock_);
-        if(closing_||cache_.contains(key)||active_.contains(key)||visible_.contains(key))return;
+        if(closing_||cache_.contains(key)||active_.contains(key)||wanted_.contains(key))return;
         jobs_[lane].push_front({std::move(key),std::move(need)});
     }
     available_[lane].notify_one();
@@ -83,7 +83,7 @@ void ImagePool::demand(const std::vector<Need>& requests) {
         if(closing_) return;
         if(pendingTrim_==Trim::Idle)pendingTrim_=Trim::None;
         for(auto& q:jobs_) q.clear();
-        visible_.clear();
+        wanted_.clear();
         // Insert hits in request order, ahead of the first untouched entry.
         // Repeatedly splicing at begin() would make distant neighbours newest.
         std::array<std::list<std::string>::iterator,4> front;
@@ -93,7 +93,7 @@ void ImagePool::demand(const std::vector<Need>& requests) {
             if(request.quality!=Quality::Thumb)pendingTrim_=Trim::None;
             auto key=request.key();
             if(auto it=cache_.find(key);it!=cache_.end()){
-                if(!visible_.insert(key).second)continue;
+                if(!wanted_.try_emplace(std::move(key),request.notify).second)continue;
                 const auto q=int(request.quality);
                 auto& lru=buckets_[q].lru;
                 if(it->second.position==front[q]) ++front[q];
@@ -104,12 +104,14 @@ void ImagePool::demand(const std::vector<Need>& requests) {
             bool live=running!=active_.end() && !running->second->load();
             // A cancelled job cannot satisfy a later request for the same key.
             if(request.keepOnly && !live)continue;
-            if(!visible_.insert(key).second || live)continue;
+            auto [wanted,inserted]=wanted_.try_emplace(key,request.notify);
+            if(!inserted)wanted->second|=request.notify;
+            if(!inserted || live)continue;
             const auto lane=int(request.lane());
-            jobs_[lane].push_back({key,request});
+            jobs_[lane].push_back({std::move(key),request});
             ++pending[lane];
         }
-        for(auto& [key,flag]:active_) if(!visible_.contains(key)) *flag=true;
+        for(auto& [key,flag]:active_) if(!wanted_.contains(key)) *flag=true;
     }
     // A cached navigation should not wake idle decoders or contend for lock_.
     for(size_t i=0;i<pending.size();++i) {
@@ -150,7 +152,7 @@ void ImagePool::trim(std::vector<FramePtr>& retired,Trim mode) {
             // Drop the lock between batches. A new demand cancels the rest.
             if(idle && retired.size()>=64){pendingTrim_=mode;return;}
             --at;
-            if(protect && visible_.contains(*at)) continue;
+            if(protect && wanted_.contains(*at)) continue;
             auto it=cache_.find(*at);
             if(auto& frame=it->second.data.frame) {
                 bytes_-=frame->size();
@@ -214,7 +216,7 @@ void ImagePool::run(Quality lane) {
                 }
                 cache_.emplace(work.key,CacheEntry{std::move(value),q,bucket.lru.begin()});
                 trim(retired,Trim::None);
-                notify=visible_.contains(work.key);
+                if(auto it=wanted_.find(work.key);it!=wanted_.end())notify=it->second;
             }
         }
         if(notify) changed_();

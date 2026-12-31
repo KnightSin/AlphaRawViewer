@@ -38,7 +38,7 @@ struct ViewState {
     const wchar_t* unlockHint() const {return classic?L"防误标已开启，按 Ctrl+Alt+L 解锁":L"防误标已开启，按 L 解锁";}
     bool grid=false,panel=true,strip=true,focus=true,locked=false,hand=true;
     bool develop=false,compare=false,help=false,searching=false,reverse=false;
-    bool keepZoom=false,temporary=false;
+    bool keepZoom=true,temporary=false;
     bool cropPreview=true,showCropFrame=true,straightenPreview=false;
     uint64_t geometryRevision=0;
     CropSync cropSync=CropSync::Idle;
@@ -138,7 +138,14 @@ class Workspace {
     std::function<void()> wake_;
     std::atomic_bool notified_=false;
     std::mutex incomingLock_;
-    std::deque<Message> incoming_;
+    using SidecarIndex=std::unordered_map<std::wstring,PhotoPtr>;
+    struct Incoming {
+        Message message;
+        std::optional<SidecarIndex> sidecars;
+    };
+    std::deque<Incoming> incoming_;
+    std::jthread retiring_;
+    void retireCatalog(std::vector<Item>& items,SidecarIndex& index);
     struct LutJob {
         uint64_t sequence;
         fs::path path;
@@ -165,7 +172,7 @@ class Workspace {
     std::deque<UndoEntry> undo_,redo_;
     std::vector<Item> items_;
     std::vector<int> filtered_;
-    std::unordered_map<std::wstring,PhotoPtr> bySidecar_;
+    SidecarIndex bySidecar_;
     std::unordered_map<std::string,RatingResult> xmpErrors_;
     // File versions survive sorting and renames. The preview is the active photo.
     std::unordered_map<std::string,PhotoPtr> picked_;
@@ -177,7 +184,7 @@ class Workspace {
     void updateSurvey();
     std::unordered_map<std::string,Metadata> metadata_;
     void storeMetadata(const Photo&,const Metadata&);
-    void inspectXmp(PhotoPtr,SyncOp);
+    void inspectXmp(const PhotoPtr&,SyncOp);
     bool changeMetadata(PhotoPtr,const Metadata&,const Metadata&,unsigned);
     std::string comparisonGroup_;
     std::wstring recoveryNotice_;
@@ -186,7 +193,8 @@ class Workspace {
     void reconcilePicks();
     bool applyBatch(Mark,Change,unsigned bits,int delta);
     bool replayBatch(UndoEntry&,bool forward);
-    void watchRatings();
+    static SidecarIndex indexSidecars(std::span<const Item> items);
+    void watchRatings(bool indexed=false);
     void receiveRatings();
     void stackAction(Action);
     void loadStackMode(StackMode mode);
@@ -201,10 +209,14 @@ class Workspace {
     PhotoPtr jpeg_;
     std::string presented_;
     bool detailed_=false;
+    bool rapidNavigation_=false;
+    Clock::time_point lastSelection_{};
+    std::optional<Quality> prefetchAfter_;
     bool embeddedOnly_=false;
     void post();
-    void handle(Message&&);
+    void handle(Message&&,std::optional<SidecarIndex> index={});
     void reload(bool force);
+    void resetPhotoView();
     void changed(bool selection);
     void single();
     void beginPair(int target);
@@ -269,6 +281,9 @@ public:
     const auto& recentFolders() const {return recentFolders_;}
     bool openRecent(const RecentFolder& folder);
     FramePtr frame,otherFrame;
+    // A native renderer can stage a large frame while its own fast preview
+    // remains on screen. Synchronous/offscreen users need no callback.
+    std::function<std::array<bool,2>(const FramePtr&,const FramePtr&)> prepareDetails;
     std::wstring otherIssue;
     // Destroy threads before the state and the incoming mailbox they use.
     MarkStore marks;
@@ -337,6 +352,7 @@ public:
     bool developing(const PhotoPtr& photo) const {return wantsRaw(photo);}
     bool adjusted() const {return state.preset||state.custom||(raw()&&!jpeg_&&(state.look||state.develop));}
     bool settled() const {return detailed_;}
+    bool rapidNavigation() const {return rapidNavigation_;}
     bool markable() const;
     bool canUndo() const {return !undo_.empty() && !(state.locked && undo_.back().changesMark());}
     bool canRedo() const {return !redo_.empty() && !(state.locked && redo_.back().changesMark());}

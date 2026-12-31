@@ -145,10 +145,10 @@ static void exercise(const fs::path& src,const fs::path& output) {
     click(Command::Jump);CHECK(s.focusReturn&&s.zoom==1&&s.focus);
     press('J');CHECK(!s.focusReturn&&!s.focus&&s.zoom==1.5f&&s.cx==.39f&&s.cy==.68f);
     s.focus=true;s.fit();press('J');
-    press('K');auto lockedX=s.cx,lockedY=s.cy;
+    CHECK(s.keepZoom);auto lockedX=s.cx,lockedY=s.cy;
     press(VK_LEFT);CHECK(s.zoom==1 && s.cx==lockedX && s.cy==lockedY);
     press(VK_RIGHT);CHECK(s.zoom==1 && s.cx==lockedX && s.cy==lockedY);
-    press('K');model.toast.clear();settle();
+    model.toast.clear();settle();
     press('Z');CHECK(s.zoom==0);draw();
     press('Q');draw(); // Temporary regions remain undoable under the mark lock.
     CHECK(!ui.find({Command::HistScope,1})->enabled&&!ui.find({Command::ExitArea}));
@@ -335,7 +335,9 @@ static void exercise(const fs::path& src,const fs::path& output) {
         model.open({dir,Source::Folder,{},false,false});
         wait([&]{return !model.scanning && model.frame;});
     };
-    openFolder(longName);draw(L"folders-long");
+    openFolder(longName);settle();
+    CHECK(model.thumb(model.index()));
+    draw(L"folders-long");
     CHECK(ui.find({Command::FolderMenu})->tip==longName.native());
     openFolder(other);settle();
     click(Command::FolderMenu);draw(L"folders-recent");

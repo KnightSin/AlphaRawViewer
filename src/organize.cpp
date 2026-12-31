@@ -1,7 +1,18 @@
 #include "workspace.hpp"
+#include <execution>
 
 namespace c2 {
 void Workspace::project(){
+    if(filter.active() && items_.size()>=8192){
+        // Photos, filter and in-memory marks are read-only until transform
+        // joins. Only evaluate membership in parallel. Cover selection, group
+        // ordering and the visible indices must remain deterministic.
+        std::vector<uint8_t> accepted(items_.size());
+        std::transform(std::execution::par,items_.cbegin(),items_.cend(),accepted.begin(),
+            [this](const Item& it){return uint8_t(matches(it));});
+        stacks.project(items_,state.reverse,[&](const Item& it){return accepted[&it-items_.data()]!=0;},filtered_);
+        return;
+    }
     stacks.project(items_,state.reverse,[this](auto& it){return matches(it);},filtered_);
 }
 void Workspace::clearPicks(bool none){
@@ -136,7 +147,7 @@ bool Workspace::changeMetadata(PhotoPtr p,const Metadata& before,const Metadata&
     if((bits&Framing)&&primary()==p)state.cropSync=CropSync::Writing;
     storeMetadata(*p,after);return true;
 }
-void Workspace::inspectXmp(PhotoPtr p,SyncOp op){
+void Workspace::inspectXmp(const PhotoPtr& p,SyncOp op){
     if(auto old=marks.legacy(*p)){
         unsigned fields=(old->stars?Rating:0u)|(old->color?Label:0u)|(old->flag?Pick:0u);
         // Only the migration table is imported. Normal cache contents never
@@ -149,15 +160,28 @@ void Workspace::inspectXmp(PhotoPtr p,SyncOp op){
     }
     xmp.submit(p,metadata(*p),op);
 }
-void Workspace::watchRatings(){
-    xmp.cancelChecks();bySidecar_.clear();
-    bySidecar_.reserve(items_.size());
+Workspace::SidecarIndex Workspace::indexSidecars(std::span<const Item> items){
+    SidecarIndex result;
+    for(auto& it:items)if(it.photo->meta.raw){
+        // A JPEG-only folder needs no sidecar hash table.
+        if(result.empty())result.reserve(items.size());
+        result[lower(sidecar(it.photo->path).native())]=it.photo;
+    }
+    return result;
+}
+void Workspace::watchRatings(bool indexed){
+    xmp.cancelChecks();
+    if(!indexed)bySidecar_=indexSidecars(items_);
     auto current=primary();
     if(current&&current->meta.raw)inspectXmp(current,SyncOp::Check);
+    size_t rawCount=0;
     for(auto& it:items_)if(it.photo->meta.raw){
-        bySidecar_[lower(sidecar(it.photo->path).native())]=it.photo;
+        ++rawCount;
         if(it.photo!=current)inspectXmp(it.photo,SyncOp::Check);
     }
+    // When multiple RAW formats share a stem, keep the same owner as an
+    // index built in display order, including a reverse sort during the scan.
+    if(indexed && state.reverse && rawCount!=bySidecar_.size())bySidecar_=indexSidecars(items_);
     std::erase_if(xmpErrors_,[&](auto& pair){
         auto it=bySidecar_.find(lower(sidecar(pair.second.photo->path).native()));
         return it==bySidecar_.end()||it->second->file.id!=pair.first;

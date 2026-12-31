@@ -18,7 +18,10 @@ Workspace::Workspace(const fs::path& db,std::function<void()> wake,size_t limit)
     :wake_(std::move(wake)),data(db),marks(db,[this]{post();}),images([this]{post();},limit),
     browser(db,[this](Message&& m){
         if(m.type==Update::First&&!m.items.empty())images.prefetch(m.items[0].photo);
-        {std::lock_guard l(incomingLock_);incoming_.push_back(std::move(m));}
+        // Normalize sidecar paths on the scan worker, before the short queue lock.
+        std::optional<SidecarIndex> index;
+        if(m.type==Update::Complete && m.items.size()>=2048)index=indexSidecars(m.items);
+        {std::lock_guard l(incomingLock_);incoming_.push_back({std::move(m),std::move(index)});}
         post();
     }),stacks(db),moves(db),xmp(db,[this]{post();}) {
     marks.prepareMigration();
@@ -138,7 +141,7 @@ void Workspace::open(Browse request) {
         }
     }
     undo_.clear();redo_.clear();historyNotice=0;
-    clearPicks();xmpErrors_.clear();xmpRetry_={};metadata_.clear();bySidecar_.clear();xmp.cancelChecks();
+    clearPicks();xmpErrors_.clear();xmpRetry_={};metadata_.clear();xmp.cancelChecks();
     stacks.rebuild({},false);
     request.sampleBursts=stacks.samplesEnabled();
     browse=std::move(request);source=browse.source;
@@ -148,11 +151,25 @@ void Workspace::open(Browse request) {
     resetGrade();
     filter={};pausedFilter_.reset();info={};warning.clear();issue.clear();toast.clear();
     if(!recoveryNotice_.empty())feedback(std::exchange(recoveryNotice_,{}),12000);
-    direct_=refreshing_=interrupted=detailed_=false;
-    rescan_=settled_={};index_=firstThumb_=lastThumb_=extraFirst_=extraLast_=-1;
-    items_.clear();filtered_.clear();images.demand({});images.clearFailures();
+    direct_=refreshing_=interrupted=detailed_=rapidNavigation_=false;
+    rescan_=settled_=lastSelection_={};index_=firstThumb_=lastThumb_=extraFirst_=extraLast_=-1;
+    prefetchAfter_.reset();
+    retireCatalog(items_,bySidecar_);filtered_.clear();images.demand({});images.clearFailures();
     scanning=true;
     sequence_=browser.open(browse);dirty_=true;
+}
+void Workspace::retireCatalog(std::vector<Item>& items,SidecarIndex& index){
+    // Destructing thousands of paths and metadata strings can take longer
+    // than a frame. Only one retired catalog can outlive a folder switch.
+    if(items.size()>=4096 || index.size()>=4096){
+        try{
+            retiring_=std::jthread([old=std::exchange(items,{}),paths=std::exchange(index,{})]()mutable{
+                SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+                paths.clear();old.clear();
+            });
+        }catch(const std::system_error&){ /* Fall back to local destruction. */ }
+    }
+    items.clear();index.clear();
 }
 void Workspace::reload(bool force) {
     auto next=browse;
@@ -175,8 +192,13 @@ void Workspace::append(std::vector<Item>&& items) {
     if(wasEmpty && count()>0) {index_=0;changed(true);}
     else if(!items.empty() && count()<1024) demand();
 }
-void Workspace::handle(Message&& m) {
-    if(m.sequence!=sequence_) return;
+void Workspace::handle(Message&& m,std::optional<SidecarIndex> index) {
+    if(m.sequence!=sequence_){
+        // A cancelled scan can also leave a large cached snapshot without
+        // an index. Retire that snapshot off the window thread too.
+        if(index || !m.items.empty())retireCatalog(m.items,index?*index:index.emplace());
+        return;
+    }
     if(m.type==Update::Sidecar){
         auto it=bySidecar_.find(lower(m.sidecar.native()));
         if(it!=bySidecar_.end())inspectXmp(it->second,SyncOp::Watch);
@@ -207,20 +229,23 @@ void Workspace::handle(Message&& m) {
         auto fixed=otherPhoto();
         int last=index_;
         auto oldPair=selected()?selected()->companion:fs::path{};
+        retireCatalog(items_,bySidecar_);
         items_=std::move(m.items);
+        if(index)bySidecar_=std::move(*index);
         listedSubfolders_=browse.includeSubfolders;
         if(state.reverse) std::reverse(items_.begin(),items_.end());
         stacks.rebuild(items_,state.reverse);
         if(direct_ && prev && !refreshing_)revealMember(prev);
         project();
         int chosen=-1;
-        for(int i=0;i<count();++i) {
+        for(int i=0;prev && i<count();++i) {
             auto& it=*item(i);
-            if(prev && (prev->path==it.photo->path || (chosen<0&&same(prev,it.photo)))) chosen=i;
+            if(prev->path==it.photo->path){chosen=i;break;}
+            if(chosen<0 && same(prev,it.photo))chosen=i;
         }
         index_=count()? (chosen>=0 ? chosen:std::clamp(last,0,count()-1)):-1;
         reconcilePicks();
-        watchRatings();
+        watchRatings(index.has_value());
         if(fixed)restoreOther(fixed,otherIndex_,activeLeft_);
         if(!same(primary(),prev) || (jpeg_ && (!selected() || oldPair!=selected()->companion))) changed(true);
         else demand();
@@ -242,10 +267,10 @@ void Workspace::handle(Message&& m) {
 bool Workspace::tick() {
     if(closing_) return false;
     if(notified_.exchange(false)) {
-        std::deque<Message> jobs;
+        std::deque<Incoming> jobs;
         std::optional<LutJob> lut;
         {std::lock_guard l(incomingLock_);jobs.swap(incoming_);lut.swap(lutDone_);}
-        for(auto& m:jobs)handle(std::move(m));
+        for(auto& job:jobs)handle(std::move(job.message),std::move(job.sidecars));
         receiveRatings();
         if(lut)acceptLut(std::move(*lut));
         dirty_=true;
@@ -257,6 +282,7 @@ bool Workspace::tick() {
     else if(toastEnd_<=now){toast.clear();historyNotice=0;dirty_=true;}
     else if(historyNotice && (toastEnd_-now<=250ms || toastEnd_-now>1450ms))dirty_=true;
     if(settled_!=Time{} && settled_<=now) askFull();
+    if(prefetchAfter_ && images.get(display(),*prefetchAfter_).ready())demand();
     if(updateFrame())dirty_=true;
     return std::exchange(dirty_,false);
 }
@@ -279,7 +305,7 @@ void Workspace::refilter(bool keep,PhotoPtr target) {
     if(!target && keep)target=prev;
     int cur=index_,next=-1;
     project();
-    for(int i=0;i<count();++i)if(target==item(i)->photo)next=i;
+    if(target)for(int i=0;i<count();++i)if(target==item(i)->photo){next=i;break;}
     index_=count()?(next>=0?next:std::clamp(keep?cur:0,0,count()-1)):-1;
     reconcilePicks();
     if(fixed)restoreOther(fixed,otherIndex_,activeLeft_);
@@ -295,7 +321,7 @@ void Workspace::filterText(std::wstring text) {
 void Workspace::single() {
     bool returning=state.grid||state.survey||split();
     comparisonGroup_.clear();
-    if((state.grid||state.survey) && primary()){detailed_=false;settled_=Clock::now()+70ms;}
+    if((state.grid||state.survey) && primary()){detailed_=rapidNavigation_=false;settled_=Clock::now()+70ms;}
     state.survey=false;surveyIndices_.clear();
     state.grid=state.help=state.searching=state.compare=false;
     otherIndex_=-1;activeLeft_=false;otherFrame.reset();otherIssue.clear();
@@ -374,17 +400,34 @@ void Workspace::select(int pos,bool repeat) {
         if(undo_.back().before.photo==primary())undo_.pop_back();
     }else record({Change::Photo,std::move(before),position()});
 }
+void Workspace::resetPhotoView() {
+    // A crop belongs to one photo. Magnification and the relative center
+    // follow the viewer, including switches to and from a paired JPEG.
+    state.resetRegion();state.compare=false;
+    loadCropRegion();
+    if(!selected() || (!state.keepZoom && !split()))state.fit();
+}
 void Workspace::changed(bool selection) {
     state.leaveFocus();
     state.cropSync=CropSync::Idle;
     embeddedOnly_=false;
     if(selection) {
-        jpeg_.reset();state.resetRegion();state.compare=false;
-        loadCropRegion();
-        if((!state.keepZoom && !split()) || !selected())state.fit();
+        jpeg_.reset();resetPhotoView();
     }
     presented_.clear();issue.clear();frame.reset();detailed_=false;
-    settled_=primary() && !state.grid ? Clock::now()+70ms : Time{};
+    auto now=Clock::now();
+    const auto interval=std::chrono::duration_cast<std::chrono::milliseconds>(now-lastSelection_);
+    const bool browsing=primary() && !state.grid && !state.survey;
+    // A full RAW takes much longer than an embedded JPEG. Even a relatively
+    // slow wheel or keyboard sweep can keep both RAW workers cancelling work.
+    const bool rawDetail=browsing && developing();
+    const auto window=rawDetail?140ms:70ms;
+    rapidNavigation_=browsing && lastSelection_!=Time{} && interval<window;
+    lastSelection_=browsing?now:Time{};
+    // Allow a little timing jitter over the last repeat interval. Slower
+    // keyboard repeats should not start and then cancel a RAW per key.
+    auto delay=rapidNavigation_ && (state.zoom>0 || rawDetail)?std::clamp(interval+8ms,22ms,window):70ms;
+    settled_=primary() && !state.grid ? now+delay : Time{};
     if(state.grid)detailed_=true;
     demand();updateFrame();dirty_=true;
 }
@@ -396,6 +439,7 @@ void Workspace::thumbnails(int first,int last,int margin,int extraFirst,int extr
 }
 void Workspace::demand() {
     if(closing_)return;
+    prefetchAfter_.reset();
     std::vector<Need> tasks;
     tasks.reserve(96);
     auto p=display();
@@ -420,14 +464,17 @@ void Workspace::demand() {
                 tasks.push_back({other,Quality::Full,!(detailed_ || state.zoom>0)});
         }
         if(detailed_ || state.zoom>0 || developing()) {
-            if(developing()) tasks.push_back({p,Quality::Develop});
+            // A single click still requests detail immediately. When the next
+            // photo arrives before settling, retain cached/in-flight detail
+            // but don't start a large decode for each passing frame.
+            if(developing()) tasks.push_back({p,Quality::Develop,rapidNavigation_});
             if((!p->meta.raw || p->meta.fullPreview) && (!developing() || !images.get(p,Quality::Develop).frame))
-                tasks.push_back({p,Quality::Full});
+                tasks.push_back({p,Quality::Full,rapidNavigation_});
         }else{
             // Don't cancel the previous neighbour's full-size preview when
             // it becomes current, only to restart it after the settle delay.
             tasks.push_back({p,Quality::Full,true});
-            if(auto next=item(index_+direction_))tasks.push_back({next->photo,Quality::Full,true});
+            if(auto next=item(index_+direction_))tasks.push_back({next->photo,Quality::Full,true,false});
         }
         auto add=[&](int delta,Quality q){
             if(auto v=item(index_+direction_*delta)){
@@ -436,7 +483,7 @@ void Workspace::demand() {
                 if(q==Quality::Full && meta.raw && (!meta.fullPreview ||
                    (wantsRaw(v->photo) && images.get(v->photo,Quality::Develop).frame)))return;
                 if(q!=Quality::Fast && uint64_t(meta.width)*meta.height*4>images.limit()/8)return;
-                tasks.push_back({v->photo,q});
+                tasks.push_back({v->photo,q,false,false});
             }
         };
         int steps=images.limit()>=2*GiB?14:5;
@@ -445,28 +492,44 @@ void Workspace::demand() {
             if(k<=steps/2) add(-k,Quality::Fast);
         }
         if(detailed_ && images.limit()>=GiB) {
-            add(1,Quality::Full);add(-1,Quality::Full);
-            if(images.limit()>=4*GiB) add(2,Quality::Full);
-            if((state.develop || state.look) && developing() && !split() && images.limit()>=4*GiB){
-                add(1,Quality::Develop);
-                add(-1,Quality::Develop);
+            // Let the selected photo have the decoder and memory bandwidth
+            // before starting speculative full-size JPEG or RAW work.
+            auto detail=developing()?Quality::Develop:Quality::Full;
+            if((developing() || !p->meta.raw || p->meta.fullPreview) && !images.get(p,detail).ready()){
+                prefetchAfter_=detail;
+            }else{
+                add(1,Quality::Full);add(-1,Quality::Full);
+                if(images.limit()>=4*GiB) add(2,Quality::Full);
+                if((state.develop || state.look) && developing() && !split() && images.limit()>=4*GiB){
+                    add(1,Quality::Develop);
+                    add(-1,Quality::Develop);
+                }
             }
         }
     }
     if(firstThumb_>=0) {
-        auto thumbs=[&](int first,int end){
+        const bool activeVisible=(index_>=firstThumb_&&index_<=lastThumb_) ||
+            (extraFirst_>=0&&index_>=extraFirst_&&index_<=extraLast_);
+        if(activeVisible)tasks.push_back({primary(),Quality::Thumb});
+        auto thumbs=[&](int first,int end,bool notify=true){
             for(int n=std::max(0,first);n<std::min(count(),end);++n)
-                tasks.push_back({item(n)->photo,Quality::Thumb});
+                if(!activeVisible || n!=index_)tasks.push_back({item(n)->photo,Quality::Thumb,false,notify});
         };
         thumbs(firstThumb_,lastThumb_+1);
         if(extraFirst_>=0)thumbs(extraFirst_,extraLast_+1);
-        thumbs(lastThumb_+1,lastThumb_+1+thumbMargin_);
-        thumbs(firstThumb_-thumbMargin_,firstThumb_);
+        thumbs(lastThumb_+1,lastThumb_+1+thumbMargin_,false);
+        thumbs(firstThumb_-thumbMargin_,firstThumb_,false);
+    }else if(scanning && !state.grid && !state.survey && state.strip && !state.panelsHidden &&
+             !state.immersive && primary() && !primary()->meta.rawPreviewOnly){
+        // The first filmstrip layout may not exist until the main preview is
+        // ready. Start its selected thumbnail alongside the embedded preview.
+        tasks.push_back({primary(),Quality::Thumb,false,false});
     }
     images.demand(tasks);
 }
 void Workspace::askFull() {
     settled_={};
+    rapidNavigation_=false;
     if(!detailed_ || (raw() && !primary()->meta.fullPreview)) {detailed_=true;demand();dirty_=true;}
     updateFrame();
 }
@@ -501,6 +564,26 @@ Loaded Workspace::preview(const PhotoPtr& p,bool full) {
 bool Workspace::updateFrame() {
     auto current=preview(state.grid?primary():display(),detailed_);
     auto fixed=preview(otherPhoto(),true);
+    if(prepareDetails){
+        auto detail=[&](const FramePtr& f)->FramePtr{
+            if(!f || state.grid || state.survey || f->reducedRaw ||
+               (f->quality!=Quality::Full && f->quality!=Quality::Develop))return {};
+            return f;
+        };
+        // Even when the visible frame hasn't changed, a pending Develop
+        // may have been cancelled by switching back to the embedded image.
+        auto ready=prepareDetails(detail(current.frame),detail(fixed.frame));
+        auto fallback=[&](Loaded& next,const FramePtr& shown,const PhotoPtr& p){
+            if(next.frame==shown)return;
+            // Don't downgrade an already displayed full JPEG during the last
+            // few ms of RAW development. Never borrow another photo's pixels.
+            if(shown && shown->quality==Quality::Full && shown==images.get(p,Quality::Full).frame)
+                next.frame=shown;
+            else next.frame=images.get(p,Quality::Fast).frame;
+        };
+        if(!ready[0])fallback(current,frame,display());
+        if(!ready[1])fallback(fixed,otherFrame,otherPhoto());
+    }
     if(frame==current.frame && issue==current.error && otherFrame==fixed.frame && otherIssue==fixed.error)return false;
     frame=std::move(current.frame);issue=std::move(current.error);
     otherFrame=std::move(fixed.frame);otherIssue=std::move(fixed.error);
@@ -686,7 +769,7 @@ void Workspace::openPeer() {
     auto paired=inspect(selected()->companion);
     if(!matchesPair(*primary(),*paired)) {feedback(L"同名 JPEG 的机型或拍摄时间不符");return;}
     auto before=position();
-    jpeg_=std::move(paired);state.fit();state.resetRegion();state.compare=false;
+    jpeg_=std::move(paired);resetPhotoView();
     changed(false);
     record({Change::Companion,std::move(before),position()});
 }
@@ -839,8 +922,8 @@ void Workspace::run(Action a) {
         single();
         if(entering){
             s.leaveFocus(true);
-            s.grid=true;settled_={};detailed_=true;
-            if(jpeg_){s.resetRegion();s.fit();jpeg_.reset();}
+            s.grid=true;settled_={};rapidNavigation_=false;detailed_=true;
+            if(jpeg_){jpeg_.reset();resetPhotoView();}
             presented_.clear();
         }
         break;
@@ -886,7 +969,7 @@ void Workspace::run(Action a) {
         // frame, its marks and any active region must keep the same owner.
         s.reverse=!s.reverse;
         std::reverse(items_.begin(),items_.end());
-        stacks.rebuild(items_,s.reverse);
+        stacks.reverse(items_,s.reverse);
         std::reverse(filtered_.begin(),filtered_.end());
         for(auto& i:filtered_)i=total()-1-i;
         stacks.orderBadges(filtered_,s.reverse);
@@ -1045,7 +1128,7 @@ void Workspace::run(Action a) {
     case Command::Raw:
         if(jpeg_){
             auto before=position();
-            jpeg_.reset();s.resetRegion();s.fit();loadCropRegion();changed(false);
+            jpeg_.reset();resetPhotoView();changed(false);
             record({Change::Companion,std::move(before),position()});
         }
         return;
@@ -1064,7 +1147,9 @@ void Workspace::run(Action a) {
         s.look=std::clamp(a.value,0,10);s.compare=false;
         if(!s.look)s.develop=false;
         if(s.grid)single();
-        s.updateGrade();break;
+        s.updateGrade();
+        if(s.look && rapidNavigation_)askFull();
+        break;
     case Command::Preset:if(s.grid)single();s.preset=std::clamp(a.value,0,4);s.compare=false;s.updateGrade();break;
     case Command::ClearCube:cancelLut();s.custom.reset();s.customName.clear();s.compare=false;s.updateGrade();break;
     case Command::ResetGrade:resetGrade();s.develop=false;break;

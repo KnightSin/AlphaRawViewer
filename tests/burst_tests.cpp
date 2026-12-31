@@ -2,6 +2,44 @@
 #include "workspace.hpp"
 
 using namespace test;
+namespace c2 {
+struct WorkspaceFixture {
+    static void verifySidecarIndex(Workspace& ws,std::vector<Item> rows){
+        auto first=rows.front().photo;
+        auto key=lower(sidecar(first->path).native());
+        auto load=[&](uint64_t sequence){
+            auto index=ws.indexSidecars(rows);
+            ws.handle({sequence,Update::Complete,rows},std::move(index));
+        };
+        ws.state.reverse=true;ws.state.grid=true;
+        load(ws.sequence_);
+        CHECK(ws.bySidecar_.at(key)==first && ws.total()==int(rows.size()));
+        rows.front()=rows.back();
+        load(ws.sequence_+1); // a result from a different folder request
+        CHECK(ws.bySidecar_.at(key)==first);
+        ws.handle({ws.sequence_+1,Update::Cache,rows},{});
+        CHECK(ws.bySidecar_.at(key)==first && ws.total()==int(rows.size()));
+        rows.resize(1);
+        load(ws.sequence_);
+        CHECK(ws.total()==1 && !ws.bySidecar_.contains(key));
+    }
+    static void verifyProjection(Workspace& ws,const std::vector<Item>& rows){
+        ws.items_=rows;
+        ws.stacks.rebuild(ws.items_,false);
+        ws.marks.set(*rows.front().photo,Mark{5});
+        for(auto text:{L"series",L"风光",L"missing",L""}){
+            ws.filter.query=text;
+            for(int stars:{0,3}){
+                ws.filter.stars=stars;
+                std::vector<int> serial;
+                ws.stacks.project(ws.items_,false,[&](const Item& it){return ws.matches(it);},serial);
+                ws.project();
+                CHECK(ws.filtered_==serial);
+            }
+        }
+    }
+};
+}
 namespace {
 Item shot(const fs::path& name,int frame,std::wstring fraction={},int group=-1){
     auto p=std::make_shared<Photo>();
@@ -18,7 +56,7 @@ void recognition(const fs::path& root){
     orderPhotos(items);prepareBurstHashes(items);stacks.rebuild(items,false);
     CHECK(stacks.count()==1&&stacks.get(0)->members.size()==3);
     for(int i=0;i<3;++i)CHECK(items[i].photo->meta.sequence==i+1&&items[i].burstSample.empty());
-    std::reverse(items.begin(),items.end());stacks.rebuild(items,true);
+    std::reverse(items.begin(),items.end());stacks.reverse(items,true);
     CHECK(stacks.count()==1&&stacks.get(0)->members==std::vector<int>{2,1,0});
 
     auto a=*shot(L"z.ARW",1,L"950").photo,b=*shot(L"a.ARW",2,L"005").photo;
@@ -144,6 +182,61 @@ void visibleBadges(const fs::path& root){
     CHECK(visible==std::vector<int>{1,10,11});
     CHECK(stacks.get(1)->badgeOrder==1&&stacks.get(11)->badgeOrder==0);
 }
+void largeCatalog(const fs::path& root){
+    Workspace ws(root);
+    std::vector<Item> rows;
+    for(int group=0;group<2050;++group)for(int member=0;member<4;++member){
+        auto dir=member==2?L"other":L"风光";
+        auto file=std::format(L"series-{}-{}.ARW",group,member);
+        rows.push_back(shot(root/dir/file,member+1,L"100",group));
+    }
+    // A manual override in the middle of a run must invalidate its computed
+    // adjacency, as must an interleaved photo from another directory.
+    auto& stacks=ws.stacks;
+    stacks.assign(rows,{4,5},false);
+    stacks.assign(rows,{8,9},true);
+    rows[13]=shot(root/L"风光"/L"single.ARW",0,L"100",3);
+    rows[16]=shot(root/L"Case"/L"start.ARW",1,L"100",4);
+    rows[17]=shot(root/L"case"/L"next.ARW",2,L"100",4);
+    stacks.rebuild(rows,false);
+    CHECK(stacks.get(0) && stacks.get(0)->members==std::vector<int>{0,1,3});
+    CHECK(!stacks.get(2) && stacks.get(4)->manual && !stacks.get(7));
+    CHECK(!stacks.get(8) && !stacks.get(9) && !stacks.get(11));
+    CHECK(!stacks.get(12) && !stacks.get(13) && !stacks.get(15));
+    CHECK(stacks.get(16) && stacks.get(16)==stacks.get(17));
+    stacks.cover(rows,3);stacks.fold(rows,0,false);
+    for(auto mode:{StackMode::Burst,StackMode::Time}){
+        stacks.mode=mode;
+        stacks.rebuild(rows,false);
+        CHECK(stacks.get(0)!=stacks.get(2));
+        CHECK(stacks.get(4)->manual);
+        std::reverse(rows.begin(),rows.end());stacks.reverse(rows,true);
+        std::vector<int> fast,reference;
+        auto all=[](const Item&){return true;};
+        stacks.project(rows,true,all,fast);
+        auto cover=stacks.get(int(rows.size())-1)->cover;
+        stacks.rebuild(rows,true);stacks.project(rows,true,all,reference);
+        CHECK(fast==reference && stacks.get(int(rows.size())-1)->cover==cover);
+        // More items may have arrived since the initial scan projection.
+        stacks.rebuild(std::span(rows).first(300),true);
+        stacks.reverse(rows,true);
+        stacks.project(rows,true,all,reference);
+        CHECK(fast==reference && stacks.get(int(rows.size())-1)->cover==cover);
+        int last=int(rows.size())-1;
+        CHECK(!stacks.get(last-8) && !stacks.get(last-9));
+        CHECK(stacks.get(last-16) && stacks.get(last-16)==stacks.get(last-17));
+        if(mode==StackMode::Burst)CHECK(!stacks.get(last-12) && !stacks.get(last-15));
+        std::reverse(rows.begin(),rows.end());stacks.reverse(rows,false);
+    }
+    stacks.mode=StackMode::Burst;
+    WorkspaceFixture::verifyProjection(ws,rows);
+    auto jpeg=std::make_shared<Photo>();jpeg->path=root/L"other.jpg";jpeg->prepare();
+    std::vector<Item> sidecars(4096,Item{jpeg});
+    sidecars[0]=shot(root/L"same.ARW",0);
+    sidecars[1]=shot(root/L"same.NEF",0);
+    Workspace fresh(root/L"replaced");
+    WorkspaceFixture::verifySidecarIndex(fresh,std::move(sidecars));
+}
 void fingerprints(const fs::path& root){
     Stacks stacks(root);
     auto file=[&](const wchar_t* name,char data){
@@ -168,5 +261,6 @@ void fingerprints(const fs::path& root){
 int wmain()try{
     Temp scratch;recognition(scratch.path);fingerprints(scratch.path);modes(scratch.path);resetGroups(scratch.path);
     visibleBadges(scratch.path);
+    largeCatalog(scratch.path/L"catalog");
     std::cout<<passes<<" burst checks passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}

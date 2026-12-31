@@ -140,7 +140,29 @@ int child(const fs::path& path,const fs::path& data,int kind,bool software,Resul
         }else if(stage==2&&m.index()==2){
             key(h,'J');stage++;
         }else if(stage==3&&m.state.zoom==1&&m.frame->quality==Quality::Full){
-            key(h,'Z');key(h,'R');key(h,VK_RIGHT);stage++;
+            auto v=ui.layout.viewport;
+            auto center=MAKELPARAM(int(v.cx()*gpu.scale()),int(v.cy()*gpu.scale()));
+            SendMessageW(h,WM_MBUTTONDOWN,MK_MBUTTON,center);
+            SendMessageW(h,WM_CANCELMODE,0,0);
+            SendMessageW(h,WM_MBUTTONUP,0,center);
+            CHECK(GetCapture()!=h && m.state.zoom==1 && !ui.dragging());
+            // A second mouse button cannot take over or finish the drag.
+            SendMessageW(h,WM_LBUTTONDOWN,MK_LBUTTON,center);
+            SendMessageW(h,WM_MBUTTONDOWN,MK_LBUTTON|MK_MBUTTON,center);
+            SendMessageW(h,WM_MBUTTONUP,MK_LBUTTON,center);
+            CHECK(GetCapture()==h && m.state.zoom==1 && ui.dragging());
+            SendMessageW(h,WM_LBUTTONUP,0,center);
+            CHECK(GetCapture()!=h && m.state.zoom==1 && !ui.dragging());
+            SendMessageW(h,WM_MBUTTONDOWN,MK_MBUTTON,center);
+            SendMessageW(h,WM_LBUTTONDOWN,MK_LBUTTON|MK_MBUTTON,center);
+            SendMessageW(h,WM_LBUTTONUP,MK_MBUTTON,center);
+            CHECK(GetCapture()==h && m.state.zoom==1 && ui.dragging());
+            SendMessageW(h,WM_MBUTTONUP,0,center);
+            CHECK(!m.state.zoom && !m.state.focusReturn && !ui.dragging());
+            SendMessageW(h,WM_MBUTTONDBLCLK,MK_MBUTTON,center);
+            SendMessageW(h,WM_MBUTTONUP,0,center);
+            CHECK(!m.state.zoom && !ui.dragging() && GetCapture()!=h);
+            key(h,'R');key(h,VK_RIGHT);stage++;
         }else if(stage==4&&m.index()==3&&m.mark()==Mark{4,3,1}){
             CHECK(!m.state.hand && m.state.selection.locked);
             click(Command::RatioLock); // Exercise unconstrained edge resizing below.
@@ -196,6 +218,28 @@ int child(const fs::path& path,const fs::path& data,int kind,bool software,Resul
             CHECK(ui.key('L',true,false,false,true));
             key(h,'5');
             stage++;
+        }else if(stage==15 && m.mark()==Mark{5,3,1}){
+            ui.action({Command::Actual});
+            SendMessageW(h,WM_KEYDOWN,VK_LEFT,1);
+            SendMessageW(h,WM_KEYDOWN,VK_LEFT,0x40000001);
+            CHECK(m.index()==1 && m.state.zoom==1 && m.rapidNavigation() && !m.settled());
+            SendMessageW(h,WM_KEYUP,VK_LEFT,0xC0000001);
+            CHECK(m.settled() && !m.rapidNavigation() && m.state.zoom==1);
+            ui.action({Command::Fit});
+            ui.action({Command::Develop});
+            SendMessageW(h,WM_KEYDOWN,VK_RIGHT,1);
+            SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0x40000001);
+            CHECK(m.index()==3 && !m.state.zoom && m.developing() && m.rapidNavigation());
+            SendMessageW(h,WM_KEYUP,VK_RIGHT,0xC0000001);
+            CHECK(m.settled() && !m.rapidNavigation() && !m.state.zoom);
+            SendMessageW(h,WM_KEYDOWN,VK_LEFT,1);
+            SendMessageW(h,WM_KEYDOWN,VK_LEFT,0x40000001);
+            SendMessageW(h,WM_KILLFOCUS,0,0);
+            SendMessageW(h,WM_KEYUP,VK_LEFT,0xC0000001);
+            CHECK(m.index()==1 && m.rapidNavigation() && !m.settled());
+            ui.action({Command::Look,4});
+            CHECK(m.settled() && !m.rapidNavigation() && m.developing());
+            stage++;
             times.close=stamp();PostMessageW(h,WM_CLOSE,0,0);
         }
     };
@@ -203,7 +247,7 @@ int child(const fs::path& path,const fs::path& data,int kind,bool software,Resul
     times.done=stamp();
     CoUninitialize();
     CHECK(status==0&&times.visible&&times.close);
-    if(kind==1 || kind==3)CHECK(stage==15);
+    if(kind==1 || kind==3)CHECK(stage==16);
     if(kind==3)CHECK(sentJpeg && sentRaw);
     return status;
 }

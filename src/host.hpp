@@ -39,6 +39,7 @@ class Native {
     Clock::time_point waitingFrame_{};
     float dpi_=96;
     bool tracking_=false,quit_=false,redraw_=false,recover_=false,paintInProgress_=false;
+    unsigned heldArrow_=0,heldButton_=0;
     std::wstring caption_,failure_;
     unsigned recoveryCount_=0;
     int frameWidth_=0,frameHeight_=0;

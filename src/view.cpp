@@ -383,7 +383,7 @@ void PhotoView::header() {
          !fromRAW?disabled:s.grid?L"在单张视图生成 RAW预览，缩略图保持原样。":L"软件解析传感器数据，色彩可能与机内不同。");
     const float separator=x-zoomGap/2+.5f;
     g().line(separator,y+5,separator,y+21,border);
-    pair(zoomW,gap,{Command::Fit},{Command::Actual},L"适应",L"100%",s.zoom==0&&ready,s.zoom==1,single,single,L"适应窗口",L"原始像素   Z");
+    pair(zoomW,gap,{Command::Fit},{Command::Actual},L"适应",L"100%",s.zoom==0&&ready,s.zoom==1,single,single,L"适应窗口   单击鼠标中键",L"原始像素   Z");
     if(s.grid){
         toggleSwitch({x,y,toolsW+gap+focusW,26},{Command::GridDetails},L"详细参数",s.gridStyle==2,true,
             s.classic?L"显示拍摄日期、时间、快门、光圈和 ISO   ·   J 轮换网格样式":

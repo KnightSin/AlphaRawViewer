@@ -14,9 +14,10 @@ void report(std::string_view phase,std::vector<double> times) {
     std::cout<<std::format("{},{},{:.3f},{:.3f},{:.3f},{:.3f},{}",phase,times.size(),q(.5),q(.95),q(.99),times.back(),
         std::count_if(times.begin(),times.end(),[](double t){return t>16.667;}))<<std::endl;
 }
-void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool extended,bool resume) {
+void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool extended,bool resume,bool zoom,bool develop,int hz,bool held) {
     const int count=resume?128:36,passesPerRun=resume?3:4;
-    int base=pair?1:0,steps=count-1-base,actions=steps*passesPerRun;
+    // End a detail run away from the preloaded first frame and its neighbours.
+    int base=pair?1:0,steps=count-1-base,finish=(zoom||develop)?12:0,actions=steps*passesPerRun+finish;
     Temp root;
     if(!resume && fs::space(root.path).available<4*GiB)throw Problem("Insufficient free space for temporary gallery");
     auto folder=root.path/std::format(L"{} 张连续选片",count);
@@ -58,11 +59,13 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
     std::vector<double> elapsed;
     uint64_t lastFast=0;
     std::jthread keys;
-    bool pairRequested=false;
+    bool pairRequested=false,detailRequested=false,waitingForDetail=false;
+    size_t presents=0;
+    std::array<uint64_t,4> before{};
     Launch launch;
     launch.instance=GetModuleHandleW(nullptr);launch.test=true;launch.show=SW_HIDE;
     launch.request.location=expected.front()->path;launch.request.live=false;launch.data=root.path/L"db";
-    launch.presented=[&](HWND hwnd,Workspace& m,PhotoView&,Graphics& gpu){
+    launch.presented=[&](HWND hwnd,Workspace& m,PhotoView& view,Graphics& gpu){
         if(m.scanning || !m.frame)return;
         if(pair && !pairRequested){
             pairRequested=true;
@@ -71,13 +74,36 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
             return;
         }
         if(pair && (!m.split() || !m.otherFrame))return;
+        if((zoom||develop) && !detailRequested){
+            detailRequested=true;
+            if(develop)view.action({Command::Develop});
+            if(zoom)view.action({Command::Actual});
+            PostMessageW(hwnd,WM_APP+9,0,0);
+            return;
+        }
+        auto detailReady=[&]{
+            auto ready=[&](const FramePtr& f){return f&&f->quality==(develop?Quality::Develop:Quality::Full);};
+            return ready(m.frame)&&(!pair||ready(m.otherFrame));
+        };
+        if(waitingForDetail){
+            if(!detailReady())return;
+            CHECK(m.index()==base+finish && m.frame==m.images.get(m.primary(),m.frame->quality).frame);
+            CHECK(m.state.zoom==(zoom?1.f:0.f) && m.markable());
+            CHECK(m.frame->w==expected[base+finish]->meta.width && m.frame->h==expected[base+finish]->meta.height);
+            std::cout<<std::format("# final_detail_ms,{:.3f}",delta(sent))<<std::endl;
+            waitingForDetail=false;
+            SetEvent(submitted.get());
+            return;
+        }
         if(!keys.joinable()) {
+            if(detailRequested && !detailReady())return;
+            before=m.images.starts();
             CHECK(m.index()==base && m.count()==count);
             CHECK(m.markable()==!resume); // Only RAW photos can be marked.
             std::cout<<(pair?"X/Y comparison":"Single photo")<<std::endl;
             std::cout<<"Adapter "<<utf8(gpu.deviceName())<<" "<<utf8(gpu.diagnostics())<<std::endl;
             keys=std::jthread([&,hwnd](std::stop_token stop){
-                // Post at up to 60 commands/sec. Never coalesce a missed target.
+                // Never coalesce a missed target, even at the fastest cadence.
                 // The release/acquire on waiting protects the send timestamp.
                 Handle pace(CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                     TIMER_MODIFY_STATE|SYNCHRONIZE));
@@ -107,9 +133,11 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
                     int n=i%steps+1;
                     auto key=forward?VK_RIGHT:VK_LEFT;
                     sent=Clock::now();if(!i)firstInput=sent;
-                    next=std::max(next+16667us,sent);
+                    next=std::max(next+std::chrono::microseconds((1000000+hz/2)/hz),sent);
                     waiting.store(forward?base+n:count-1-n,std::memory_order_release);
-                    if(!PostMessageW(hwnd,WM_KEYDOWN,key,1) || !PostMessageW(hwnd,WM_KEYUP,key,0xC0000001) ||
+                    auto flags=held && n>1?0x40000001:1;
+                    bool release=!held || n==steps || i+1==actions;
+                    if(!PostMessageW(hwnd,WM_KEYDOWN,key,flags) || (release&&!PostMessageW(hwnd,WM_KEYUP,key,0xC0000001)) ||
                        WaitForSingleObject(submitted.get(),3000)!=WAIT_OBJECT_0) {
                         failed=true;break;
                     }
@@ -118,6 +146,7 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
             });
             return;
         }
+        ++presents;
         int target=waiting.load(std::memory_order_acquire);
         if(target<0 || m.index()!=target)return;
         auto latency=delta(sent);
@@ -125,6 +154,7 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
         CHECK(m.primary()->meta.raw==!resume && m.markable()==!resume);
         CHECK(m.primary()->meta.width==expected[target]->meta.width && m.primary()->meta.model==expected[target]->meta.model);
         CHECK(m.frame==m.images.get(m.primary(),m.frame->quality).frame);
+        if(zoom)CHECK(m.state.zoom==1);
         if(pair){
             CHECK(!m.activeLeft() && m.otherIndex()==0 && m.otherPhoto()->path==expected[0]->path);
             CHECK(m.otherFrame==m.images.get(m.otherPhoto(),m.otherFrame->quality).frame);
@@ -137,8 +167,17 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
             lastFast=fast;
         }
         if(elapsed.size()==actions){
+            auto jobs=m.images.starts();
+            std::cout<<std::format("# presents,{},fast_jobs,{},full_jobs,{},develop_jobs,{}",presents,
+                jobs[1]-before[1],jobs[2]-before[2],jobs[3]-before[3])<<std::endl;
             std::cout<<std::format("Delivered {} different adjacent selections over {:.2f} ms, image cache {} MiB, GPU textures {} MiB",
                 elapsed.size(),delta(firstInput),m.images.bytes()/MiB,gpu.gpuBytes()/MiB)<<std::endl;
+            // Measure first correct presentation separately from the time
+            // until the stopped-on frame is available at full resolution.
+            if(detailRequested){
+                if(!detailReady()){waiting.store(-1,std::memory_order_release);waitingForDetail=true;return;}
+                std::cout<<std::format("# final_detail_ms,{:.3f}",delta(sent))<<std::endl;
+            }
         }
         waiting.store(-1,std::memory_order_release);
         SetEvent(submitted.get());
@@ -158,18 +197,26 @@ void exercise(const fs::path& samples,bool pair,bool mixed,bool brands,bool exte
 }
 }
 int wmain(int argc,wchar_t**argv) try {
-    if(argc<2 || argc>5)throw Problem("Usage: c2_navigation_bench SAMPLES [--mixed|--brands|--extended] [--pair] [--resume]");
-    bool pair=false,mixed=false,brands=false,extended=false,resume=false;
+    if(argc<2 || argc>8)throw Problem("Usage: c2_navigation_bench SAMPLES [--mixed|--brands|--extended|--resume] [--pair] [--zoom] [--develop] [--hz=12..120] [--held]");
+    int hz=60;
+    bool held=false;
+    bool pair=false,mixed=false,brands=false,extended=false,resume=false,zoom=false,develop=false;
     for(int i=2;i<argc;i++){
         if(std::wstring_view(argv[i])==L"--pair")pair=true;
         else if(std::wstring_view(argv[i])==L"--resume")resume=true;
+        else if(std::wstring_view(argv[i])==L"--zoom")zoom=true;
+        else if(std::wstring_view(argv[i])==L"--develop")develop=true;
+        else if(std::wstring_view(argv[i])==L"--held")held=true;
+        else if(std::wstring_view(argv[i]).starts_with(L"--hz="))hz=std::stoi(argv[i]+5);
         else if(std::wstring_view(argv[i])==L"--mixed")mixed=true;
         else if(std::wstring_view(argv[i])==L"--brands")brands=true;
         else if(std::wstring_view(argv[i])==L"--extended")extended=true;
         else throw Problem("Unknown benchmark option");
     }
     if(resume && (mixed||brands||extended))throw Problem("--resume uses generated JPEGs only");
+    if(hz<12 || hz>120 || (resume && hz!=60))throw Problem("Unsupported input cadence");
+    if((zoom||develop)&&(mixed||brands||extended||resume))throw Problem("Detail tests use the two A7C II fixtures");
     verify(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED),"COM");
-    exercise(argv[1],pair,mixed,brands,extended,resume);CoUninitialize();
+    exercise(argv[1],pair,mixed,brands,extended,resume,zoom,develop,hz,held);CoUninitialize();
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<std::endl;return 1;}
