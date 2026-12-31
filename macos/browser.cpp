@@ -1,20 +1,18 @@
 #include "browser.hpp"
+#include "selection.hpp"
 
 namespace alpha {
 double Viewport::fitZoom() const {
-    return ready()?std::min({(w-16)*scale/pixelsW,(h-10)*scale/pixelsH,1.}):0;
+    return ready()?std::min({(w+surfaceInset*2-16)*scale/pixelsW,(h+surfaceInset*2-10)*scale/pixelsH,1.}):0;
 }
 Box Viewport::rect() const {
     if(!ready())return {};
-    auto snap=[&](double x){return std::round(x*scale)/scale;};
-    double z=zoom>0?zoom:fitZoom();
-    double width=std::max(1/scale,snap(pixelsW*z/scale));
-    double height=std::max(1/scale,snap(pixelsH*z/scale));
-    auto origin=[&](double size,double extent,double center){
-        return float(snap(size>=extent?(size-extent)*.5:
-                          std::clamp(size*.5-center*extent,size-extent,0.)));
-    };
-    return {origin(w,width,cx),origin(h,height,cy)+(zoom?0.f:float(fitOffsetY)),float(width),float(height)};
+    const auto scale_=float(scale);
+    const struct {float zoom,cx,cy;bool grid=false,survey=false;} s{float(zoom),float(cx),float(cy)};
+    // Same rounding, crop-to-viewport and letterboxing as PhotoView::updateImage.
+#include "release_projection.inc"
+    auto d=float(surfaceInset);
+    return project({-d,-d,float(w)+2*d,float(h)+2*d},{pixelsW,pixelsH});
 }
 void Viewport::actual(double x,double y) {
     auto r=rect();
@@ -165,6 +163,7 @@ void Browser::dimensions(Viewport& v,const PhotoPtr& p){
 }
 Viewport Browser::otherView() const {
     Viewport peer=view;
+    if(view.peerWidth>0)peer.w=view.peerWidth;
     dimensions(peer,at(other_));
     return peer;
 }

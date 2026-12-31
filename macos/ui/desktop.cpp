@@ -219,11 +219,15 @@ void PhotoView::status(Box r,float edge){
     float center=r.w*(r.w<1040?.35f:.39f);
     auto summary=m.scanning?L"扫描中   ·   "+std::to_wstring(m.total())+L" 张可用":
         m.total()?std::format(L"{} 张 {}",m.total(),m.raw()?L"RAW":L"照片"):L"就绪   ·   RAW + JPEG";
-    if(m.skipped)summary+=std::format(L"   ·   跳过 {} 张",m.skipped);
-    g().circle(edge+12,r.cy(),3,m.scanning?blue:m.skipped?amber:green);
+    const auto& issue=m.issue.empty()?m.warning:m.issue;
+    if(!m.scanning && !issue.empty())summary=issue;
+    else if(m.interrupted)summary=L"已停止扫描";
+    else if(m.skipped)summary+=std::format(L"   ·   跳过 {} 张",m.skipped);
+    if(!m.scanning && m.selected())hit({edge+1,r.y,104,r.h},{Command::Reveal},L"在访达中显示当前照片");
+    g().circle(edge+12,r.cy(),3,m.scanning?blue:(m.skipped || m.interrupted || !issue.empty())?amber:green);
     g().text(summary,{edge+22,r.y,center-edge-26,r.h},11,mid);
     std::wstring hint=m.state.grid?L"Shift 连选   ·   ⌘ 增减   ·   C 对比   ·   右键整理":
-        m.split()?L"联动缩放   ·   Tab 切换当前图":L"拖动平移   ·   双击 100%   ·   滚轮缩放";
+        m.split()?L"↑ 提升候选图   ·   ↓ 交换左右":L"拖动平移   ·   双击 100%   ·   滚轮缩放";
     if(!m.selected())hint=L"";
     if(m.deselected() && m.selected())hint=L"未选择照片   ·   单击选择";
     if(m.pairedView())hint=L"同拍 JPEG   ·   选片标记写入 RAW 旁的 XMP";
@@ -243,10 +247,11 @@ void PhotoView::status(Box r,float edge){
                L"",Icon::Close,false,true,L"仅保留主照片   ⇧⌘D",accent,11,true);
     }else g().text(hint,{center,r.y,space,r.h},11,color,Align::Middle);
     std::wstring right;
-    if(m.frame && !m.state.grid && r.w>1020){
+    if(m.frame && !m.state.grid && r.w>=860){
         auto& v=b.view;
-        right=std::format(L"{} × {}   ·   {}    ",v.pixelsW,v.pixelsH,
-              v.zoom?std::format(L"{:.0f}%",v.zoom*100):L"适应");
+        auto scale=v.zoom?std::format(L"{:.0f}%",v.zoom*100):L"适应";
+        if(b.keepZoom)scale+=L" 锁定";
+        right=std::format(L"{} × {}   ·   {}    ",v.pixelsW,v.pixelsH,scale);
     }
     right+=m.metal?L"Metal / sRGB":L"软件绘制";
     right+=m.pending?std::format(L"   ·   待保存 {} 份 XMP",m.pending):b.locked?L"   ·   防误标":L"   ·   原片只读";

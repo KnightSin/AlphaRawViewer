@@ -104,7 +104,7 @@ NSRect Layout::pane(bool left) const{
     const auto half=std::floor(NSWidth(canvas)/2);
     // Leave room for the 1.6 pt active-pane outline outside the CAMetalLayer.
     return NSInsetRect(rect(left?0:half+1,NSMinY(canvas),left?half-1:NSWidth(canvas)-half-1,
-                            NSHeight(canvas)),2,2);
+                            NSHeight(canvas)),paneInset,paneInset);
 }
 Painter::Painter():context_(NSGraphicsContext.currentContext.CGContext){}
 void Painter::clip(Box b){

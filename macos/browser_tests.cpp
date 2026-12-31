@@ -24,7 +24,14 @@ void geometry(){
     v.magnify(100,200,.0001);
     CHECK(!v.zoom && v.cx==.5 && v.cy==.5);
     v.pixelsW=100;v.pixelsH=200;
-    CHECK(v.rect()==Box{575,350,50,100});
+    // Windows uses 4 points above the image and 6 below.
+    CHECK(v.rect()==Box{575,349,50,100});
+    Viewport split{536,534,1,4256,2832};
+    split.surfaceInset=2;
+    CHECK(split.rect()==Box{6,92,524,349});
+    CHECK(std::abs(split.fitZoom()-524./4256)<1e-7);
+    split.pixelsW=2832;split.pixelsH=4256;
+    CHECK(split.rect().y==2 && split.rect().h==528);
 }
 template<class F> void awaitReady(F test) {
     const auto end=Clock::now()+30s;

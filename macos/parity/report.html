@@ -33,11 +33,11 @@ table{border-collapse:collapse;font-variant-numeric:tabular-nums}#desc{color:#b9
 <div id="cut"></div><input type="range" id="slider" min="0" max="100" value="50" aria-label="拖动对照分界线">
 </div>
 <div class="stats">
-<b id="status"></b><span>共享点击区域 <b id="hits"></b></span><span>区域最大位置偏差 <b id="drift"></b></span>
+<b id="status"></b><span>共享点击区域 <b id="hits"></b></span><span>启用状态检查 <b id="enabled"></b></span><span>区域最大位置偏差 <b id="drift"></b></span>
 <span>界面平均色差 <b id="mae"></b></span><span>差异超过 16 的界面像素 <b id="changed"></b></span><a href="data.json">原始数据</a>
 </div>
 <details><summary>分区结果和测量方法</summary>
-<p class="note">两端使用相同的 Nikon NEF 和 Canon CR3 样片副本。先核对当前文件、对比对象、可见数量、选区和标记，再检查九组布局坐标及共享命令的点击区域，允许偏差为 0.25 个逻辑单位。窗口系统按钮、置顶工具、筛选暂停、裁切预览、分组与定位入口单独记录。点击范围一致不代表该项功能已移植。</p>
+<p class="note">两端使用相同的 Nikon NEF 和 Canon CR3 样片副本。先核对当前文件、对比对象、可见数量、选区和标记，再检查九组布局坐标、两张照片的实际绘制范围及共享命令的点击区域，允许偏差为 0.25 个逻辑单位。系统窗口按钮、保留倍率、筛选栏开关、缩放、暂停筛选、裁切预览与分组入口单独记录。裁切与多图筛选只比位置，在 macOS 中禁用。其余共享控件还要核对启用状态。点击范围一致不代表全部后台功能相同。</p>
 <table><thead><tr><th>界面区域</th><th>平均绝对通道差</th><th>任一通道差值超过 16</th></tr></thead><tbody id="regions"></tbody></table>
 <p class="note">平均色差为 RGB 三通道绝对差的均值，范围 0–255，数值越小差异越小。界面统计排除主照片区，网格视图全屏计入。画布另行比较。差异图将每个通道的差值放大四倍，字体、抗锯齿、照片缩放以及实时提示都可能产生差异。2 倍截图按逻辑尺寸缩放后比较。平均通道差的检查上限为界面 12、画布 10。</p>
 </details>
@@ -75,6 +75,7 @@ function render(){
   el('status').textContent=row.issues.length?'检查未通过':'检查通过'
   el('status').className=row.issues.length?'bad':'ok'
   el('hits').textContent=row.matched+' / '+row.checked
+  el('enabled').textContent=row.enabled_checks
   el('drift').textContent=row.max_delta.toFixed(3)
   el('mae').textContent=row.ui_mae.toFixed(2)+' / 255'
   el('changed').textContent=row.ui_over16.toFixed(2)+'%'

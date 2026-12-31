@@ -11,11 +11,11 @@ from PIL import Image, ImageChops, ImageStat
 
 SCENES = {"single": "单张浏览", "compact": "窄窗口", "wide": "宽屏", "marked": "选片标记",
           "grid": "详细网格", "compare": "双图对比", "filtered": "筛选结果"}
-PANELS = ["bar", "tools", "canvas", "sidebar", "film", "filters", "bottom", "viewport", "other"]
+PANELS = ["bar", "tools", "canvas", "sidebar", "film", "filters", "bottom", "viewport", "other", "image", "otherImage"]
 # Deliberately different OS caption buttons, unported crop/stack actions and
 # the Finder/status area have separate coverage. Report all unmatched actions.
 HOST = set("Minimize Maximize Restore Close Fullscreen PinZoom FilterBar ToggleFilters "
-           "CropFrame StraightenPreview CropPreview StackSettings Reveal".split())
+           "CropFrame StraightenPreview CropPreview StackSettings".split())
 ROOT = Path(__file__).resolve().parents[2]
 TOLERANCE = .25
 
@@ -47,13 +47,15 @@ def geometry(folder):
         for row in csv.reader(f):
             if not row:
                 continue
-            name, kind, identifier, arg, *coords = row
+            name, kind, identifier, arg, *coords, enabled = row
+            check(enabled in ("0", "1"), f"invalid enabled state {row}")
             box = tuple(float(x) for x in coords)
             check(name in SCENES and len(box) == 4 and all(-5000 < v < 10000 for v in box),
                   f"invalid geometry {row}")
             if kind == "hit":
                 if box[2] > 0 and box[3] > 0:
-                    controls[name][names[int(identifier)], int(arg)].append(box)
+                    check(0 < int(identifier) < len(names), f"unknown command {identifier}")
+                    controls[name][names[int(identifier)], int(arg)].append((*box, int(enabled)))
             else:
                 check(kind not in regions[name], "duplicate region")
                 regions[name][kind] = box
@@ -73,7 +75,8 @@ def compare_layout(name, win, mac):
     if worst > TOLERANCE:
         problems.append(f"panel drift {worst:.3f}")
     differences = []
-    matched, required = 0, 0
+    matched, required, state_checks = 0, 0, 0
+    disabled = []
     for key in sorted(set(hits) | set(targets)):
         left, right = sorted(hits.get(key, [])), sorted(targets.get(key, []))
         cmd = key[0]
@@ -83,15 +86,25 @@ def compare_layout(name, win, mac):
         for i in range(max(len(left), len(right))):
             a = left[i] if i < len(left) else None
             b = right[i] if i < len(right) else None
-            d = delta(a, b) if a and b else None
+            d = delta(a[:4], b[:4]) if a and b else None
+            if not host and d is not None:
+                worst = max(worst, d)
+                # Keep geometry checks on unported controls but disclose why
+                # the corresponding Mac buttons are disabled.
+                if a[4] != b[4]:
+                    disabled.append(dict(command=cmd, value=key[1], windows=a[4], mac=b[4]))
+                if cmd not in ("Area", "Survey"):
+                    state_checks += 1
+                    if a[4] != b[4]:
+                        problems.append(f"{key} enabled {a[4]} vs {b[4]}")
             if not host and d is not None and d <= TOLERANCE:
                 matched += 1
-                worst = max(worst, d)
             else:
                 differences.append(dict(command=cmd, value=key[1], windows=a, mac=b, host=host))
                 if not host:
                     problems.append(f"{key} {a} vs {b}")
-    return regions, dict(checked=required, matched=matched, max_delta=worst, issues=problems, differences=differences)
+    return regions, dict(checked=required, matched=matched, max_delta=worst, issues=problems,
+                         enabled_checks=state_checks, enabled_differences=disabled, differences=differences)
 
 
 def pixels(win, mac, regions, name):

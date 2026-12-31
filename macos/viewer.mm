@@ -234,7 +234,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     ARFocus* _focusLayer;
     ARFocus* _peerFocusLayer;
     uint64_t _histogramFrame,_histogramGrade,_lastGrade,_peerGrade;
-    NSUInteger _lutRequest;
+    NSUInteger _lutRequest,_histogramRequest;
+    BOOL _histogramBusy,_histogramAgain;
     BOOL _dragSidebar;
     float _sidebarAnchor;
     std::unique_ptr<alpha::Renderer> _renderer;
@@ -410,7 +411,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto& v=b.view;
     v.w=frame.size.width;v.h=frame.size.height;
     v.scale=self.window?self.window.backingScaleFactor:1;
-    v.fitOffsetY=-1;
+    v.surfaceInset=b.split()?ui::paneInset:0;
+    v.peerWidth=b.split()?NSWidth(_layout.pane(!b.activeLeft())):0;
     _surface.frame=frame;
     _surface.hidden=!_frame || !_renderer || b.inGrid();
     if(b.split())_peerSurface.frame=_layout.pane(!b.activeLeft());
@@ -594,7 +596,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         _peerGrade=peerSerial;_peerSurface.needsDisplay=YES;
         if(!_peerRenderer)_peerFallback=image(_peerFrame,peerGrade);
     }
-    if(!_frame){_histogram={};_histogramFrame=_histogramGrade=0;return;}
+    if(!_frame){_histogram={};_histogramFrame=_histogramGrade=0;++_histogramRequest;return;}
     if(_histogramFrame==_frame->serial && _histogramGrade==serial)return;
     _histogramFrame=_frame->serial;_histogramGrade=serial;
     auto hit=_recentHistograms.find(_frame->serial);
@@ -608,6 +610,16 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             if(_recentHistograms.size()>=128)_recentHistograms.clear();
             _recentHistograms.emplace(_frame->serial,_histogram);
         }
+    }
+    auto request=++_histogramRequest;
+    if(_histogram.sampled && !_browser->inGrid()){
+        // Don't retain a RAW frame for every key repeat. Only the settled
+        // selection is allowed to start the full-resolution pass.
+        __weak ARViewer* weak=self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            ARViewer* viewer=weak;
+            if(viewer && !viewer->_closed && request==viewer->_histogramRequest)[viewer fullHistogram];
+        });
     }
 }
 - (void)decodeReady {
@@ -988,7 +1000,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     }
 }
 - (void)fullHistogram {
-    if(!_frame || !_histogram.sampled || _browser->inGrid() || _browser->split())return;
+    if(!_frame || !_histogram.sampled || _browser->inGrid())return;
+    // At most one background reader and one pending refresh, even when
+    // a user repeatedly requests the histogram of a large graded frame.
+    if(_histogramBusy){_histogramAgain=YES;return;}
+    _histogramBusy=YES;
     auto picture=_frame;
     auto grade=_desktop->m.grade();
     uint64_t tone=_histogramGrade;
@@ -997,8 +1013,18 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         auto hist=analyzeCPU(*picture,{},grade);
         dispatch_async(dispatch_get_main_queue(),^{
             ARViewer* viewer=weak;
-            if(!viewer || viewer->_closed || viewer->_frame!=picture || viewer->_histogramGrade!=tone)return;
-            viewer->_histogram=hist;[viewer setNeedsDisplayInRect:viewer->_layout.panel];
+            if(!viewer || viewer->_closed)return;
+            viewer->_histogramBusy=NO;
+            if(viewer->_frame==picture && viewer->_histogramGrade==tone && !viewer->_browser->inGrid()){
+                viewer->_histogram=hist;
+                if(!tone){
+                    auto& recent=viewer->_recentHistograms;
+                    if(recent.size()>=128)recent.clear();
+                    recent.insert_or_assign(picture->serial,hist);
+                }
+                [viewer setNeedsDisplayInRect:viewer->_layout.panel];
+            }
+            if(viewer->_histogramAgain){viewer->_histogramAgain=NO;[viewer fullHistogram];}
         });
     });
 }
@@ -2043,6 +2069,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         auto scene=[&](const char* name,int w=1366,int h=768){
             [server.window setContentSize:NSMakeSize(w,h)];[server arrange];
             idle();
+            // Request the same settled preview the normal detail timer uses.
+            // Keep the screenshot independent of the host decoding speed.
+            if(!b.inGrid()){b.detail(true);[server updatePhoto];}
             wait([&]{
                 if(b.inGrid())return gridReady();
                 if(!_frame || _frame!=b.visible().frame || b.images.queued() ||
@@ -2051,12 +2080,50 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
                     if(!b.images.get(b.at(i),Quality::Thumb).frame)return false;
                 return true;
             });
+            if(!b.inGrid()){
+                [server fullHistogram];
+                wait([&]{return !_histogram.sampled && _frame &&
+                    _histogram.count==uint64_t(_frame->w)*_frame->h;});
+            }
             _notice=nil;++_noticeVersion;
             [self updateButtons];
             save(w,h,[NSString stringWithFormat:@"parity/%s.png",name]);
             auto& view=*_desktop;
             if(!b.current() || view.hits().size()<30)throw Problem("incomplete UI capture");
-            parity::record(geometry,name,view.layout,view.hits());
+            // Measure the actual draw rectangles, including the NSView
+            // origins. These are independent of the shared Layout boxes.
+            auto picture=[&](bool peer)->Box{
+                if(b.inGrid() || (peer && !b.split()))return {};
+                auto surface=peer?_peerSurface:_surface;
+                auto area=surface?surface.frame:b.split()?_layout.pane(peer?!b.activeLeft():b.activeLeft()):_layout.canvas;
+                auto r=[server drawableRect:peer];
+                float scale=float(b.view.scale);
+                return {float(NSMinX(area))+r.x/scale,float(NSMinY(area))+r.y/scale,r.w/scale,r.h/scale};
+            };
+            auto capture=view.layout;
+            capture.image=picture(false);capture.otherImage=picture(true);
+            size_t nativeHits=0;
+            for(const auto& h:view.hits()){
+                if(!h.enabled || !h.box.valid() || h.action.id==Cmd::None)continue;
+                NSPoint point=NSMakePoint(h.box.cx(),h.box.cy());
+                auto target=[server hitTest:[server convertPoint:point toView:server.superview]];
+                bool ok=false;
+                if(h.action.id==Cmd::Select)
+                    ok=target==server && [server thumbnailAt:point]==h.action.value;
+                else if(h.action.id==Cmd::SwitchSide)
+                    ok=target==server && (point.x<NSMidX(_layout.canvas))!=b.activeLeft();
+                else if(h.action.id==Cmd::Search)
+                    ok=target==_controls->search || [target isDescendantOf:_controls->search];
+                else if([target isKindOfClass:ARButton.class]){
+                    auto a=(ARButton*)target;
+                    ok=a.enabled && a.command==h.action.id && a.argument==h.action.value;
+                }
+                if(!ok)throw Problem(std::format("{} native hit mismatch for command {} argument {} at {},{}",
+                    name,int(h.action.id),h.action.value,point.x,point.y));
+                ++nativeHits;
+            }
+            std::cout<<"Native hits "<<name<<" "<<nativeHits<<std::endl;
+            parity::record(geometry,name,capture,view.hits());
             auto mark=view.m.mark();
             states<<name<<','<<b.current()->path.filename().string()<<','
                   <<(b.split()?b.at(b.other())->path.filename().string():"-")<<','

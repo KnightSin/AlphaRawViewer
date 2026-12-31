@@ -17,6 +17,7 @@ void text(NSString* value,NSRect r,double size=12,unsigned rgb=0xe6eaf0,
 
 // Point conversion only. All sizes, visibility thresholds and text/command
 // positions come from the v3.2.0 C++ layout, including wrapped toolbars.
+inline constexpr double paneInset=2;
 struct Layout {
     NSRect header{},tools{},canvas{},filters{},strip{},panel{},footer{};
     double pitch=128,pad=12;

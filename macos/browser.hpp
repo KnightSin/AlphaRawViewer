@@ -12,7 +12,9 @@ struct Viewport {
     double w=0,h=0,scale=1;
     int pixelsW=0,pixelsH=0;
     double zoom=0,cx=.5,cy=.5;
-    double fitOffsetY=0; // 3.2.0 leaves 4 points above the photo and 6 below
+    // AppKit places split surfaces just inside the active outline. The
+    // release projection already includes that border in its fit margins.
+    double surfaceInset=0,peerWidth=0;
     void fit(){zoom=0;cx=cy=.5;}
     bool ready() const {return w>16 && h>10 && pixelsW>0 && pixelsH>0;}
     double fitZoom() const;

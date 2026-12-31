@@ -55,6 +55,8 @@ def extract():
     types = (section("graphics.hpp", "enum class Align", "void verify(")
              + section("workspace.hpp", "enum class Command", "// The image on screen")
              + section("ui.hpp", "namespace theme {", "class PhotoView"))
+    projection = section("view.cpp", "    auto project=[&](Box r,Aspect source)->Box{",
+                         "    l.image=project(")
     draw = [method("view.cpp", "void Layout::arrange(")]
     # The AppKit caption already owns close/minimize/zoom. Keep their reserved
     # width and let the host supply application commands in those slots.
@@ -123,7 +125,8 @@ def extract():
         raise ValueError("unhandled platform-specific string")
     colors = change(stock["color.cpp"], "path.extension().native()", "pathText(path.extension())")
     colors = '#include "ui/decimal.hpp"\n' + change(colors, "std::from_chars(", "desktop::parseNumber(")
-    return {"release_types.inc": types, "release_draw.inc": body, "release_color.cpp": colors}
+    return {"release_types.inc": types, "release_draw.inc": body, "release_color.cpp": colors,
+            "release_projection.inc": projection}
 
 
 if __name__ == "__main__":
