@@ -110,6 +110,10 @@ void PhotoView::measure(){
 }
 void PhotoView::draw(Graphics& graphics,const Histogram* stats,Box dirty){
     painter_=&graphics;hist_=stats;
+    // Redrawing a hovered control or a notice must not erase hit targets in
+    // the rest of the window. The next complete measure replaces them.
+    const bool partial=intersection(layout.all,dirty)!=layout.all;
+    if(partial)hits_.swap(partialHits_);
     hits_.clear();
     auto needs=[&](Box r){return intersection(r,dirty).valid();};
     if(needs(layout.bar))header();
@@ -119,6 +123,7 @@ void PhotoView::draw(Graphics& graphics,const Histogram* stats,Box dirty){
     if(needs(layout.filters))filterBar();
     if(stats){
         auto& b=m.browser;
+        if(!partial || (b.inGrid()?needs(layout.canvas):needs(layout.film)))m.pendingCells.clear();
         if(b.inGrid() && needs(layout.canvas)){
             layout.first=b.grid.first();layout.last=b.grid.end()-1;
             gridScroll_=float(b.grid.scroll);
@@ -138,6 +143,7 @@ void PhotoView::draw(Graphics& graphics,const Histogram* stats,Box dirty){
     }
     if(needs(layout.sidebar))sidebar();
     if(needs(layout.bottom))footer();
+    if(partial)hits_.swap(partialHits_);
     hist_=nullptr;painter_=nullptr;
 }
 bool PhotoView::hot(Action a) const{

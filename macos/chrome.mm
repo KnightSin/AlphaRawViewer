@@ -67,9 +67,9 @@ void label(NSString* value,NSRect r,double size,unsigned rgb,NSTextAlignment ali
                                          NSParagraphStyleAttributeName:styles[pos]}];
 }
 void paintColor(CGContextRef ctx,unsigned rgb,float a,bool stroke){
-    auto c=color(rgb,a).CGColor;
-    if(stroke)CGContextSetStrokeColorWithColor(ctx,c);
-    else CGContextSetFillColorWithColor(ctx,c);
+    auto c=color(rgb,a);
+    if(stroke)CGContextSetStrokeColorWithColor(ctx,c.CGColor);
+    else CGContextSetFillColorWithColor(ctx,c.CGColor);
 }
 void rounded(CGContextRef ctx,Box b,float radius){
     if(radius<=0){CGContextAddRect(ctx,rect(b));return;}

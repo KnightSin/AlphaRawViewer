@@ -99,6 +99,18 @@ void exercise(){
     CHECK(b.mode(alpha::Mode::Single));
     audit(view,1366,768);
     CHECK(get(view,Command::MarkScope,0) && get(view,Command::MarkScope,1));
+    CHECK(get(view,Command::MarkScope,2) && get(view,Command::StackClear));
+    auto total=view.hits().size();
+    Audit paint;
+    Histogram hist;
+    view.draw(paint,&hist,view.layout.sidebar);
+    CHECK(view.hits().size()==total && get(view,Command::Menu) && get(view,Command::StackClear));
+    view.m.notice=L"正在保存";
+    view.measure();
+    CHECK(!get(view,Command::MarkScope,2) && !get(view,Command::StackClear));
+    view.m.notice.clear();
+    view.measure();
+    CHECK(get(view,Command::MarkScope,2) && get(view,Command::StackClear));
     b.locked=true;
     audit(view,1366,768);
     CHECK(!get(view,Command::Flag,1)->enabled && !get(view,Command::Color,3)->enabled);

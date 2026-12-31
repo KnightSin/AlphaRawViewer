@@ -81,7 +81,19 @@ struct Workspace {
     bool ratingProblem(int pos) const{return !browser.review(browser.at(pos)).problem.empty();}
     const alpha::Tags& metadata(const Photo& p) const{return browser.record(&p).tags;}
     std::optional<Item> item(int i) const;
-    FramePtr thumb(int pos){return browser.images.get(browser.at(pos),Quality::Thumb).frame;}
+    // Remember only the missing cells of the last visible page. Background
+    // prefetches for other photographs have no effect on the drawn UI.
+    std::vector<int> pendingCells;
+    FramePtr thumb(int pos){
+        auto t=browser.images.get(browser.at(pos),Quality::Thumb).frame;
+        if(!t)pendingCells.push_back(pos);
+        return t;
+    }
+    bool thumbnailReady(){
+        for(int pos:pendingCells)
+            if(browser.images.get(browser.at(pos),Quality::Thumb).frame)return true;
+        return false;
+    }
     const Meta& displayMeta(bool& fromRaw) const;
     std::optional<Box> focus(bool other=false) const;
     const fs::path& currentFolder() const{return browse.location;}
@@ -98,7 +110,7 @@ struct Workspace {
 class PhotoView {
     Graphics* painter_=nullptr;
     Graphics& g(){return *painter_;}
-    std::vector<Hit> hits_;
+    std::vector<Hit> hits_,partialHits_;
     float px_=-1,py_=-1,gridScroll_=0,scroll_=0,scrollMax_=0;
     Action down_{};
     enum class Drag {Idle,GridScroll};

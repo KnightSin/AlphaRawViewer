@@ -1,6 +1,14 @@
 #include "viewer.hpp"
 #include <cstring>
 
+// Only --check-ui may extend beyond the runner's virtual screen. AppKit
+// otherwise truncates 768/1080-point captures to the visible desktop height.
+@interface ARCaptureWindow : NSWindow
+@end
+@implementation ARCaptureWindow
+- (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen*)screen {return rect;}
+@end
+
 @interface ARApplication : NSObject <NSApplicationDelegate,NSWindowDelegate>
 @property(strong) NSWindow* window;
 @property(strong) ARViewer* viewer;
@@ -16,7 +24,8 @@
     auto style=NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable|NSWindowStyleMaskMiniaturizable;
     auto screen=NSScreen.mainScreen.visibleFrame;
     NSRect r=NSMakeRect(0,0,MIN(1400,screen.size.width*.93),MIN(900,screen.size.height*.89));
-    _window=[[NSWindow alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
+    Class windowType=_checkSamples?ARCaptureWindow.class:NSWindow.class;
+    _window=[[windowType alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
     _window.releasedWhenClosed=NO;
     _window.title=@"Alpha RAW Viewer";
     _window.contentMinSize=NSMakeSize(720,470);

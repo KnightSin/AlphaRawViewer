@@ -213,6 +213,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)applyGrade:(int)look preset:(int)preset lut:(const CubePtr&)lut name:(const std::wstring&)name;
 - (void)arrange;
 - (void)updatePhoto;
+- (void)decodeReady;
 - (void)updateButtons;
 - (void)updateColor;
 - (void)fullHistogram;
@@ -304,10 +305,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         __weak ARViewer* viewer=weak;
         dispatch_async(dispatch_get_main_queue(),^{
             *queued=false;
-            // Keep thumbnail and primary-frame updates in the same AppKit
-            // display pass. Strip-only invalidations during startup can stall
-            // the first few Metal drawables. setPhoto skips unchanged frames.
-            [viewer updatePhoto];
+            [viewer decodeReady];
         });
     });
     _pressure=dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE,0,
@@ -458,6 +456,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)setPhoto:(FramePtr)frame {
     if(_frame==frame)return;
     _frame=std::move(frame);
+    _desktop->m.frame=_frame;
     _fallback=_renderer?nil:image(_frame,_desktop->m.grade());
     _surface.hidden=!_frame || !_renderer || _browser->inGrid();
     if(!_frame && _renderer)_renderer->clear();
@@ -504,6 +503,17 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(a.command!=Cmd::Compare)a.argument=h.action.value;
         if(!h.tip.empty()){
             auto tip=string(h.tip);
+            switch(a.command){
+            case Cmd::Area:tip=@"此 macOS 预览版暂未提供裁切";break;
+            case Cmd::Survey:tip=@"此 macOS 预览版暂未提供多图筛选，可按 C 比较两张照片";break;
+            case Cmd::HistScope:tip=h.action.value?@"局部直方图需配合裁切选框":@"计算单张预览的完整直方图";break;
+            case Cmd::Compare:tip=@"按住查看未套用效果的原始预览";break;
+            case Cmd::LoadCube:if(!model.state.custom)tip=@"加载 sRGB 三维查找表   ⌥⌘U";break;
+            case Cmd::Lock:tip=@"防误标   ⌥⌘L";break;
+            case Cmd::OpenFolder:tip=@"打开文件夹   ⌘O";break;
+            case Cmd::OpenFile:tip=@"打开照片   ⇧⌘O";break;
+            default:break;
+            }
             if(![a.toolTip isEqualToString:tip]){
                 a.toolTip=tip;
                 [a setAccessibilityLabel:tip];
@@ -600,6 +610,20 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         }
     }
 }
+- (void)decodeReady {
+    if(_closed || !_desktop)return;
+    auto& b=*_browser;
+    auto result=b.visible();
+    if(result.frame!=_frame || !result.error.empty() || _problem.length || b.split()){
+        [self updatePhoto];
+        return;
+    }
+    // A prefetch that affects neither the selected frame nor a visible
+    // thumbnail needs no AppKit work. For missing thumbnails keep the same
+    // unified full-view invalidation as a normal photo change, without
+    // rebinding the toolbar or the sidebar to identical data.
+    if(_desktop->m.thumbnailReady())self.needsDisplay=YES;
+}
 - (void)updatePhoto {
     if(_closed)return;
     auto result=_browser->visible();
@@ -610,6 +634,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         _peerProblem=string(peer.error);
         if(_peerFrame!=peer.frame){
             _peerFrame=peer.frame;
+            _desktop->m.otherFrame=_peerFrame;
             _peerFallback=_peerRenderer?nil:image(_peerFrame,_desktop->m.grade(true));
             _peerSurface.hidden=!_peerFrame || !_peerRenderer;
             if(!_peerFrame && _peerRenderer)_peerRenderer->clear();
@@ -637,7 +662,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         ARViewer* viewer=weak;
         if(!viewer || viewer->_closed || token!=viewer->_generation)return;
         viewer->_browser->detail(true);
-        [viewer updatePhoto];
+        [viewer decodeReady];
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC),dispatch_get_main_queue(),^{
         ARViewer* viewer=weak;
@@ -955,7 +980,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     case Cmd::Preset:[self applyGrade:s.look preset:arg lut:s.custom name:s.customName];return;
     case Cmd::LoadCube:[self chooseCube];return;
     case Cmd::ClearCube:[self applyGrade:s.look preset:s.preset lut:CubePtr{} name:std::wstring{}];return;
-    case Cmd::ResetGrade:[self applyGrade:0 preset:0 lut:CubePtr{} name:std::wstring{}];return;
+    case Cmd::ResetGrade:
+        b.setRaw(false);
+        [self applyGrade:0 preset:0 lut:CubePtr{} name:std::wstring{}];return;
     case Cmd::Compare:s.compare=arg!=0;[self updatePhoto];return;
     default:return;
     }
@@ -1042,12 +1069,16 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)notify:(NSString*)notice {
     _notice=notice;
     auto version=++_noticeVersion;
+    // Selection actions share the space occupied by the temporary message.
+    // Remove their native click regions for precisely the same interval.
+    if(_desktop->m.pickedCount())[self updateButtons];
     [self setNeedsDisplayInRect:_layout.footer];
     __weak ARViewer* weak=self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         ARViewer* viewer=weak;
         if(!viewer || viewer->_closed || viewer->_noticeVersion!=version)return;
         viewer->_notice=nil;
+        if(viewer->_desktop->m.pickedCount())[viewer updateButtons];
         [viewer setNeedsDisplayInRect:viewer->_layout.footer];
     });
 }
@@ -1249,6 +1280,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             case NSUpArrowFunctionKey:case NSDownArrowFunctionKey:
                 [self mark:alpha::Field::Flag value:key==NSUpArrowFunctionKey?1:-1 step:YES flags:0];return YES;
             case 'o':[self use:shift?File:Folder];return YES;
+            case 'u':
+                if(!option)return NO;
+                if(!event.isARepeat)[self chooseCube];
+                return YES;
             case 'a':case 'd':
                 if(!b.current() || b.split())return NO;
                 if(option)b.pick(key=='a'?alpha::Pick::Flagged:alpha::Pick::KeepFlagged);
@@ -1652,6 +1687,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         [server.window displayIfNeeded];
         checkControls();
         auto bounds=server.bounds;
+        if(NSWidth(bounds)!=w || NSHeight(bounds)!=h)
+            throw Problem(std::format("window clipped to {}x{}, expected {}x{}",NSWidth(bounds),NSHeight(bounds),w,h));
         _snapshot=[server captureCanvas:NO];
         if(b.split())_peerSnapshot=[server captureCanvas:YES];
         _surface.hidden=YES;_peerSurface.hidden=YES;
@@ -2068,7 +2105,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         wait([&]{return _frame && _frame->quality==Quality::Develop && _desktop->m.grade();});
         if(_renderer && ![self captureCanvas:NO])throw Problem("camera look");
         clickCommand(Cmd::ResetGrade);
-        if(_desktop->m.grade())throw Problem("reset camera look");
+        if(_desktop->m.grade() || b.raw)throw Problem("reset camera look");
         std::cout<<"PASS shared C++ commands through native hit tests, inspector scroll, grade and histogram\n";
         std::cout<<"PASS seven Windows parity scenes"<<std::endl;
         std::cout<<"PASS paired JPEG switch, shared RAW marks, matched filter, unchanged originals"<<std::endl;
