@@ -8,7 +8,7 @@
 namespace {
 std::unique_ptr<perf::Navigation> trial;
 c2::Clock::time_point launch;
-double initialMs=0;
+double initialMs=0,firstPhotoMs=0;
 // Sample on the main thread. Write diagnostics only after the last key.
 struct Timing {
     c2::Clock::time_point posted,received,handled,drawing;
@@ -28,7 +28,19 @@ struct Timing {
 } timing;
 void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePtr& frame){
     static int submissions=0;
-    if(scanning || !frame)return;
+    if(!frame)return;
+    // Opening a large roll can produce a valid frame before the final batch.
+    // Preserve the old scan-complete gate for navigation and time both events.
+    if(!firstPhotoMs){
+        auto elapsed=perf::ms(launch);
+        auto p=b.current();
+        const auto& expected=trial->expected.front();
+        perf::require(p && p->path==expected->path && p->meta.model==expected->meta.model &&
+                      p->meta.width==expected->meta.width && frame==b.images.get(p,frame->quality).frame,
+                      "wrong first photo");
+        firstPhotoMs=elapsed;
+    }
+    if(scanning)return;
     ++submissions;
     if(!trial->started()){
         perf::require(b.count()==perf::count && b.index()==0 &&
@@ -57,6 +69,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
         if(!trial->presented(b.index(),b.current(),frame,b.images))return;
         std::cout<<std::format("Longest key {}: queue {:.2f}, input {:.2f}, waiting {:.2f}, draw {:.2f} ms\n",
             timing.worstKey,timing.queue,timing.input,timing.waiting,timing.draw);
+        perf::metric("first_photo_ms",0,firstPhotoMs);
         perf::metric("initial_ms",0,initialMs);
         perf::metric("submissions",0,submissions);
         perf::metric("full_starts",0,b.images.starts()[int(c2::Quality::Full)]);
@@ -168,10 +181,6 @@ int main(int argc,char** argv)try {
         if(auto value=std::getenv("ALPHA_FIRST_TEST"))probe::variant=value;
 #endif
         launch=c2::Clock::now();
-#ifdef ALPHA_TRACE
-        launchTest::initial=trial->expected.front()->path;
-        launchTest::start(true);
-#endif
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];

@@ -96,7 +96,7 @@ def main():
     probes = len(sys.argv) == 4
     variants = [("trace", current)] if probes else [("baseline", Path(sys.argv[4])), ("optimized", current)]
     if probes:
-        variants = [(case,current) for case in ["trace","layer","pso","scan","load","window-load","window-all","together"]]
+        variants = [(case,current) for case in ["trace","layer","late","reuse","late-reuse","explicit","explicit-late","explicit-late-reuse"]]
     base = os.environ.get("ALPHA_BURST_BASE", "")
     rounds = 6 if probes else 12 if not probes and base == "88d86b531e79f43648cdf871559d2a29859131db" else 6
     dest.mkdir(parents=True, exist_ok=True)
