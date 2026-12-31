@@ -47,6 +47,10 @@ def main():
     probes = len(sys.argv) == 4
     variants = [("trace", current)] if probes else [("baseline", Path(sys.argv[4])), ("optimized", current)]
     rounds = 6
+    if probes:
+        groups = ("review", "no-buttons", "no-search", "no-review", "flatten", "no-bar", "no-strip", "no-panel")
+        variants = [(group, current) for group in groups]
+        rounds = 3
     dest.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="burst-", dir=os.environ.get("RUNNER_TEMP")))
     roll, _ = navigation_roll(scratch, samples)
@@ -60,6 +64,8 @@ def main():
         writer = None
         for n in range(rounds):
             for label, exe in (variants if n % 2 == 0 else reversed(variants)):
+                if probes:
+                    os.environ["ALPHA_REVIEW_TRACE"] = label
                 adapter, summary, keys, trace = capture(exe, roll, scratch)
                 adapters.add(adapter)
                 if writer is None:

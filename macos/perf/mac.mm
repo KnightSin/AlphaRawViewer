@@ -101,10 +101,34 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
     _window=[[PerformanceWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled
                                                    backing:NSBackingStoreBuffered defer:NO];
     _viewer=[[PerformanceViewer alloc] initWithFrame:rect];
+#ifdef ALPHA_TRACE
+    // Trace-only isolation of view composition cost. The normal benchmark
+    // and the app never remove controls or change the chosen layout.
+    NSString* group=NSProcessInfo.processInfo.environment[@"ALPHA_REVIEW_TRACE"];
+    if([group isEqualToString:@"flatten"]){
+        _viewer.wantsLayer=YES;
+        _viewer.canDrawSubviewsIntoLayer=YES;
+    }
+    for(NSView* item in [_viewer.subviews copy]){
+        bool button=[item isKindOfClass:ARReviewButton.class];
+        bool search=[item isKindOfClass:NSSearchField.class];
+        if((button && [group isEqualToString:@"no-buttons"]) ||
+           (search && [group isEqualToString:@"no-search"]) ||
+           ((button||search) && [group isEqualToString:@"no-review"]))
+            [item removeFromSuperview];
+    }
+#endif
     _window.contentView=_viewer;
     [_window makeFirstResponder:_viewer];
     [_window makeKeyAndOrderFront:nil];
     [NSApp activate];
+#ifdef ALPHA_TRACE
+    NSString* key=[group isEqualToString:@"no-bar"]?@"\\":
+                  [group isEqualToString:@"no-strip"]?@"b":[group isEqualToString:@"no-panel"]?@"i":nil;
+    if(key)[_viewer keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                   modifierFlags:0 timestamp:0 windowNumber:_window.windowNumber context:nil
+                   characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:0]];
+#endif
     auto size=_viewer.bounds.size;
     std::cout<<"Adapter "<<device.name.UTF8String<<" viewport "<<size.width<<" x "<<size.height
              <<" scale "<<_window.backingScaleFactor<<std::endl;
