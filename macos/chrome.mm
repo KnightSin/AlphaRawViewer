@@ -139,6 +139,19 @@ void panel(const Layout& l,const PhotoPtr& p,const FramePtr& frame,const Histogr
     }
     [NSGraphicsContext restoreGraphicsState];
 }
+static NSImage* thumbnail(const FramePtr& frame){
+    static NSCache<NSNumber*,NSImage*>* cache=[]{
+        NSCache<NSNumber*,NSImage*>* result=[NSCache new];
+        result.countLimit=48;
+        result.totalCostLimit=16*MiB;
+        return result;
+    }();
+    auto key=@(frame->serial);
+    if(auto hit=[cache objectForKey:key])return hit;
+    auto picture=image(frame);
+    if(picture)[cache setObject:picture forKey:key cost:frame->size()];
+    return picture;
+}
 void film(const Layout& l,Browser& b) {
     if(!l.slots)return;
     fill(l.strip,0x101318);
@@ -154,7 +167,7 @@ void film(const Layout& l,Browser& b) {
         if(auto f=thumb.frame){
             double k=std::min((r.size.width-4)/f->w,(r.size.height-4)/f->h);
             auto dest=rect(NSMidX(r)-k*f->w/2,NSMidY(r)-k*f->h/2,k*f->w,k*f->h);
-            [image(f) drawInRect:dest fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1
+            [thumbnail(f) drawInRect:dest fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1
                  respectFlipped:YES hints:nil];
         }else if(thumb.ready())text(@"无缩略图",r,11,0x9faabd,NSTextAlignmentCenter);
         auto badge=rect(r.origin.x+4,r.origin.y+4,pos<99?20:42,16);

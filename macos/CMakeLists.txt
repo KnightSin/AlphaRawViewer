@@ -26,9 +26,13 @@ target_link_libraries(platform_tests PRIVATE alpha_core)
 add_test(NAME platform COMMAND platform_tests)
 
 include(codecs.cmake)
+add_library(alpha_browser STATIC browser.cpp ../src/loader.cpp)
+target_link_libraries(alpha_browser PUBLIC alpha_decode)
 add_executable(jpeg_tests jpeg_tests.cpp)
-target_link_libraries(jpeg_tests PRIVATE alpha_decode turbo)
+target_link_libraries(jpeg_tests PRIVATE alpha_browser turbo)
 add_test(NAME jpeg COMMAND jpeg_tests)
+add_test(NAME continuous COMMAND jpeg_tests --continuous)
+set_tests_properties(continuous PROPERTIES TIMEOUT 60)
 
 set(ALPHA_SAMPLES "" CACHE PATH "Directory of verified RAW samples from macos/samples.sh")
 if(ALPHA_SAMPLES)
@@ -39,8 +43,6 @@ if(ALPHA_SAMPLES)
   set_tests_properties(nikon_nef canon_cr3 PROPERTIES LABELS capture)
 endif()
 
-add_library(alpha_browser STATIC browser.cpp ../src/loader.cpp)
-target_link_libraries(alpha_browser PUBLIC alpha_decode)
 add_library(alpha_metal STATIC renderer.mm)
 target_link_libraries(alpha_metal PUBLIC alpha_core "-framework Metal" "-framework QuartzCore")
 

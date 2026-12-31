@@ -41,7 +41,7 @@ mkdir -p "$work/ui"
 "$work/preview/Alpha RAW Viewer.app/Contents/MacOS/Alpha RAW Viewer" --check-ui "$work/samples" "$work/ui"
 ```
 
-省略 `-DALPHA_SAMPLES` 可只构建不依赖实拍原片的五项测试。窗口测试需要图形会话，并使用只含两个已校验原片的独立目录。
+省略 `-DALPHA_SAMPLES` 可只构建不依赖实拍原片的六项测试。窗口测试需要图形会话，并使用只含两个已校验原片的独立目录。
 
 ## 验证范围
 
@@ -50,6 +50,7 @@ mkdir -p "$work/ui"
 | `selection` | 复用 Windows 的选区用例，验证旋转、比例、拖拽和像素边界 |
 | `platform` | Unicode 路径、EXIF 时间、文件版本、越界读取与文件变更 |
 | `jpeg` | 现场生成 JPEG，验证 EXIF 转向、BGRA 通道、缩略图与截断文件拒绝 |
+| `continuous` | 正反连续浏览 40 张不同尺寸的旋转 JPEG，逐张核对当前图像与胶片带范围 |
 | `viewport` | Retina 像素比例、锚点放大、拖动边界和适应窗口 |
 | `metal_pixels` | 离屏 Metal 绘制与回读，检查颜色、方向、裁边、缩放和清屏。无设备时明确跳过 |
 | `navigation` | 快速往返、预读命中、避免旧帧、保留位置、显影和重新打开 |
@@ -65,4 +66,4 @@ mkdir -p "$work/ui"
 - [macOS](../.github/workflows/macos.yml) 在 Intel Mac 上运行全部测试，同时交叉编译 arm64 并用 `lipo` 核对测试程序和 LibRaw 动态库的架构。
 - [macOS Apple Silicon](../.github/workflows/macos-arm64.yml) 独立排队，在 ARM64 主机上原生编译和执行相同测试。交叉编译成功只能证明可以构建，原生运行结果请看这个工作流。
 
-两个原生任务会校验应用签名与依赖，解压预览包并启动应用做窗口测试。测试向查看器发送按键，核对当前帧和缩放状态，并检查重新打开照片时旧扫描的取消。报告保存 7 天，含 JUnit 和三种窗口尺寸的 PNG。截图由 AppKit 绘制同一预览帧，Metal 像素另行验证。预览 ZIP 保存 14 天。只使用上面两张公开样片，不上传 RAW 文件，也不创建正式 Release。
+两个原生任务会校验应用签名与依赖，解压预览包并启动应用做窗口测试。测试向查看器发送按键，核对当前帧和缩放状态，并检查重新打开照片时旧扫描的取消。报告保存 7 天，含 JUnit 和三种窗口尺寸的 PNG。有 Metal 设备时，窗口必须成功提交绘制帧。截图从相同的 Metal 渲染流程回读图像，与 AppKit 窗口控件合成，包含适应窗口和 100% 两档。预览 ZIP 保存 14 天。只使用上面两张公开样片，不上传 RAW 文件，也不创建正式 Release。

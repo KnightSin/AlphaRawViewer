@@ -83,6 +83,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     Histogram _histogram;
     FramePtr _frame;
     NSImage* _fallback;
+    NSImage* _snapshot;
     NSURL* _url;
     NSString* _message;
     NSString* _problem;
@@ -91,7 +92,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     dispatch_queue_t _scanner;
     dispatch_source_t _pressure;
     NSUInteger _generation,_presented;
-    BOOL _sidebar,_film,_scanning,_pan,_closed,_snapshot;
+    BOOL _sidebar,_film,_scanning,_pan,_closed;
     int _skipped;
     double _scroll;
     NSPoint _last;
@@ -197,14 +198,16 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)viewDidChangeBackingProperties {[super viewDidChangeBackingProperties];[self arrange];}
 - (void)setFrameSize:(NSSize)size {[super setFrameSize:size];[self arrange];}
 - (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {view.needsDisplay=YES;}
+- (c2::Box)drawableRect {
+    auto r=_browser->view.rect();
+    auto scale=_browser->view.scale;
+    return {float(r.x*scale),float(r.y*scale),float(r.w*scale),float(r.h*scale)};
+}
 - (void)drawInMTKView:(MTKView*)view {
     if(!_renderer || !_frame || _closed)return;
     auto drawable=view.currentDrawable;
     if(!drawable)return;
-    auto r=_browser->view.rect();
-    auto scale=_browser->view.scale;
-    if(!_renderer->draw(_frame,{float(r.x*scale),float(r.y*scale),float(r.w*scale),float(r.h*scale)},
-                        drawable.texture,drawable)){
+    if(!_renderer->draw(_frame,[self drawableRect],drawable.texture,drawable)){
         _renderer.reset();
         _surface.hidden=YES;
         _fallback=image(_frame);
@@ -394,11 +397,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         }else text(@"单张浏览",rect(15,40,130,34),12,0xaebacd);
     }
     if(NSIntersectsRect(dirty,l.canvas)){
-        if(_frame && (!_renderer || _snapshot)){
+        if(_snapshot){
+            [_snapshot drawInRect:l.canvas fromRect:NSZeroRect operation:NSCompositingOperationCopy
+                         fraction:1 respectFlipped:YES hints:nil];
+        }else if(_frame && !_renderer){
             [NSGraphicsContext saveGraphicsState];NSRectClip(l.canvas);
             auto r=v.rect();
-            NSImage* img=_fallback ?: image(_frame);
-            [img drawInRect:rect(r.x,l.canvas.origin.y+r.y,r.w,r.h) fromRect:NSZeroRect
+            [_fallback drawInRect:rect(r.x,l.canvas.origin.y+r.y,r.w,r.h) fromRect:NSZeroRect
                    operation:NSCompositingOperationCopy fraction:1 respectFlipped:YES hints:nil];
             [NSGraphicsContext restoreGraphicsState];
         }else if(!_frame){
@@ -600,6 +605,29 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 
 
+// AppKit does not include CAMetalLayer contents when caching a window. Use
+// the same Metal pass at backing resolution, then composite only our views.
+- (NSImage*)captureCanvas {
+    if(!_renderer)return nil;
+    auto& v=_browser->view;
+    auto pixels=std::make_shared<Frame>();
+    pixels->w=int(std::round(v.w*v.scale));
+    pixels->h=int(std::round(v.h*v.scale));
+    auto device=_surface.device;
+    auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:pixels->w height:pixels->h mipmapped:NO];
+    desc.storageMode=[device supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
+    desc.usage=MTLTextureUsageRenderTarget;
+    auto target=[device newTextureWithDescriptor:desc];
+    if(!_renderer->draw(_frame,[self drawableRect],target))throw Problem("Metal screenshot failed");
+    pixels->pixels.resize(size_t(pixels->w)*pixels->h*4);
+    [target getBytes:pixels->pixels.data() bytesPerRow:pixels->w*4
+          fromRegion:MTLRegionMake2D(0,0,pixels->w,pixels->h) mipmapLevel:0];
+    auto snapshot=image(pixels);
+    if(!snapshot)throw Problem("cannot create canvas image");
+    return snapshot;
+}
+
 - (BOOL)performCheck:(NSURL*)samples output:(NSURL*)output {
     auto& b=*_browser;
     auto server=self;
@@ -626,12 +654,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         [server arrange];
         [server.window displayIfNeeded];
         auto bounds=server.bounds;
-        // Cache the AppKit hierarchy without capturing the desktop or any other windows.
-        // Metal is a separate compositor surface. Draw the same frame in this snapshot.
-        _snapshot=YES;_surface.hidden=YES;
+        _snapshot=[server captureCanvas];_surface.hidden=YES;
         auto rep=[server bitmapImageRepForCachingDisplayInRect:bounds];
         [server cacheDisplayInRect:bounds toBitmapImageRep:rep];
-        _snapshot=NO;_surface.hidden=!_renderer || !_frame;
+        _snapshot=nil;_surface.hidden=!_renderer || !_frame;
         auto bytes=[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         if(![bytes writeToURL:[output URLByAppendingPathComponent:name] atomically:YES] ||
            bytes.length<1000)throw Problem("empty window capture");
@@ -668,15 +694,23 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(b.view.zoom || b.index()!=0)throw Problem("fit on navigation");
         key('+');if(!b.view.zoom)throw Problem("zoom in");
         key(27);if(b.view.zoom)throw Problem("escape");
+        auto cell=NSMakePoint(9+_layout.pitch*1.5,NSMidY(_layout.strip));
+        [self mouseDown:mouse(NSEventTypeLeftMouseDown,cell,1)];
+        if(b.index()!=1)throw Problem("film strip selection");
         key(NSF6FunctionKey);if(_layout.slots)throw Problem("film strip");
         key(NSF6FunctionKey);
         [self openURL:[samples URLByAppendingPathComponent:@"IMG_0483_craw.CR3"]];
         [self openURL:[samples URLByAppendingPathComponent:@"iss030e122639.NEF"]];
         wait([&]{return !_scanning && _frame && b.current()->meta.brand()==Brand::Nikon && !b.images.queued();});
         save(1366,768,@"window.png");
+        key('z');
+        wait([&]{return _frame && (_frame->quality==Quality::Full || _frame->quality==Quality::Develop)
+                         && !b.images.queued();});
+        save(1366,768,@"zoom.png");
+        key('z');
         save(720,510,@"compact.png");
         save(1920,1080,@"wide.png");
-        std::cout<<"PASS AppKit open, 64 key events, fit, pin, zoom, strip, cancelled scan; renderer "
+        std::cout<<"PASS AppKit open, 64 arrows, double click, pan, pin, zoom, film strip selection, cancelled scan, renderer "
                  <<(_renderer?"Metal":"Core Graphics")<<", drawable submissions "<<_presented<<std::endl;
         return YES;
     }catch(const std::exception& e){

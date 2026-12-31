@@ -70,8 +70,9 @@ int main(int argc,const char* argv[]){
         NSApp.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         ARApplication* app=[ARApplication new];
         if(argc==4 && !strcmp(argv[1],"--check-ui")){
+            NSApp.delegate=app;
             [NSApp finishLaunching];
-            [app createWindow];
+            if(!app.viewer || !NSApp.mainMenu)return 1;
             BOOL ok=[app.viewer performCheck:[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES]
                                      output:[NSURL fileURLWithPath:@(argv[3]) isDirectory:YES]];
             [app.viewer shutdown];

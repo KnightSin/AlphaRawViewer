@@ -1,13 +1,14 @@
 #include "../tests/check.hpp"
+#include "browser.hpp"
 #include <fstream>
 #include <turbojpeg.h>
 #include <unistd.h>
 
 using namespace test;
 namespace {
-void writeJpeg(const fs::path& path) {
+void writeJpeg(const fs::path& path,int w=640) {
     // Two solid regions exercise BGRA order and clockwise EXIF rotation.
-    constexpr int w=640,h=320;
+    constexpr int h=320;
     Bytes rgb(w*h*3);
     for(int y=0;y<h;++y)for(int x=0;x<w;++x)
         rgb[3*(y*w+x)+(x<w/2?0:2)]=255;
@@ -30,11 +31,43 @@ void writeJpeg(const fs::path& path) {
     file.close();
     CHECK(file);
 }
+
+void continuous(const fs::path& dir) {
+    // Each frame has a different long edge so a stale frame cannot pass.
+    constexpr int count=40;
+    std::vector<PhotoPtr> photos;
+    for(int i=0;i<count;++i){
+        auto path=dir/std::format("frame-{:02}.jpg",i);
+        writeJpeg(path,640+i*16);
+        photos.push_back(inspect(path));
+    }
+    alpha::Browser b([]{});
+    b.strip(6);
+    b.append(std::move(photos));
+    b.finishScan();
+    b.scrollStrip(count);
+    CHECK(b.first()==count-6 && b.index()==0);
+    auto visit=[&](int position){
+        b.select(position);
+        CHECK(b.index()==position);
+        CHECK(b.first()<=position && position<b.first()+b.slots());
+        auto end=Clock::now()+5s;
+        while(!b.visible().ready() && Clock::now()<end)std::this_thread::sleep_for(1ms);
+        auto frame=b.visible().frame;
+        CHECK(frame && frame->w==320 && frame->h==b.current()->meta.width);
+        CHECK(b.view.pixelsW==frame->w && b.view.pixelsH==frame->h);
+    };
+    for(int i=1;i<count;++i)visit(i);
+    for(int i=count-2;i>=0;--i)visit(i);
+    CHECK(!b.select(-1) && !b.view.zoom);
+    std::cout<<"PASS "<<passes<<" continuous navigation checks across "<<count<<" rotated JPEGs\n";
+}
 }
 
-int main()try{
+int main(int argc,char** argv)try{
     auto dir=fs::temp_directory_path()/std::format("alpha-jpeg-{}-{}",getpid(),Clock::now().time_since_epoch().count());
     CHECK(fs::create_directory(dir));
+    if(argc==2 && std::string_view(argv[1])=="--continuous"){continuous(dir);return 0;}
     auto path=dir/"样片.JpEg";
     writeJpeg(path);
     auto photo=inspect(path);
