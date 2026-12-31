@@ -83,6 +83,8 @@ Box GridLayout::thumb() const {
 }
 
 void Browser::reset() {
+    undo_.clear();redo_.clear();reviews_.clear();companions_.clear();all_.clear();
+    common_.reset();filter_={};paused_.reset();filmBatch_=false;reverse_=false;
     picks_.clear();items_.clear();index_=other_=rangeEnd_=-1;first_=0;direction_=1;
     if(split())mode_=Mode::Single;
     activeLeft_=false;
@@ -92,20 +94,23 @@ void Browser::reset() {
 }
 void Browser::append(std::vector<PhotoPtr> batch) {
     if(batch.empty())return;
-    items_.insert(items_.end(),std::make_move_iterator(batch.begin()),std::make_move_iterator(batch.end()));
+    for(auto& p:batch){
+        if(accepts(p))items_.push_back(p);
+        all_.push_back(std::move(p));
+    }
     grid.arrange(grid.width,grid.height,count());
     if(index_<0)select(0);
     else demand();
 }
 void Browser::finishScan() {
-    if(items_.empty())return;
-    auto anchor=current(),peer=at(other_),tail=at(rangeEnd_);
-    std::stable_sort(items_.begin(),items_.end(),earlier);
-    auto locate=[&](const PhotoPtr& p){
-        return p?int(std::find(items_.begin(),items_.end(),p)-items_.begin()):-1;
-    };
-    index_=locate(anchor);other_=locate(peer);rangeEnd_=locate(tail);
-    reveal();demand();
+    if(all_.empty())return;
+    std::stable_sort(all_.begin(),all_.end(),earlier);
+    if(reverse_)std::reverse(all_.begin(),all_.end());
+    std::unordered_set<std::wstring> jpeg;
+    for(auto& p:all_)if(!p->meta.raw)jpeg.insert(lower(pathText(p->path.stem())));
+    if(!jpeg.empty())for(auto& p:all_)if(p->meta.raw && jpeg.contains(lower(pathText(p->path.stem()))))
+        companions_.insert(p.get());
+    project();
 }
 void Browser::dimensions(Viewport& v,const PhotoPtr& p){
     if(!p){v.pixelsW=v.pixelsH=0;return;}
@@ -119,7 +124,8 @@ Viewport Browser::otherView() const {
     return peer;
 }
 void Browser::activate(int next) {
-    if(!picked(next)){picks_.clear();picks_.insert(items_[next].get());}
+    common_.reset();
+    if(!picked(next)){filmBatch_=false;picks_.clear();picks_.insert(items_[next].get());}
     rangeEnd_=-1;
     if(next==index_)return;
     if(next==other_){other_=index_;activeLeft_=!activeLeft_;}
@@ -141,7 +147,17 @@ bool Browser::select(int position) {
 }
 void Browser::pick(Pick how,int pos) {
     if(!count() || split())return;
-    if(how==Pick::All || how==Pick::None || how==Pick::Only){
+    scope(false);
+    if(how==Pick::Flagged || how==Pick::KeepFlagged){
+        int first=-1;rangeEnd_=-1;
+        for(int i=0;i<count();++i){
+            auto& p=items_[i];
+            if((how==Pick::Flagged || picked(i)) && review(p).tags.flag==1){
+                picks_.insert(p.get());if(first<0)first=i;
+            }else picks_.erase(p.get());
+        }
+        if(first>=0 && !picked(index_))activate(first);
+    }else if(how==Pick::All || how==Pick::None || how==Pick::Only){
         picks_.clear();rangeEnd_=-1;
         if(how==Pick::All)for(auto& p:items_)picks_.insert(p.get());
         if(how==Pick::Only)picks_.insert(current().get());
@@ -167,6 +183,7 @@ void Browser::pick(Pick how,int pos) {
 }
 bool Browser::mode(Mode next,int pairWith) {
     if(!count() || (next==mode_ && pairWith<0))return false;
+    scope(false);
     if(next==Mode::Pair){
         if(count()<2)return false;
         if(pairWith<0 && selectedCount()>1){

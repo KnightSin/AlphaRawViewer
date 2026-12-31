@@ -1,5 +1,7 @@
 #pragma once
 #include "loader.hpp"
+#include "ratings.hpp"
+#include <deque>
 
 namespace alpha {
 using namespace c2;
@@ -32,10 +34,21 @@ struct GridLayout {
     Box thumb() const;
 };
 enum class Mode {Single,Grid,Pair};
-enum class Pick {Toggle,Range,AddRange,Extend,All,None,Only};
+enum class Pick {Toggle,Range,AddRange,Extend,All,None,Only,Flagged,KeepFlagged};
 
 class Browser {
-    std::vector<PhotoPtr> items_;
+    std::vector<PhotoPtr> all_,items_;
+    std::unordered_map<const Photo*,Review> reviews_;
+    std::unordered_set<const Photo*> companions_;
+    std::deque<Changes> undo_,redo_;
+    std::optional<Filter> paused_;
+    Filter filter_;
+    bool filmBatch_=false,reverse_=false;
+    mutable std::optional<Mark> common_;
+    void project(PhotoPtr target={},bool first=false);
+    bool accepts(const PhotoPtr& p) const;
+    void apply(const Action& action,bool advance,PhotoPtr target={});
+    void autoStep();
     int index_=-1,direction_=1,first_=0,slots_=0;
     bool detail_=false,requestedRaw_=false,peerRaw_=false,activeLeft_=false;
     Mode mode_=Mode::Single;
@@ -50,6 +63,26 @@ class Browser {
     void reveal();
     void demand();
 public:
+    int total() const {return int(all_.size());}
+    bool locked=false;
+    bool reversed() const {return reverse_;}
+    const Filter& filter() const {return filter_;}
+    bool paused() const {return paused_.has_value();}
+    const Review& review(const PhotoPtr& p) const;
+    void load(const PhotoPtr& p,Review entry);
+    bool paired(const PhotoPtr& p) const {return companions_.contains(p.get());}
+    Mark commonMark() const;
+    bool batch() const {return !split() && selectedCount()>1 && (inGrid() || filmBatch_);}
+    void scope(bool all){filmBatch_=all;common_.reset();}
+    bool canEdit() const;
+    void filter(Filter next);
+    void pauseFilter();
+    void reverse();
+    Changes edit(Field field,int value,bool step=false,bool advance=false);
+    bool canUndo(bool redo) const {return !locked && !(redo?redo_:undo_).empty();}
+    Changes history(bool redo);
+    void complete(const Action& action,const std::vector<Outcome>& results);
+
     Viewport view;
     GridLayout grid;
     bool inGrid() const {return mode_==Mode::Grid;}
