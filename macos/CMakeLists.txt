@@ -72,6 +72,23 @@ add_test(NAME metal_pixels COMMAND metal_tests)
 set_tests_properties(metal_pixels PROPERTIES SKIP_RETURN_CODE 77)
 
 find_program(PYTHON3 python3 REQUIRED)
+# Build v3.2.0's C++ controls against a platform adapter. All generated
+# materials stay under the build root. No source checkout is ever rewritten.
+set(shared_ui "${CMAKE_CURRENT_BINARY_DIR}/shared-ui")
+set(stock_inputs ui.hpp view.cpp icons.cpp region_ui.cpp collection.cpp
+    sidebar.cpp graphics.hpp workspace.hpp color.hpp color.cpp)
+list(TRANSFORM stock_inputs PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../src/")
+set(import_ui "${CMAKE_CURRENT_SOURCE_DIR}/ui/share.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${stock_inputs} "${import_ui}")
+execute_process(COMMAND "${PYTHON3}" -B "${import_ui}" --out "${shared_ui}"
+                COMMAND_ERROR_IS_FATAL ANY)
+add_library(alpha_desktop STATIC ui/desktop.cpp "${shared_ui}/release_color.cpp")
+target_include_directories(alpha_desktop PUBLIC "${shared_ui}" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(alpha_desktop PUBLIC alpha_browser PRIVATE cms)
+add_executable(desktop_tests ui/tests.cpp)
+target_link_libraries(desktop_tests PRIVATE alpha_desktop)
+add_test(NAME desktop_ui COMMAND desktop_tests)
+
 set(icon "${CMAKE_CURRENT_BINARY_DIR}/AppIcon.icns")
 add_custom_command(OUTPUT "${icon}"
   COMMAND "${PYTHON3}" "${CMAKE_CURRENT_SOURCE_DIR}/icon.py"

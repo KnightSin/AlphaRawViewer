@@ -14,7 +14,7 @@ Box Viewport::rect() const {
         return float(snap(size>=extent?(size-extent)*.5:
                           std::clamp(size*.5-center*extent,size-extent,0.)));
     };
-    return {origin(w,width,cx),origin(h,height,cy),float(width),float(height)};
+    return {origin(w,width,cx),origin(h,height,cy)+(zoom?0.f:float(fitOffsetY)),float(width),float(height)};
 }
 void Viewport::actual(double x,double y) {
     auto r=rect();
@@ -49,7 +49,7 @@ void Viewport::pan(double dx,double dy) {
 
 void GridLayout::arrange(double w,double h,int n) {
     count=n;width=w;height=h;
-    pad=(w<900 || h<620)?10:12;
+    pad=hostPad>0?hostPad:(w<900 || h<620)?10:12;
     columns=std::max(1,int((width-2*pad+10)/(size+10)));
     col=std::max(11.,(width-2*pad+10)/columns);
     caption=style==2?(col-10<134?89:57):style?23:0;
@@ -78,8 +78,8 @@ int GridLayout::hit(double x,double y) const {
 }
 Box GridLayout::thumb() const {
     if(limit<=0 || height<=0)return {};
-    double h=std::min(height,std::max(32.,height*height/(height+limit)));
-    return {float(width-8),float(scroll/limit*(height-h)),5,float(h)};
+    double h=std::min(height,std::max(30.,height*height/(height+limit)));
+    return {float(width-8),float(scroll/limit*(height-h)),6,float(h)};
 }
 
 void Browser::reset(bool refresh) {
@@ -276,8 +276,9 @@ void Browser::promote(){
     direction_=next>y?1:-1;
     refresh();
 }
-void Browser::sizeGrid(double w,double h){
-    if(grid.width==w && grid.height==h)return;
+void Browser::sizeGrid(double w,double h,double pad){
+    if(grid.width==w && grid.height==h && grid.hostPad==pad)return;
+    grid.hostPad=pad;
     grid.arrange(w,h,count());
     if(inGrid()){grid.reveal(cursor());demand();}
 }

@@ -1,9 +1,9 @@
 #include "browser.hpp"
 
 namespace alpha {
-const Review& Browser::review(const PhotoPtr& p) const {
+const Review& Browser::record(const Photo* p) const {
     static const Review blank;
-    auto it=reviews_.find(p.get());
+    auto it=reviews_.find(p);
     return it==reviews_.end()?blank:it->second;
 }
 void Browser::load(const PhotoPtr& p,Review entry){

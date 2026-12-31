@@ -12,6 +12,7 @@ struct Viewport {
     double w=0,h=0,scale=1;
     int pixelsW=0,pixelsH=0;
     double zoom=0,cx=.5,cy=.5;
+    double fitOffsetY=0; // 3.2.0 leaves 4 points above the photo and 6 below
     void fit(){zoom=0;cx=cy=.5;}
     bool ready() const {return w>16 && h>10 && pixelsW>0 && pixelsH>0;}
     double fitZoom() const;
@@ -25,6 +26,7 @@ struct Viewport {
 struct GridLayout {
     double width=0,height=0,size=194,pad=12,col=204,row=170,caption=23,scroll=0,limit=0;
     int columns=1,style=1,count=0;
+    double hostPad=0; // supplied by the shared whole-window layout
     void arrange(double w,double h,int n);
     void reveal(int index);
     int first() const;
@@ -72,7 +74,8 @@ public:
     bool reversed() const {return reverse_;}
     const Filter& filter() const {return filter_;}
     bool paused() const {return paused_.has_value();}
-    const Review& review(const PhotoPtr& p) const;
+    const Review& record(const Photo* p) const;
+    const Review& review(const PhotoPtr& p) const{return record(p.get());}
     void load(const PhotoPtr& p,Review entry);
     bool paired(const PhotoPtr& p) const {return companions_.contains(p.get());}
     bool hasCompanions() const {return !companions_.empty();}
@@ -108,7 +111,7 @@ public:
     void swapSides();
     void promote();
     Viewport otherView() const;
-    void sizeGrid(double w,double h);
+    void sizeGrid(double w,double h,double pad=0);
     void adjustGrid(int steps,int style=-1,double x=-1,double y=-1);
     void scrollGrid(double offset);
     bool keepZoom=false,raw=false;
