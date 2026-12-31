@@ -5,6 +5,9 @@
 @property(strong) NSWindow* window;
 @property(strong) ARViewer* viewer;
 @property(strong) NSURL* initialURL;
+@property(strong) NSURL* checkSamples;
+@property(strong) NSURL* checkOutput;
+@property BOOL checkPassed;
 - (void)createWindow;
 @end
 
@@ -27,7 +30,6 @@
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
     [self createWindow];
     auto menu=[NSMenu new];
-    NSApp.mainMenu=menu;
     auto submenu=^(NSString* title){
         auto entry=[menu addItemWithTitle:title action:NULL keyEquivalent:@""];
         entry.submenu=[[NSMenu alloc] initWithTitle:title];
@@ -49,9 +51,23 @@
     [windowMenu addItemWithTitle:@"缩放窗口" action:@selector(performZoom:) keyEquivalent:@""];
     [windowMenu addItemWithTitle:@"切换全屏" action:@selector(toggleFullScreen:) keyEquivalent:@"f"].keyEquivalentModifierMask=
         NSEventModifierFlagCommand|NSEventModifierFlagControl;
+    NSApp.mainMenu=menu;
     NSApp.windowsMenu=windowMenu;
     if(_initialURL)[_viewer openURL:_initialURL];
     [NSApp activate];
+    if(_checkSamples){
+        // Start only after AppKit enters its normal event loop. The check runs
+        // a nested run loop, so it must not occupy the main dispatch queue.
+        [self performSelector:@selector(checkWindow) withObject:nil afterDelay:.1];
+    }
+}
+- (void)checkWindow {
+    NSLog(@"Testing window %@, main menu items %ld",_window.title,(long)NSApp.mainMenu.numberOfItems);
+    _checkPassed=_viewer && NSApp.mainMenu && [_viewer performCheck:_checkSamples output:_checkOutput];
+    [NSApp stop:self];
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+                     modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0]
+              atStart:YES];
 }
 - (void)application:(NSApplication*)sender openURLs:(NSArray<NSURL*>*)urls {
     _initialURL=urls.firstObject;
@@ -70,19 +86,14 @@ int main(int argc,const char* argv[]){
         NSApp.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         ARApplication* app=[ARApplication new];
         if(argc==4 && !strcmp(argv[1],"--check-ui")){
-            NSApp.delegate=app;
-            [NSApp finishLaunching];
-            if(!app.viewer || !NSApp.mainMenu)return 1;
-            BOOL ok=[app.viewer performCheck:[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES]
-                                     output:[NSURL fileURLWithPath:@(argv[3]) isDirectory:YES]];
-            [app.viewer shutdown];
-            [app.window orderOut:nil];
-            return ok?0:1;
+            app.checkSamples=[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
+            app.checkOutput=[NSURL fileURLWithPath:@(argv[3]) isDirectory:YES];
         }
         if(argc==2 && argv[1][0]!='-')app.initialURL=[NSURL fileURLWithPath:@(argv[1])];
         NSApp.delegate=app;
         [NSApp run];
         [app.viewer shutdown];
+        if(app.checkSamples)return app.checkPassed?0:1;
     }
     return 0;
 }
