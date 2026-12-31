@@ -78,7 +78,9 @@ public:
     // One outstanding key. Use a release/acquire handoff for its timestamp.
     void start(std::function<void(bool)> post){
         keys_=std::thread([this,post]{
-            auto next=Clock::now();
+            // Allow the initial selection to settle for one interval. The first
+            // timed key still starts with only the normal browser prefetch.
+            auto next=Clock::now()+16667us;
             for(int i=0;i<actions;++i){
                 if(stopped_.load())return;
                 std::this_thread::sleep_until(next);

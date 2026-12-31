@@ -4,6 +4,8 @@
 #import <MetalKit/MetalKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <iostream>
+#include <dirent.h>
+#include <cerrno>
 
 using namespace c2;
 using namespace ui;
@@ -11,9 +13,8 @@ namespace {
 enum Tool {Folder,File,Refresh,Embedded,Raw,Fit,Actual,Minus,Plus,Pin,FocusTool,Film,Side,Full,Prev,Next,Welcome,ToolCount};
 constexpr auto sizes=std::array{30,30,30,70,70,42,50,26,26,30,30,30,30,30};
 NSString* nameOf(const fs::path& path){return ui::string(pathText(path.filename()));}
-bool supported(const fs::path& path){
+bool supported(std::string_view name){
     // All supported suffixes are ASCII. Avoid two Foundation conversions per entry.
-    const auto& name=path.native();
     auto dot=name.rfind('.');
     if(dot==std::string::npos || name.size()-dot>5)return false;
     wchar_t ext[5];
@@ -47,34 +48,47 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(batch.photos.empty()){emit(std::move(batch),true);return;}
         emit(std::move(batch),false);batch={};
     }
-    std::vector<fs::path> paths;
+    // Keep names compact while sorting. On APFS readdir already tells us the
+    // file type. Only ask the filesystem for attributes when it does not.
+    std::vector<std::string> names;
+    auto seed=requested.filename().native();
     bool foundSeed=folder;
-    for(fs::directory_iterator it(dir,ec),end;!ec && it!=end;it.increment(ec)){
+    std::unique_ptr<DIR,decltype(&::closedir)> entries(::opendir(dir.c_str()),::closedir);
+    if(!entries)batch.problem="无法读取文件夹，请检查访问权限";
+    else for(;;){
         if(*cancel)return;
-        const auto& path=it->path();
-        if(path.filename().native().starts_with('.') || !supported(path))continue;
-        std::error_code status;
-        if(!fs::is_regular_file(it->symlink_status(status)))continue;
-        if(!folder && path==requested){foundSeed=true;continue;}
-        paths.push_back(path);
-    }
-    if(ec)batch.problem="无法完整读取文件夹，请检查访问权限";
-    // Skip only the seed entry. Other hard links are independent directory
-    // entries. Check identities only if Finder supplied a differently cased path.
-    if(!foundSeed){
-        auto alias=std::find_if(paths.begin(),paths.end(),[&](const auto& p){
+        errno=0;
+        auto entry=::readdir(entries.get());
+        if(!entry){
+            if(errno)batch.problem="无法完整读取文件夹，请检查访问权限";
+            break;
+        }
+        std::string_view name(entry->d_name);
+        if(name.starts_with('.') || !supported(name))continue;
+        if(entry->d_type==DT_UNKNOWN){
             std::error_code status;
-            return fs::equivalent(p,requested,status);
-        });
-        if(alias!=paths.end())paths.erase(alias);
+            if(!fs::is_regular_file(fs::symlink_status(dir/entry->d_name,status)))continue;
+        }else if(entry->d_type!=DT_REG)continue;
+        if(!folder && name==seed){foundSeed=true;continue;}
+        names.emplace_back(name);
     }
-    std::sort(paths.begin(),paths.end());
+    entries.reset();
+    // Keep other hard links to the seed. Only resolve an alias when the
+    // requested spelling differs from the directory entry.
+    if(!foundSeed){
+        auto alias=std::find_if(names.begin(),names.end(),[&](const auto& name){
+            std::error_code status;
+            return fs::equivalent(dir/name,requested,status);
+        });
+        if(alias!=names.end())names.erase(alias);
+    }
+    std::sort(names.begin(),names.end());
     // Preserve the alphabetical anchor and publish it before scheduling bulk reads.
     size_t start=0;
     if(folder){
-        while(start<paths.size() && batch.photos.empty()){
+        while(start<names.size() && batch.photos.empty()){
             if(*cancel)return;
-            inspectOne(paths[start++]);
+            inspectOne(dir/names[start++]);
         }
         if(!batch.photos.empty()){emit(std::move(batch),false);batch={};}
     }
@@ -82,8 +96,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     // Bound outstanding LibRaw instances and publish in the original order.
     const size_t readers=std::clamp(std::thread::hardware_concurrency(),2u,5u)-1;
     auto queue=dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0);
-    for(;start<paths.size() && !*cancel;start+=128){
-        size_t count=std::min<size_t>(128,paths.size()-start);
+    for(;start<names.size() && !*cancel;start+=128){
+        size_t count=std::min<size_t>(128,names.size()-start);
         std::vector<PhotoPtr> results(count);
         std::vector<std::string> errors(count);
         std::atomic_size_t next=0;
@@ -91,7 +105,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             while(!*cancel){
                 auto i=next.fetch_add(1,std::memory_order_relaxed);
                 if(i>=count)return;
-                try{results[i]=inspect(paths[start+i]);}
+                try{results[i]=inspect(dir/names[start+i]);}
                 catch(const std::exception& e){errors[i]=e.what();}
             }
         };
@@ -299,29 +313,34 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto p=b.current();
     for(int i=0;i<ToolCount;++i){
         auto a=_buttons[i];
-        a.enabled=bool(p) || i==Folder || i==File || i==Welcome || i==Side || i==Film || i==Full;
-        a.active=NO;a.hidden=NO;
+        bool enabled=bool(p) || i==Folder || i==File || i==Welcome || i==Side || i==Film || i==Full;
+        bool active=false,hidden=false;
         switch(i){
-        case Refresh:a.enabled=bool(_url);break;
+        case Refresh:enabled=bool(_url);break;
         case Embedded:case Raw:
-            a.enabled=p && p->meta.raw;
-            a.active=a.enabled && ((i==Raw)==b.wantsRaw());
-            if(i==Embedded)a.title=p && p->meta.rawPreviewOnly?@"快速预览":@"机内预览";
+            enabled=p && p->meta.raw;
+            active=enabled && ((i==Raw)==b.wantsRaw());
+            if(i==Embedded){
+                auto title=p && p->meta.rawPreviewOnly?@"快速预览":@"机内预览";
+                if(![a.title isEqualToString:title])a.title=title;
+            }
             break;
-        case Fit:a.active=p && !b.view.zoom;break;
-        case Actual:a.active=p && b.view.zoom==1;break;
-        case Pin:a.active=b.keepZoom;break;
+        case Fit:active=p && !b.view.zoom;break;
+        case Actual:active=p && b.view.zoom==1;break;
+        case Pin:active=b.keepZoom;break;
         case FocusTool:
-            a.enabled=p && p->meta.focus.normalized(p->meta.orientation,p->meta.width,p->meta.height).has_value();
-            a.active=_beforeFocus.has_value();break;
-        case Film:a.active=_film;a.enabled=self.bounds.size.height>=510;break;
-        case Side:a.active=_layout.panel.size.width>0;a.enabled=self.bounds.size.width>=930;break;
-        case Full:a.active=bool(self.window.styleMask&NSWindowStyleMaskFullScreen);break;
-        case Prev:a.hidden=b.index()<=0;break;
-        case Next:a.hidden=b.index()+1>=b.count();break;
-        case Welcome:a.hidden=bool(p)||_scanning;a.active=YES;break;
+            enabled=p && p->meta.focus.normalized(p->meta.orientation,p->meta.width,p->meta.height).has_value();
+            active=_beforeFocus.has_value();break;
+        case Film:active=_film;enabled=self.bounds.size.height>=510;break;
+        case Side:active=_layout.panel.size.width>0;enabled=self.bounds.size.width>=930;break;
+        case Full:active=bool(self.window.styleMask&NSWindowStyleMaskFullScreen);break;
+        case Prev:hidden=b.index()<=0;break;
+        case Next:hidden=b.index()+1>=b.count();break;
+        case Welcome:hidden=bool(p)||_scanning;active=YES;break;
         }
-        a.needsDisplay=YES;
+        if(a.hidden!=hidden)a.hidden=hidden;
+        if(a.enabled!=enabled)a.enabled=enabled;
+        if(a.active!=active){a.active=active;a.needsDisplay=YES;}
     }
 }
 - (void)decoded {
@@ -336,7 +355,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     [self setPhoto:result.frame];
     _problem=string(result.error);
     [self updateButtons];
-    self.needsDisplay=YES;
+    if(_renderer && _frame){
+        // Let the Metal surface handle the image. The header buttons update
+        // themselves only when their state changes.
+        [self setNeedsDisplayInRect:_layout.tools];
+        [self setNeedsDisplayInRect:_layout.panel];
+        [self setNeedsDisplayInRect:_layout.strip];
+        [self setNeedsDisplayInRect:_layout.footer];
+    }else self.needsDisplay=YES;
 }
 - (void)changed {
     _beforeFocus.reset();
