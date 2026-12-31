@@ -27,7 +27,12 @@ ImagePool::ImagePool(std::function<void()> changed,size_t limit)
     unsigned cores=std::max(1u,std::thread::hardware_concurrency());
     try {
         for (auto [q,count]:std::array{
+#ifdef __APPLE__
+            // Keep an adjacent preview progressing when a single decoder exceeds 16 ms.
+            std::pair{Quality::Fast,std::clamp(cores/4,cores>=4?2u:1u,4u)},
+#else
             std::pair{Quality::Fast,std::clamp(cores/4,1u,4u)},
+#endif
             std::pair{Quality::Full,cores>=8?2u:1u},
             std::pair{Quality::Thumb,std::clamp(cores/4,1u,6u)},
             // Each LibRaw decoder uses up to twelve OpenMP threads. Leave CPU

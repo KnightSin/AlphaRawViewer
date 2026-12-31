@@ -66,6 +66,26 @@ int main(int argc,char** argv)try {
     @autoreleasepool {
         perf::require(argc==4,"expected mode, gallery and per-run data directory");
         std::string_view mode=argv[1];
+        if(mode=="check-seed"){
+            auto seed=c2::fs::path(argv[2])/"p00000.NEF";
+            auto cancel=std::make_shared<std::atomic_bool>(false);
+            std::vector<c2::PhotoPtr> items;
+            int errors=0,updates=0;
+            scan(seed,cancel,[&](Scan&& batch,bool){
+                if(!updates++)perf::require(batch.photos.size()==1 && batch.photos[0]->path==seed,"seed order");
+                errors+=batch.errors;
+                items.insert(items.end(),batch.photos.begin(),batch.photos.end());
+            });
+            perf::verifyScan(items,true,errors);
+            updates=0;
+            scan(argv[2],cancel,[&](Scan&& batch,bool last){
+                perf::require(!last && !batch.photos.empty(),"early completion");
+                if(++updates==2)*cancel=true;
+            });
+            perf::require(updates==2,"unexpected publication after cancellation");
+            std::cout<<"PASS hard-linked seed, ordered batches and mid-scan cancellation"<<std::endl;
+            return 0;
+        }
         if(mode=="jpeg" || mode=="raw"){
             std::vector<c2::PhotoPtr> items;
             int errors=0;

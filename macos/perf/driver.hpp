@@ -31,8 +31,8 @@ inline size_t peak(){
 inline void metric(const char* key,int i,double value){
     std::cout<<std::format("METRIC,{},{},{:.6f}\n",key,i,value);
 }
-inline void verifyScan(const std::vector<PhotoPtr>& items,bool raw,int errors,double first,double total){
-    require(items.size()==large && errors==4 && first>0,"incorrect scan counts");
+inline void verifyScan(const std::vector<PhotoPtr>& items,bool raw,int errors,double first=0,double total=0){
+    require(items.size()==large && errors==4,"incorrect scan counts");
     std::set<fs::path> paths;
     std::set<std::string> ids;
     for(auto& p:items){
@@ -43,6 +43,8 @@ inline void verifyScan(const std::vector<PhotoPtr>& items,bool raw,int errors,do
     for(int i=0;i<large;++i)
         require(paths.contains(fs::path(std::format("p{:05}.{}",i,raw?(i%2?"CR3":"NEF"):"jpg"))),"missing path");
     require(ids.size()==(raw?20:large),"unexpected file identities");
+    if(!total)return;
+    require(first>0 && first<=total,"first publication");
     metric("first_ms",0,first);
     metric("scan_ms",0,total);
     metric("peak_mib",0,double(peak())/MiB);

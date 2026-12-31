@@ -85,3 +85,14 @@ add_executable(viewer_perf EXCLUDE_FROM_ALL perf/mac.mm chrome.mm)
 target_include_directories(viewer_perf PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(viewer_perf PRIVATE alpha_browser alpha_metal
   "-framework AppKit" "-framework MetalKit" "-framework UniformTypeIdentifiers" "-framework CoreGraphics")
+
+# Run both viewers on the same host, with the same driver and decoder build.
+set(ALPHA_REFERENCE "" CACHE PATH "Optional checkout for paired benchmarks")
+if(EXISTS "${ALPHA_REFERENCE}/macos/viewer.mm" AND ALPHA_REFERENCE)
+  set(ref "${ALPHA_REFERENCE}/macos")
+  add_executable(viewer_ref EXCLUDE_FROM_ALL perf/mac.mm "${ref}/chrome.mm"
+    "${ref}/renderer.mm" "${ref}/browser.cpp" "${ALPHA_REFERENCE}/src/loader.cpp")
+  target_include_directories(viewer_ref PRIVATE "${ref}" "${ALPHA_REFERENCE}/src")
+  target_link_libraries(viewer_ref PRIVATE alpha_decode "-framework Metal" "-framework QuartzCore"
+    "-framework AppKit" "-framework MetalKit" "-framework UniformTypeIdentifiers" "-framework CoreGraphics")
+endif()

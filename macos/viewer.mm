@@ -11,7 +11,19 @@ namespace {
 enum Tool {Folder,File,Refresh,Embedded,Raw,Fit,Actual,Minus,Plus,Pin,FocusTool,Film,Side,Full,Prev,Next,Welcome,ToolCount};
 constexpr auto sizes=std::array{30,30,30,70,70,42,50,26,26,30,30,30,30,30};
 NSString* nameOf(const fs::path& path){return ui::string(pathText(path.filename()));}
-bool supported(const fs::path& path){return isRaw(path)||isJpeg(path);}
+bool supported(const fs::path& path){
+    // All supported suffixes are ASCII. Avoid two Foundation conversions per entry.
+    const auto& name=path.native();
+    auto dot=name.rfind('.');
+    if(dot==std::string::npos || name.size()-dot>5)return false;
+    wchar_t ext[5];
+    for(size_t i=dot;i<name.size();++i){
+        auto c=static_cast<unsigned char>(name[i]);
+        ext[i-dot]=c>='A' && c<='Z'?c+32:c;
+    }
+    std::wstring_view suffix(ext,name.size()-dot);
+    return rawFormat(suffix)!=RawFormat::Unknown || suffix==L".jpg" || suffix==L".jpeg";
+}
 using Token=std::shared_ptr<std::atomic_bool>;
 struct Scan {
     std::vector<PhotoPtr> photos;
@@ -36,27 +48,67 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         emit(std::move(batch),false);batch={};
     }
     std::vector<fs::path> paths;
+    bool foundSeed=folder;
     for(fs::directory_iterator it(dir,ec),end;!ec && it!=end;it.increment(ec)){
         if(*cancel)return;
         const auto& path=it->path();
         if(path.filename().native().starts_with('.') || !supported(path))continue;
         std::error_code status;
-        if(!it->is_regular_file(status) || it->is_symlink(status))continue;
-        if(!folder && (path==requested || fs::equivalent(path,requested,status)))continue;
+        if(!fs::is_regular_file(it->symlink_status(status)))continue;
+        if(!folder && path==requested){foundSeed=true;continue;}
         paths.push_back(path);
     }
     if(ec)batch.problem="无法完整读取文件夹，请检查访问权限";
-    std::sort(paths.begin(),paths.end());
-    bool first=folder;
-    auto deadline=Clock::now()+120ms;
-    for(auto& path:paths){
-        if(*cancel)return;
-        inspectOne(path);
-        if(!batch.photos.empty() && (first || batch.photos.size()>=128 || Clock::now()>=deadline)){
-            emit(std::move(batch),false);batch={};first=false;
-            deadline=Clock::now()+120ms;
-        }
+    // Skip only the seed entry. Other hard links are independent directory
+    // entries. Check identities only if Finder supplied a differently cased path.
+    if(!foundSeed){
+        auto alias=std::find_if(paths.begin(),paths.end(),[&](const auto& p){
+            std::error_code status;
+            return fs::equivalent(p,requested,status);
+        });
+        if(alias!=paths.end())paths.erase(alias);
     }
+    std::sort(paths.begin(),paths.end());
+    // Preserve the alphabetical anchor and publish it before scheduling bulk reads.
+    size_t start=0;
+    if(folder){
+        while(start<paths.size() && batch.photos.empty()){
+            if(*cancel)return;
+            inspectOne(paths[start++]);
+        }
+        if(!batch.photos.empty()){emit(std::move(batch),false);batch={};}
+    }
+    // Read each file independently, even when several names share an inode.
+    // Bound outstanding LibRaw instances and publish in the original order.
+    const size_t readers=std::clamp(std::thread::hardware_concurrency(),2u,5u)-1;
+    auto queue=dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0);
+    for(;start<paths.size() && !*cancel;start+=128){
+        size_t count=std::min<size_t>(128,paths.size()-start);
+        std::vector<PhotoPtr> results(count);
+        std::vector<std::string> errors(count);
+        std::atomic_size_t next=0;
+        auto readBatch=[&]{
+            while(!*cancel){
+                auto i=next.fetch_add(1,std::memory_order_relaxed);
+                if(i>=count)return;
+                try{results[i]=inspect(paths[start+i]);}
+                catch(const std::exception& e){errors[i]=e.what();}
+            }
+        };
+        if(count<12 || readers==1)readBatch();
+        else dispatch_apply(readers,queue,^(size_t){@autoreleasepool {readBatch();}});
+        if(*cancel)return;
+        batch.photos.reserve(count);
+        for(size_t i=0;i<count;++i){
+            if(results[i])batch.photos.push_back(std::move(results[i]));
+            else {
+                ++batch.errors;
+                if(batch.problem.empty())batch.problem=std::move(errors[i]);
+            }
+        }
+        emit(std::move(batch),false);batch={};
+    }
+    if(*cancel)return;
     emit(std::move(batch),true);
 }
 }
@@ -72,6 +124,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)updatePhoto;
 - (void)updateButtons;
 - (void)trim;
+- (void)decoded;
 @end
 
 @implementation ARViewer {
@@ -92,7 +145,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     dispatch_queue_t _scanner;
     dispatch_source_t _pressure;
     NSUInteger _generation,_presented;
-    BOOL _sidebar,_film,_scanning,_pan,_closed;
+    BOOL _sidebar,_film,_scanning,_pan,_closed,_drawPending;
     int _skipped;
     double _scroll;
     NSPoint _last;
@@ -112,7 +165,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         __weak ARViewer* viewer=weak;
         dispatch_async(dispatch_get_main_queue(),^{
             *queued=false;
-            [viewer updatePhoto];
+            [viewer decoded];
         });
     });
     _pressure=dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE,0,
@@ -226,7 +279,20 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _fallback=_renderer?nil:image(_frame);
     _surface.hidden=!_frame || !_renderer;
     if(!_frame && _renderer)_renderer->clear();
-    _surface.needsDisplay=YES;
+    if(!_frame || !_renderer || _drawPending)return;
+    // Submit the latest ready preview after the key event, without waiting for
+    // AppKit's next invalidation pass. Multiple events share one pending draw.
+    _drawPending=YES;
+    __weak ARViewer* weak=self;
+    dispatch_async(dispatch_get_main_queue(),^{
+        ARViewer* viewer=weak;
+        if(!viewer || viewer->_closed)return;
+        viewer->_drawPending=NO;
+        if(!viewer->_frame || !viewer->_renderer)return;
+        auto before=viewer->_presented;
+        [viewer->_surface draw];
+        viewer->_surface.needsDisplay=viewer->_presented==before;
+    });
 }
 - (void)updateButtons {
     auto& b=*_browser;
@@ -257,6 +323,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         }
         a.needsDisplay=YES;
     }
+}
+- (void)decoded {
+    if(_closed)return;
+    auto result=_browser->visible();
+    if(_frame!=result.frame || !result.error.empty() || _problem.length)[self updatePhoto];
+    else if(_layout.slots)[self setNeedsDisplayInRect:_layout.strip];
 }
 - (void)updatePhoto {
     if(_closed)return;

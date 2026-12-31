@@ -121,6 +121,9 @@ def main():
         for key, seq in results.items():
             w.writerow([*key, statistics.median(seq), min(seq), max(seq)])
     (out / "host.txt").write_text("\n".join([host, *sorted(adapters), os.environ.get("GITHUB_SHA", "local")]) + "\n")
+    for label, binary in binaries:
+        if label == "optimized":
+            subprocess.run([binary, "check-seed", paths["raw"], root], check=True, timeout=120)
     print("PASS six rounds per binary")
 
 
