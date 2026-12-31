@@ -1,12 +1,25 @@
 #include "loader.hpp"
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#include <sys/sysctl.h>
+#else
 #include <psapi.h>
+#endif
 
 namespace c2 {
 std::string Need::key() const { return photo->cache + char('0'+int(quality)); }
 static size_t defaultBudget() {
+#ifdef __APPLE__
+    // Reserve headroom for LibRaw scratch space and Metal's unified-memory textures.
+    uint64_t ram=0;
+    size_t n=sizeof ram;
+    if(sysctlbyname("hw.memsize",&ram,&n,nullptr,0))return 512*MiB;
+    return std::clamp<size_t>(ram/8,512*MiB,2*GiB);
+#else
     MEMORYSTATUSEX m{}; m.dwLength=sizeof m;
     if (!GlobalMemoryStatusEx(&m)) return 4*GiB;
     return std::clamp<size_t>(m.ullTotalPhys/3,512*MiB,16*GiB);
+#endif
 }
 
 ImagePool::ImagePool(std::function<void()> changed,size_t limit)
@@ -131,6 +144,10 @@ void ImagePool::trimIdle(bool keepThumbs) {
 void ImagePool::trim(std::vector<FramePtr>& retired,Trim mode) {
     bool idle=mode!=Trim::None;
     size_t budget=limit_;
+#ifdef __APPLE__
+    // The host requests an idle trim on dispatch memory-pressure notifications.
+    if(idle)budget=std::min(budget,512*MiB);
+#else
     MEMORYSTATUSEX m{};m.dwLength=sizeof m;
     PROCESS_MEMORY_COUNTERS_EX proc{};
     proc.cb=sizeof(proc);
@@ -139,6 +156,7 @@ void ImagePool::trim(std::vector<FramePtr>& retired,Trim mode) {
     if(pressure || (GlobalMemoryStatusEx(&m) && (m.ullAvailPhys<3*GiB || m.dwMemoryLoad>88 || m.ullAvailPageFile<2*GiB))) {
         budget=std::min<size_t>(budget,std::max<size_t>(512*MiB,bytes_*3/4));
     }
+#endif
     // Full-size JPEGs and developed RAWs can each cost hundreds of MiB.
     // Give them separate limits so one pass cannot evict the previews used
     // to navigate back, or let one quality monopolize the whole pool.
@@ -170,7 +188,11 @@ void ImagePool::trim(std::vector<FramePtr>& retired,Trim mode) {
 }
 
 void ImagePool::run(Quality lane) {
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(lane==Quality::Thumb?QOS_CLASS_UTILITY:QOS_CLASS_USER_INITIATED,0);
+#else
     if(lane!=Quality::Fast) SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+#endif
     auto& queue=jobs_[int(lane)];
     for(;;) {
         Work work;
