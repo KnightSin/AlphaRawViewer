@@ -21,6 +21,10 @@ public:
     bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
         return display_->pending(old,next);
     }
+    bool idle() const {return display_->idle();}
+    bool takeDuplicate(const PreviewStamp& old,const PreviewStamp& next){
+        return display_->takeDuplicate(old,next);
+    }
     bool resumeReady(uint64_t version) const {return display_->ready(version+1);}
     bool deferIfBusy(uint64_t version){return resume_ && display_->deferIfBusy(version+1);}
     void track(id<MTLCommandBuffer> command, bool onscreen,
@@ -64,6 +68,10 @@ public:
         return completions_.pending(old,next);
     }
     void setResume(void (^handler)(uint64_t)){completions_.setResume(handler);}
+    bool idle() const {return completions_.idle();}
+    bool takeDuplicate(const PreviewStamp& old,const PreviewStamp& next){
+        return completions_.takeDuplicate(old,next);
+    }
     bool resumeReady(uint64_t version) const {return completions_.resumeReady(version);}
     bool deferIfBusy(uint64_t version){return completions_.deferIfBusy(version);}
 #endif

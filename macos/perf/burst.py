@@ -81,6 +81,14 @@ def capture(exe, roll, scratch, mode="nav"):
                    over250=sum(k > 250 for k in keys), over500=sum(k > 500 for k in keys),
                    phase_key=int(phases[1]), queue_ms=float(phases[2]), input_ms=float(phases[3]),
                    waiting_ms=float(phases[4]), draw_ms=float(phases[5]))
+    if "phase_surface_ms" in summary:
+        for prefix in ("key1", "key2", "key3", "phase"):
+            total = summary["draw_ms" if prefix == "phase" else f"{prefix}_draw_ms"]
+            parts = [summary[f"{prefix}_{p}_ms"] for p in ("before_surface", "surface", "after_surface")]
+            # The longest key's original console line rounds to 0.01 ms.
+            tolerance = 0.00501 if prefix == "phase" else 0.00001
+            if min(parts) < 0 or abs(sum(parts) - total) > tolerance:
+                raise ValueError(f"inconsistent drawable times for {prefix}")
     return adapter, summary, keys, trace, buffers
 
 

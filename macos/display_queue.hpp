@@ -91,6 +91,10 @@ public:
 class DisplayQueue final {
     std::mutex mutex_;
     std::atomic<unsigned> active_{0};
+    // Only the main thread issues and consumes submission numbers. A GPU
+    // completion may acknowledge one frame, but never veto a later repaint.
+    uint64_t issued_{};
+    std::atomic<uint64_t> confirmed_{0};
     uint64_t retry_{};
     // A freed slot can have a main-queue delivery already on its way.
     // Distinguish that short interval from waiting on the GPU itself.
@@ -100,7 +104,12 @@ public:
     bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
         return old==next && !idle();
     }
-    void submitted(){++active_;}
+    uint64_t submitted(){++active_;return ++issued_;}
+    bool takeDuplicate(const PreviewStamp& old,const PreviewStamp& next){
+        if(!(old==next) || !idle())return false;
+        auto number=issued_;
+        return number && confirmed_.compare_exchange_strong(number,uint64_t{});
+    }
 
     bool deferIfBusy(uint64_t ticket){
         // Leave one of the usual three drawable slots for the compositor.
@@ -110,8 +119,9 @@ public:
         retry_=ticket;
         return true;
     }
-    uint64_t completed(){
+    uint64_t completed(uint64_t successful=0){
         std::lock_guard guard(mutex_);
+        if(successful)confirmed_.store(successful);
         // A full-quality or split-pane draw can bypass the preview limit.
         // Keep the ticket until a retry can actually acquire a slot.
         if(--active_>=2)return 0;

@@ -7,6 +7,7 @@
 #include "viewer.hpp"
 #include "renderer.hpp"
 #include "browser.hpp"
+#import <MetalKit/MetalKit.h>
 
 // Compile the shipping view into a separate test executable. Never put a
 // benchmark switch or an alternate scheduler in the distributed .app.
@@ -24,9 +25,11 @@ struct Timing {
     // attempt from a retry in the same formal run, without Metal probes.
     Time firstAttempt{};
     int attempts=0;
+    Time acquireBegin{},acquireEnd{};
     struct Attempts {
         int count{};
         double retryMs{};
+        double beforeSurface{},surface{},afterSurface{};
     };
     std::array<Attempts,3> earlyAttempts{};
     Attempts worstAttempts{};
@@ -63,7 +66,8 @@ struct Timing {
         if(key>1 && key<=perf::actions)gaps[key-2]=elapsed(previousSubmit,posted);
         previousSubmit=now;
         if(key==perf::actions)lastSubmission=now;
-        Attempts entry{attempts,elapsed(firstAttempt,drawing)};
+        Attempts entry{attempts,elapsed(firstAttempt,drawing),
+            elapsed(drawing,acquireBegin),elapsed(acquireBegin,acquireEnd),elapsed(acquireEnd,now)};
         if(key>=1 && key<=int(early.size())){
             early[key-1]={posted,received,handled,drawing,now};
             earlyAttempts[key-1]=entry;
@@ -106,6 +110,11 @@ struct Timing {
             perf::require(a.count>=1 && a.retryMs>=0,"missing draw attempt");
             perf::metric((label+"_attempts").c_str(),0,a.count);
             perf::metric((label+"_retry_ms").c_str(),0,a.retryMs);
+            perf::require(a.beforeSurface>=0 && a.surface>=0 && a.afterSurface>=0,
+                          "missing currentDrawable timing");
+            perf::metric((label+"_before_surface_ms").c_str(),0,a.beforeSurface);
+            perf::metric((label+"_surface_ms").c_str(),0,a.surface);
+            perf::metric((label+"_after_surface_ms").c_str(),0,a.afterSurface);
         };
         report("phase",worstAttempts);
         constexpr const char* phases[]={"queue","input","waiting","draw"};
@@ -205,8 +214,26 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
     }
 }
 }
+// All three viewers read view.currentDrawable on the main thread. Route
+// that one getter through identical clocks in the benchmark translation
+// unit only. The real getter still runs once. No runtime replacement,
+// Metal callbacks or layout changes are needed in the timed runs.
+@interface MTKView (AlphaBenchmarkClock)
+- (id<CAMetalDrawable>)alphaBenchCurrentDrawable;
+@end
+@implementation MTKView (AlphaBenchmarkClock)
+- (id<CAMetalDrawable>)alphaBenchCurrentDrawable {
+    timing.acquireBegin=c2::Clock::now();
+    auto drawable=self.currentDrawable;
+    timing.acquireEnd=c2::Clock::now();
+    return drawable;
+}
+@end
+
 #define ALPHA_PERF 1
+#define currentDrawable alphaBenchCurrentDrawable
 #include "viewer.mm"
+#undef currentDrawable
 
 @interface PerformanceViewer : ARViewer
 @end
@@ -220,6 +247,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
 #endif
 - (void)drawInMTKView:(MTKView*)view {
     timing.drawing=c2::Clock::now();
+    timing.acquireBegin=timing.acquireEnd={};
     if(timing.key && ++timing.attempts==1)timing.firstAttempt=timing.drawing;
 #ifdef ALPHA_TRACE
     probe::stage={timing.drawing};

@@ -164,6 +164,27 @@ int main()try{
     check(display.completed()==8 && display.completed()==0 && display.idle(),"retry was not coalesced");
     check(display.takeReady(8),"missing queued retry");
     std::cout<<"PASS pending preview identity, pan, zoom, grading and completion capacity\n";
+    // One AppKit request can arrive just after a manual draw has already
+    // completed. Never reuse a stale, failed or mismatched submission.
+    auto first=display.submitted();
+    check(!display.takeDuplicate(preview,preview),"consumed unfinished frame");
+    check(!display.completed(first) && !display.takeDuplicate(preview,moved),"changed frame suppressed");
+    check(display.takeDuplicate(preview,preview) && !display.takeDuplicate(preview,preview),
+          "completed preview not consumed once");
+    first=display.submitted();
+    auto second=display.submitted();
+    check(!display.completed(first) && !display.completed(),"unexpected retry after failure");
+    check(!display.takeDuplicate(preview,preview),"failed second frame used earlier success");
+    first=display.submitted();
+    second=display.submitted();
+    check(!display.completed(second) && !display.completed(first) && !display.takeDuplicate(preview,preview),
+          "late completion of older frame hid later redraw");
+    first=display.submitted();
+    second=display.submitted();
+    check(display.deferIfBusy(9) && display.completed(first)==9 && !display.completed(second),
+          "completion receipt interfered with retry");
+    check(display.takeReady(9) && display.takeDuplicate(preview,preview),"independent notification state");
+    std::cout<<"PASS single completed preview duplicate, failure, ordering and separate GPU wake\n";
     for(int n=0;n<128;++n){
         display.submitted();
         display.submitted();

@@ -46,6 +46,24 @@ static void checkCompletions(id<MTLDevice> device){
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
     CHECK(drained && mainThread && wakes==1 && version==3);
     std::cout<<"PASS Metal completion after producer teardown, latest ticket once on main\n";
+    alpha::FrameCompletions live;
+    live.setResume(^(uint64_t){++wakes;});
+    auto third=[queue commandBuffer];
+    auto encoder=[third blitCommandEncoder];
+    CHECK(third && encoder);
+    [encoder fillBuffer:scratch range:NSMakeRange(0,64) value:9];
+    [encoder endEncoding];
+    const alpha::PreviewStamp stamp{71,0,320,240,0,0,320,240};
+    live.track(third,true,readers);
+    CHECK(!live.idle() && !live.takeDuplicate(stamp,stamp));
+    [third commit];
+    [third waitUntilCompleted];
+    CHECK(third.status==MTLCommandBufferStatusCompleted && live.idle() && readers->load()==0);
+    auto moved=stamp;
+    ++moved.x;
+    CHECK(!live.takeDuplicate(stamp,moved) && live.takeDuplicate(stamp,stamp));
+    CHECK(!live.takeDuplicate(stamp,stamp) && wakes==1);
+    std::cout<<"PASS Metal success permits one unchanged preview repeat without a wake\n";
 }
 #endif
 

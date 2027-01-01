@@ -219,6 +219,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)flushPreview:(NSUInteger)version retry:(BOOL)retry;
 - (void)servicePreview:(NSUInteger)version retry:(BOOL)retry;
 - (void)serviceDetailTimer;
+- (void)previewVisibilityChanged:(NSNotification*)note;
 #endif
 - (void)drawDesktop:(NSRect)dirty;
 - (void)decodeReady;
@@ -291,6 +292,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     alpha::DetailDeadline _detailDeadline;
     alpha::PaintOrder _paintOrder;
     std::optional<alpha::PreviewStamp> _previewInFlight;
+    Clock::time_point _repeatUntil;
 #endif
     Clock::time_point _lastSelection;
     BOOL _sidebar,_film,_scanning,_pan,_closed;
@@ -448,6 +450,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(_pressure)dispatch_source_cancel(_pressure);
 #if defined(__arm64__)
     if(_detailTimer)dispatch_source_cancel(_detailTimer);
+    [NSNotificationCenter.defaultCenter removeObserver:self
+        name:NSWindowDidChangeOcclusionStateNotification object:nil];
 #endif
     _surface.delegate=nil;_peerSurface.delegate=nil;
     _backing.clear();
@@ -463,6 +467,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 }
 
 - (void)placeSurfaces {
+#if defined(__arm64__)
+    _previewInFlight.reset();
+#endif
     auto& b=*_browser;
     if(b.split() && _renderer && !_peerSurface){
         try {
@@ -491,13 +498,29 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
 #if defined(__arm64__)
+    auto center=NSNotificationCenter.defaultCenter;
+    [center removeObserver:self name:NSWindowDidChangeOcclusionStateNotification object:nil];
+    if(self.window && !_closed)[center addObserver:self selector:@selector(previewVisibilityChanged:)
+        name:NSWindowDidChangeOcclusionStateNotification object:self.window];
     _previewInFlight.reset();
 #endif
     [self arrange];
 }
 - (void)viewDidChangeBackingProperties {[super viewDidChangeBackingProperties];[self arrange];}
 - (void)setFrameSize:(NSSize)size {[super setFrameSize:size];[self arrange];}
-- (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {view.needsDisplay=YES;}
+#if defined(__arm64__)
+- (void)previewVisibilityChanged:(NSNotification*)note {
+    _previewInFlight.reset();
+    if(!_closed && (self.window.occlusionState & NSWindowOcclusionStateVisible))
+        _surface.needsDisplay=YES;
+}
+#endif
+- (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {
+#if defined(__arm64__)
+    if(view==_surface)_previewInFlight.reset();
+#endif
+    view.needsDisplay=YES;
+}
 - (c2::Box)drawableRect:(BOOL)peer {
     auto v=peer?_browser->otherView():_browser->view;
     auto r=v.rect();
@@ -516,6 +539,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     probe::stage.resumed=probe::resumed;
     probe::stage.coalesced=probe::coalesced;
     probe::stage.prioritized=probe::prioritized;
+    probe::stage.confirmed=probe::confirmed;
     if(!peer && probe::retry.ticket==_presented+1){
         probe::stage.busy=probe::retry.busy;
         probe::stage.dispatch=probe::retry.dispatch;
@@ -540,6 +564,18 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             if(_previewInFlight && renderer->pending(*_previewInFlight,*stamp)){
 #ifdef ALPHA_TRACE
                 ++probe::coalesced;
+#endif
+                return;
+            }
+            // A manual pass may have completed before AppKit services its
+            // dirty view. Consume just one such repeat, only on the same
+            // visible surface and only after the driver reported success.
+            if(_previewInFlight && Clock::now()<_repeatUntil &&
+               !view.inLiveResize && !view.hidden && !_snapshot &&
+               (self.window.occlusionState & NSWindowOcclusionStateVisible) &&
+               renderer->takeDuplicate(*_previewInFlight,*stamp)){
+#ifdef ALPHA_TRACE
+                ++probe::confirmed;
 #endif
                 return;
             }
@@ -583,6 +619,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(stamp && (drawable.texture.width!=stamp->width || drawable.texture.height!=stamp->height))
             stamp.reset();
         _previewInFlight=stamp;
+        _repeatUntil=stamp && !view.inLiveResize && !view.hidden &&
+            (self.window.occlusionState & NSWindowOcclusionStateVisible)?
+            Clock::now()+100ms:Clock::time_point{};
         if(_detailTimer && frame->quality==Quality::Fast &&
            _detailDeadline.preview(_generation,Clock::now()))[self serviceDetailTimer];
 #endif
@@ -615,6 +654,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             [_surface draw];
         }else{
             if(_drawDirect)_surface.needsDisplay=YES;
+            // Steady navigation already invalidated the layer. When the GPU
+            // is occupied let AppKit service it rather than forcing a pass.
+            if(!_drawDirect && !_renderer->idle())return;
             [_surface.layer displayIfNeeded];
         }
     }

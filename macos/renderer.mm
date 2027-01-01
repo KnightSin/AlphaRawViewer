@@ -249,7 +249,7 @@ void FrameCompletions::track(id<MTLCommandBuffer> command,bool onscreen,
     auto display=(onscreen && resume_)?display_:nullptr;
     if(!readers && !display)return;
     if(readers)++(*readers);
-    if(display)display->submitted();
+    const auto sequence=display?display->submitted():0;
     auto resume=resume_;
     [command addCompletedHandler:^(id<MTLCommandBuffer> finished){
 #ifdef ALPHA_TRACE
@@ -257,7 +257,7 @@ void FrameCompletions::track(id<MTLCommandBuffer> command,bool onscreen,
 #endif
         if(readers)--(*readers);
         if(!display)return;
-        auto ticket=display->completed();
+        auto ticket=display->completed(finished.status==MTLCommandBufferStatusCompleted?sequence:0);
         if(!ticket)return;
 #ifdef ALPHA_TRACE
         auto completedAt=Clock::now();
