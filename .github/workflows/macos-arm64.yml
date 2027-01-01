@@ -7,7 +7,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-arm64-${{ github.ref }}${{ contains(github.event.head_commit.message, '[arm15]') && '-15' || '' }}
+  # Keep the pinned three-way comparison independent of rolling-image builds.
+  group: macos-arm64-${{ github.ref }}${{ contains(github.event.head_commit.message, '[pace]') && '-pace' || contains(github.event.head_commit.message, '[arm15]') && '-15' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -20,5 +21,5 @@ jobs:
     name: Apple Silicon native tests
     uses: ./.github/workflows/macos-target.yml
     with:
-      runner: ${{ (contains(github.event.head_commit.message, '[arm15]') != contains(github.event.head_commit.message, '[ui]')) && 'macos-15' || 'macos-latest' }}
+      runner: ${{ (contains(github.event.head_commit.message, '[arm15]') != contains(github.event.head_commit.message, '[ui]')) && 'macos-15' || contains(github.event.head_commit.message, '[pace]') && 'macos-26' || 'macos-latest' }}
       arch: arm64

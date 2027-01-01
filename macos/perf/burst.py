@@ -56,9 +56,21 @@ def capture(exe, roll, scratch):
             or not 0 < summary["first_photo_ms"] <= summary["initial_ms"]
             or summary["elapsed_ms"] < sum(keys) - 0.001):
         raise ValueError("inconsistent timing or missing frame")
+    if "first_post_gap_ms" in summary:
+        first_post = summary["initial_ms"] + summary["first_post_gap_ms"]
+        last = summary["last_submit_ms"]
+        if not (first_post >= summary["initial_ms"] and
+                first_post < last <= first_post + summary["elapsed_ms"] + 0.001):
+            raise ValueError("invalid input or end-to-end timestamps")
+    if "key1_queue_ms" in summary:
+        for i in (1, 2, 3):
+            parts = [summary[f"key{i}_{k}_ms"] for k in ("queue", "input", "waiting", "draw")]
+            if min(parts) < 0 or sum(parts) > keys[i-1] + 0.001:
+                raise ValueError(f"invalid key {i} phase durations")
+        summary["first3_wait_ms"] = max(summary[f"key{i}_waiting_ms"] for i in (1, 2, 3))
     if phases is None or not 1 <= int(phases[1]) <= len(keys):
         raise ValueError("missing longest-key phases")
-    # The driver starts the first key one interval after initial submission.
+    # Retain the historical sum alongside the measured launch-to-submit time.
     summary["initial_plus_burst_ms"] = summary["initial_ms"] + summary["elapsed_ms"]
     summary.update(over50=sum(k > 50 for k in keys), over100=sum(k > 100 for k in keys),
                    slowest=keys.index(max(keys))+1, first10=max(keys[:10]),
@@ -82,13 +94,18 @@ def report_pair(rows, base):
              "| --- | ---: | ---: | ---: | ---: |"]
     for key, title in [("first_photo_ms", "First correct photo"), ("initial_ms", "Scan complete and submitted"),
                        ("first", "Key 1"), ("second", "Key 2"), ("third", "Key 3"),
-                       ("first3", "Slowest in first three"),
+                       ("first3", "Slowest in first three"), ("first3_wait_ms", "Longest redraw wait in first three"),
                        ("key23", "Slower of keys 2 and 3"), ("key_p50", "P50"), ("key_p95", "P95"),
                        ("key_p99", "P99"), ("key_p100", "Slowest key"), ("first10", "Slowest in first ten"),
-                       ("elapsed_ms", "140 keys"), ("initial_plus_burst_ms", "Initial + 140 keys")]:
+                       ("elapsed_ms", "140 keys"), ("initial_plus_burst_ms", "Initial + 140 keys"),
+                       ("first_post_gap_ms", "Initial to first key post"),
+                       ("last_submit_ms", "Launch to final submission")]:
+        if key in ("first3_wait_ms", "first_post_gap_ms", "last_submit_ms") and key not in before[0] and key not in after[0]:
+            continue
         a, b = [statistics.median(r[key] for r in group) for group in (before, after)]
         count = sum(y[key] < x[key] for x, y in zip(before, after))
-        table.append(f"| {title} | {a:.2f} | {b:.2f} | {(b/a - 1):+.1%} | {count}/{len(before)} |")
+        change = f"{(b/a - 1):+.1%}" if a else "n/a"
+        table.append(f"| {title} | {a:.2f} | {b:.2f} | {change} | {count}/{len(before)} |")
     table.append("")
     for label, group in [("Reference", before), ("Current", after)]:
         trial, peak = max(enumerate(group, 1), key=lambda row: row[1]['key_p100'])
@@ -104,6 +121,7 @@ def report_pair(rows, base):
                   "submission, including any startup work. Navigation still waits for scan completion. "
                   "Key latency ends at submission of the correct image. "
                   "P99 is the 139th ordered key in each process. Initial + 140 keys excludes the starting interval. "
+                  "Launch to final submission includes the actual delay to the first key. "
                   "See `burst-arm64` for all raw measurements."])
     return "\n".join(table) + "\n"
 

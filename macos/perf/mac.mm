@@ -17,6 +17,27 @@ c2::Clock::time_point launch;
 double initialMs=0,firstPhotoMs=0;
 // Sample on the main thread. Write diagnostics only after the last key.
 struct Timing {
+    using Time=c2::Clock::time_point;
+    Time lastSubmission{};
+#ifdef ALPHA_TRACE
+    // Keep these observations in the test driver so that both the pinned
+    // renderer and the current renderer see the same launch probes.
+    Time launched{},firstTurn{};
+    std::array<std::pair<Time,Time>,64> desktop{};
+    size_t nPaint=0;
+    void painted(Time start,Time end){
+        if(nPaint<desktop.size())desktop[nPaint++]={start,end};
+    }
+    double paintOverlap(Time start,Time end) const{
+        double ms=0;
+        for(size_t i=0;i<nPaint;++i){
+            const auto& [a,b]=desktop[i];
+            auto l=std::max(start,a),r=std::min(end,b);
+            if(r>l)ms+=std::chrono::duration<double,std::milli>(r-l).count();
+        }
+        return ms;
+    }
+#endif
     c2::Clock::time_point posted,received,handled,drawing;
     double worst=0,queue=0,input=0,waiting=0,draw=0;
     int key=0,worstKey=0,sequence=0;
@@ -28,6 +49,7 @@ struct Timing {
         auto elapsed=[](auto start,auto end){
             return std::chrono::duration<double,std::milli>(end-start).count();
         };
+        if(key==perf::actions)lastSubmission=now;
         if(key>=1 && key<=int(early.size()))early[key-1]={posted,received,handled,drawing,now};
         if(elapsed(posted,now)>worst && handled>=received && drawing>=handled){
             worst=elapsed(posted,now);worstKey=key;
@@ -35,12 +57,28 @@ struct Timing {
             waiting=elapsed(handled,drawing);draw=elapsed(drawing,now);
         }
     }
-    void reportEarly() const{
+    void reportEarly(Time start,double initial) const{
+        // Capture the real first-post gap and the end-to-end interval.
+        // An unusually late input thread must not look like a speedup.
+        auto since=[&](Time t){
+            return std::chrono::duration<double,std::milli>(t-start).count();
+        };
+        perf::require(lastSubmission>=early.back().back(),"missing last submission");
+        perf::metric("first_post_gap_ms",0,since(early.front().front())-initial);
+        perf::metric("last_submit_ms",0,since(lastSubmission));
+#ifdef ALPHA_TRACE
+        perf::metric("launch_return_ms",0,since(launched));
+        perf::metric("first_turn_ms",0,firstTurn==Time{}?-1.:since(firstTurn));
+#endif
         constexpr const char* phases[]={"queue","input","waiting","draw"};
         for(size_t i=0;i<early.size();++i){
             const auto& t=early[i];
             perf::require(t.front()!=c2::Clock::time_point{} && std::is_sorted(t.begin(),t.end()),
                           "missing or unordered early key timestamps");
+#ifdef ALPHA_TRACE
+            perf::metric(std::format("key{}_queue_paint_ms",i+1).c_str(),0,paintOverlap(t[0],t[1]));
+            perf::metric(std::format("key{}_waiting_paint_ms",i+1).c_str(),0,paintOverlap(t[2],t[3]));
+#endif
             for(size_t j=0;j<4;++j){
                 double ms=std::chrono::duration<double,std::milli>(t[j+1]-t[j]).count();
                 perf::metric(std::format("key{}_{}_ms",i+1,phases[j]).c_str(),0,ms);
@@ -115,7 +153,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
             timing.worstKey,timing.queue,timing.input,timing.waiting,timing.draw);
         perf::metric("first_photo_ms",0,firstPhotoMs);
         perf::metric("initial_ms",0,initialMs);
-        timing.reportEarly();
+        timing.reportEarly(launch,initialMs);
         perf::metric("submissions",0,submissions);
         perf::metric("full_starts",0,b.images.starts()[int(c2::Quality::Full)]);
 #ifdef ALPHA_TRACE
@@ -132,6 +170,13 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
 @interface PerformanceViewer : ARViewer
 @end
 @implementation PerformanceViewer
+#ifdef ALPHA_TRACE
+- (void)updateLayer {
+    auto start=c2::Clock::now();
+    [super updateLayer];
+    timing.painted(start,c2::Clock::now());
+}
+#endif
 - (void)drawInMTKView:(MTKView*)view {
     timing.drawing=c2::Clock::now();
 #ifdef ALPHA_TRACE
@@ -172,6 +217,10 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
     std::cout<<"Adapter "<<device.name.UTF8String<<" viewport "<<size.width<<" x "<<size.height
              <<" scale "<<_window.backingScaleFactor<<std::endl;
     [_viewer openURL:url];
+#ifdef ALPHA_TRACE
+    timing.launched=c2::Clock::now();
+    dispatch_async(dispatch_get_main_queue(),^{timing.firstTurn=c2::Clock::now();});
+#endif
     [NSTimer scheduledTimerWithTimeInterval:45 repeats:NO block:^(NSTimer*){
         std::cerr<<"Navigation timed out"<<std::endl;std::exit(2);
     }];

@@ -100,6 +100,14 @@ int main() {
                     next->pixels.insert(next->pixels.end(),color.begin(),color.end());
                 renderer.stage(next);
                 if(i==4)renderer.clear();
+                if(i==7){
+                    // A pending selection can be superseded, then requested
+                    // again before the GPU resume reaches the main queue.
+                    renderer.stage(next);
+                    CHECK(renderer.draw(frame,{2,2,4,4},target));
+                    CHECK(pixel(4,4)==std::array<uint8_t,4>{110,126,117,255});
+                    renderer.stage(next);
+                }
                 if(i==9)renderer.trim();
                 if(i==13)renderer.stage(frame);
                 CHECK(renderer.draw(next,{0,0,8,8},target));

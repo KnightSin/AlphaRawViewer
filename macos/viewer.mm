@@ -284,6 +284,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     NSUInteger _generation,_presented;
 #if defined(__arm64__)
     BOOL _drawPending;
+    NSUInteger _requestedDisplay;
     std::optional<alpha::PreviewStamp> _previewInFlight;
 #endif
     Clock::time_point _lastSelection;
@@ -526,15 +527,20 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
                 return;
             }
         }
+        // An upload uses a free texture, never a drawable. Overlap it with
+        // the previous commands. They can finish before we need a wake-up.
+        renderer->stage(frame);
+#ifdef ALPHA_TRACE
+        auto requested=Clock::now();
+#endif
         // Two outstanding commands reserve the last slot for the compositor.
         if(renderer->deferIfBusy(_presented)){
 #ifdef ALPHA_TRACE
             ++probe::deferred;
-            probe::retry.request(_presented+1,probe::stage.begin);
+            probe::retry.request(_presented+1,requested);
 #endif
             return;
         }
-        renderer->stage(frame);
     }
 #endif
     auto drawable=view.currentDrawable;
@@ -573,10 +579,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     // One command in flight leaves a slot for the next photo. Never wait
     // for an idle GPU or an unrelated window-wide AppKit display pass.
     @autoreleasepool {
-        if(retry){
 #ifdef ALPHA_TRACE
-            ++probe::resumed;
+        if(retry)++probe::resumed;
 #endif
+        // After the initial display a ready photo can be drawn on this
+        // main-queue turn. Don't force layout or consume other invalidations
+        // while the surface is being attached, resized or uncovered.
+        if(retry || (version && !_scanning && !_surface.inLiveResize &&
+                     (self.window.occlusionState & NSWindowOcclusionStateVisible))){
             [_surface draw];
         }else [_surface.layer displayIfNeeded];
     }
@@ -596,16 +606,17 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #if defined(__arm64__)
     // Give one dirty single-photo layer a chance before the next window-wide
     // repaint. A newer submission, cancellation or a mode switch wins.
-    if(_drawPending || !self.window || !_renderer || !_frame || _frame->quality!=Quality::Fast ||
+    if(!self.window || !_renderer || !_frame || _frame->quality!=Quality::Fast ||
        _browser->inGrid() || _browser->split())return;
+    _requestedDisplay=_presented;
+    if(_drawPending)return;
     _drawPending=YES;
     __weak ARViewer* owner=self;
-    auto version=_presented;
     dispatch_async(dispatch_get_main_queue(),^{
         ARViewer* v=owner;
         if(!v)return;
         v->_drawPending=NO;
-        [v flushPreview:version retry:NO];
+        [v flushPreview:v->_requestedDisplay retry:NO];
     });
 #endif
 }
