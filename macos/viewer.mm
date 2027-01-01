@@ -3,6 +3,7 @@
 #include "review_controls.hpp"
 #include "renderer.hpp"
 #include "backing.hpp"
+#include "opening.hpp"
 #include "perf/trace.hpp"
 #import <MetalKit/MetalKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -225,96 +226,18 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)performReview:(id)sender;
 - (void)companion:(id)sender;
 - (void)openURL:(NSURL*)url refresh:(BOOL)refresh;
+- (void)scanPath:(fs::path)path;
 - (void)notify:(NSString*)notice;
 - (void)markHistory:(BOOL)redo;
-#ifdef ALPHA_TRACE
-- (void)acceptBatch:(std::shared_ptr<Scan>)batch last:(BOOL)last;
-#endif
 @end
 
-#ifdef ALPHA_TRACE
-#include <future>
-#include <mutex>
-namespace launchTest {
-// A trace-only producer. All delivery and binding of the view happen on
-// the main thread. Background consumers only use the thread-safe image pool.
-std::future<std::unique_ptr<alpha::Renderer>> pipeline;
-std::shared_ptr<alpha::Browser> catalog;
-std::vector<std::pair<std::shared_ptr<Scan>,bool>> pending;
-__weak ARViewer* destination;
-std::mutex lock;
-bool connected=false;
-bool ready=false;
-inline bool has(std::string_view part){return probe::variant.find(part)!=std::string_view::npos;}
-bool opened=false;
-fs::path initial;
-void start(bool atLaunch){
-    auto s=probe::variant;
-    if(s.starts_with("window")==atLaunch)return;
-    if(has("metal")){
-        pipeline=std::async(std::launch::async,[]{
-            @autoreleasepool {
-                auto device=MTLCreateSystemDefaultDevice();
-                return std::make_unique<alpha::Renderer>(device);
-            }
-        });
-    }
-    if(s=="trace" || s=="layer")return;
-    opened=true;
-    bool preload=!has("onlyscan");
-    if(preload){
-        auto busy=std::make_shared<std::atomic_bool>(false);
-        catalog=std::make_shared<alpha::Browser>([busy]{
-            if(busy->exchange(true))return;
-            auto copy=busy;
-            dispatch_async(dispatch_get_main_queue(),^{
-                *copy=false;
-                if(ready)[destination decodeReady];
-            });
-        });
-    }
-    auto pool=catalog;
-    auto seed=initial;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-        @autoreleasepool {
-            auto token=std::make_shared<std::atomic_bool>(false);
-            bool first=true;
-            auto send=[&](Scan&& batch,bool last){
-                if(first && pool && !batch.photos.empty())pool->images.prefetch(batch.photos.front());
-                first=false;
-                auto snapshot=std::make_shared<Scan>(std::move(batch));
-                if(!has("dispatch")){
-                    std::lock_guard guard(lock);
-                    if(!connected){
-                        pending.emplace_back(std::move(snapshot),last);
-                        return;
-                    }
-                }
-                dispatch_async(dispatch_get_main_queue(),^{
-                    if(ready)[destination acceptBatch:snapshot last:last];
-                    else pending.emplace_back(snapshot,last);
-                });
-            };
-            try{scan(seed,token,send);}
-            catch(const std::exception& e){send({{},0,e.what()},true);}
-        }
-    });
-}
-}
-#endif
-
 @implementation ARViewer {
-#ifdef ALPHA_TRACE
     std::shared_ptr<Browser> _browser;
-#else
-    std::unique_ptr<Browser> _browser;
-#endif
+    std::shared_ptr<alpha::OpeningQueue<dispatch_block_t>> _opening;
+    fs::path _openingPath;
     std::unique_ptr<desktop::PhotoView> _desktop;
     ui::WindowBacking _backing;
     NSUInteger _backingVersion;
-#ifdef ALPHA_TRACE
-    BOOL _drawPending;
-#endif
     NSMutableDictionary<NSNumber*,ARButton*>* _actions;
     ARFocus* _focusLayer;
     ARFocus* _peerFocusLayer;
@@ -356,6 +279,9 @@ void start(bool atLaunch){
     dispatch_queue_t _scanner;
     dispatch_source_t _pressure;
     NSUInteger _generation,_presented;
+#if defined(__arm64__)
+    BOOL _drawPending;
+#endif
     Clock::time_point _lastSelection;
     BOOL _sidebar,_film,_scanning,_pan,_closed;
     int _skipped;
@@ -378,7 +304,9 @@ void start(bool atLaunch){
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
-    OPEN_TIME(entered);
+    return [self initWithFrame:frame openingURL:nil];
+}
+- (instancetype)initWithFrame:(NSRect)frame openingURL:(NSURL*)request {
     self=[super initWithFrame:frame];
     if(!self)return nil;
     if(self.wantsUpdateLayer){
@@ -391,13 +319,7 @@ void start(bool atLaunch){
     _scanner=dispatch_queue_create("cn.letmeseesee.alpha.scan",DISPATCH_QUEUE_SERIAL);
     __weak ARViewer* weak=self;
     auto pending=std::make_shared<std::atomic_bool>(false);
-#ifdef ALPHA_TRACE
-    launchTest::destination=self;
-    launchTest::start(false);
-    if(launchTest::catalog)_browser=std::move(launchTest::catalog);
-    else
-#endif
-    _browser=std::make_unique<Browser>([weak,pending]{
+    _browser=std::make_shared<Browser>([weak,pending]{
         if(pending->exchange(true))return;
         auto queued=pending;
         __weak ARViewer* viewer=weak;
@@ -406,6 +328,14 @@ void start(bool atLaunch){
             [viewer decodeReady];
         });
     });
+#if defined(__arm64__)
+    if(request.isFileURL){
+        _openingPath=fs::path(request.URLByStandardizingPath.fileSystemRepresentation);
+        _opening=std::make_shared<alpha::OpeningQueue<dispatch_block_t>>();
+        _cancel=std::make_shared<std::atomic_bool>(false);
+        [self scanPath:_openingPath];
+    }
+#endif
     _pressure=dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE,0,
         DISPATCH_MEMORYPRESSURE_WARN|DISPATCH_MEMORYPRESSURE_CRITICAL,dispatch_get_main_queue());
     if(_pressure){
@@ -413,17 +343,10 @@ void start(bool atLaunch){
         dispatch_resume(_pressure);
     }
     auto device=MTLCreateSystemDefaultDevice();
-    OPEN_TIME(backend);
     if(device){
         try {
-#ifdef ALPHA_TRACE
-            if(launchTest::pipeline.valid())_renderer=launchTest::pipeline.get();
-            else
-#endif
             _renderer=std::make_unique<alpha::Renderer>(device);
-            OPEN_TIME(renderer);
             _surface=[self makeSurface:device];
-            OPEN_TIME(surface);
         }catch(const std::exception& e){NSLog(@"Metal: %s",e.what());}
     }
     _desktop=std::make_unique<desktop::PhotoView>(*_browser);
@@ -449,9 +372,7 @@ void start(bool atLaunch){
         _buttons[i]=button;
         [self addSubview:button];
     }
-    OPEN_TIME(buttons);
     _controls=[[ARReviewControls alloc] initWithHost:self action:@selector(performReview:)];
-    OPEN_TIME(controls);
     _controls->search.target=self;_controls->search.action=@selector(searchSubmitted:);
     if(![NSProcessInfo.processInfo.arguments containsObject:@"--check-ui"]){
         auto root=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
@@ -487,7 +408,6 @@ void start(bool atLaunch){
     [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     [self arrange];
     [self updatePhoto];
-    OPEN_TIME(init);
     return self;
 }
 - (BOOL)isFlipped {return YES;}
@@ -499,6 +419,7 @@ void start(bool atLaunch){
     _focusLayer.scene=_peerFocusLayer.scene=nullptr;
     for(auto a:_buttons)a.photoView=nullptr;
     if(_cancel)*_cancel=true;
+    _opening.reset();
     if(_pressure)dispatch_source_cancel(_pressure);
     _surface.delegate=nil;_peerSurface.delegate=nil;
     _backing.clear();
@@ -508,6 +429,8 @@ void start(bool atLaunch){
 - (void)trim {
     if(_closed)return;
     _backing.clear();
+    if(_renderer)_renderer->trim();
+    if(_peerRenderer)_peerRenderer->trim();
     _browser->images.trimIdle();
 }
 
@@ -553,16 +476,17 @@ void start(bool atLaunch){
     auto& frame=peer?_peerFrame:_frame;
     if(!renderer || !frame || (peer && !_browser->split()))return;
 #ifdef ALPHA_TRACE
-    OPEN_TIME(draw);
-    probe::stage.artwork=probe::first.artwork;
     probe::stage.updates=_backingVersion;
     probe::stage.copies=probe::fallback;
     probe::stage.submitted=probe::issued;
     probe::stage.finished=probe::completed.load();
 #endif
+#if defined(__arm64__)
+    // Keep CPU upload outside the time we hold a drawable.
+    if(!peer && !_browser->split() && frame->quality==Quality::Fast)renderer->stage(frame);
+#endif
     auto drawable=view.currentDrawable;
     PROBE_TIME(drawable);
-    if(drawable)OPEN_TIME(acquired);
 #ifdef ALPHA_TRACE
     probe::stage.after=probe::completed.load();
 #endif
@@ -573,7 +497,6 @@ void start(bool atLaunch){
         self.needsDisplay=YES;
     }else if(peer)++_peerPresented;
     else {
-        OPEN_TIME(sent);
         ++_presented;
 #ifdef ALPHA_PERF
         onSubmit(self.window,*_browser,_scanning,_frame);
@@ -583,17 +506,16 @@ void start(bool atLaunch){
 - (void)setPhoto:(FramePtr)frame {
     if(_frame==frame)return;
     _frame=std::move(frame);
-    if(_frame)OPEN_TIME(ready);
     _desktop->m.frame=_frame;
     _fallback=_renderer?nil:image(_frame,_desktop->m.grade());
     _surface.hidden=!_frame || !_renderer || _browser->inGrid();
     if(!_frame && _renderer)_renderer->clear();
     _surface.needsDisplay=YES;
-#ifdef ALPHA_TRACE
-    auto mode=probe::variant=="trace" || launchTest::has("normal")?std::string_view("trace"):std::string_view("layer");
-    if(mode=="trace" || !self.window || !_renderer || !_frame || _browser->inGrid() || _browser->split())return;
-    if((mode=="first" && _presented) || (mode=="later" && !_presented))return;
-    if(_drawPending)return;
+#if defined(__arm64__)
+    // Give one dirty single-photo layer a chance before the next window-wide
+    // repaint. A newer submission, cancellation or a mode switch wins.
+    if(_drawPending || !self.window || !_renderer || !_frame || _frame->quality!=Quality::Fast ||
+       _browser->inGrid() || _browser->split())return;
     _drawPending=YES;
     __weak ARViewer* owner=self;
     auto version=_presented;
@@ -602,18 +524,9 @@ void start(bool atLaunch){
         if(!v)return;
         v->_drawPending=NO;
         if(v->_closed || v->_presented!=version || !v.window || !v->_renderer || !v->_frame ||
-           v->_surface.hidden || v->_browser->inGrid() || v->_browser->split())return;
-        ++probe::first.earlyDraws;
-        @autoreleasepool {
-            if(mode=="layer")[v->_surface.layer displayIfNeeded];
-            else if(mode=="view")[v->_surface displayIfNeeded];
-            else {
-                if(mode=="both")[v.layer displayIfNeeded];
-                v->_surface.needsDisplay=NO;
-                [v->_surface draw];
-                if(v->_presented==version)v->_surface.needsDisplay=YES;
-            }
-        }
+           v->_frame->quality!=Quality::Fast || v->_surface.hidden ||
+           v->_browser->inGrid() || v->_browser->split())return;
+        @autoreleasepool {[v->_surface.layer displayIfNeeded];}
     });
 #endif
 }
@@ -838,8 +751,6 @@ void start(bool atLaunch){
     if(_browser->navigate(pos))[self changed];
 }
 - (void)acceptBatch:(std::shared_ptr<Scan>)batch last:(BOOL)last {
-    OPEN_TIME(seed);
-    if(last)OPEN_TIME(finish);
     _skipped+=batch->errors;
     if(!batch->problem.empty() && !_message.length)_message=string(c2::wide(batch->problem));
     auto previous=_browser->current();
@@ -868,20 +779,23 @@ void start(bool atLaunch){
     if(!url.isFileURL || _closed || ![self mayLeave])return;
     if(!refresh){_controls->search.stringValue=@"";_desktop->scroll(-10000);}
     _notice=nil;self.toolTip=nil;++_noticeVersion;
-    if(_cancel)*_cancel=true;
-    auto cancel=_cancel=std::make_shared<std::atomic_bool>(false);
     _url=url.URLByStandardizingPath;
+    auto path=fs::path(_url.fileSystemRepresentation);
+    auto opening=std::move(_opening);
+    if(refresh || _openingPath!=path)opening.reset();
+    _openingPath.clear();
+    if(!opening){
+        if(_cancel)*_cancel=true;
+        _cancel=std::make_shared<std::atomic_bool>(false);
+    }
     _scanning=YES;_skipped=0;_message=nil;_beforeFocus.reset();
     if(_pan){_pan=NO;[NSCursor.arrowCursor set];}
     _scroll=0;
     ++_generation;
-#ifdef ALPHA_TRACE
-    if(!launchTest::opened)
-#endif
-    _browser->reset(refresh);
+    // Resetting a fresh browser would cancel the in-flight seed decode.
+    if(!opening)_browser->reset(refresh);
     _dragGrid=NO;[self arrange];
     _recentHistograms.clear();
-    auto path=fs::path(_url.fileSystemRepresentation);
     auto& model=_desktop->m;
     ++_lutRequest;
     model.interrupted=false;
@@ -889,38 +803,42 @@ void start(bool atLaunch){
     if(!refresh && model.state.hasGrade())model.changeGrade(0,0);
     [self updatePhoto];
     [self.window makeFirstResponder:self];
-    __weak ARViewer* weak=self;
-    OPEN_TIME(scanning);
-#ifdef ALPHA_TRACE
-    if(launchTest::opened){
-        launchTest::ready=true;
-        decltype(launchTest::pending) local;
-        {
-            std::lock_guard guard(launchTest::lock);
-            launchTest::connected=true;
-            local.swap(launchTest::pending);
-        }
-        probe::first.held=int(local.size());
-        for(auto& [batch,last]:local)[self acceptBatch:batch last:last];
-        probe::first.loaded=_frame?1:0;
-        if(_frame && _renderer && _surface && !_surface.hidden && self.window && !_browser->inGrid()){
-            if(launchTest::has("draw"))[_surface draw];
-            else if(launchTest::has("flush"))[_surface.layer displayIfNeeded];
-            else if(launchTest::has("surface"))[_surface displayIfNeeded];
-            probe::first.immediate=_presented?1:0;
-        }
-        return;
+    if(!opening){[self scanPath:path];return;}
+
+    // Attach only after the control tree and the window are complete.
+    // Drain the ready prefix without waiting for a read or a decoder.
+    auto ready=opening->attach([](dispatch_block_t update){
+        dispatch_async(dispatch_get_main_queue(),update);
+    });
+    for(auto update:ready)update();
+    if(!_presented && _frame && _renderer && !_surface.hidden && self.window && !_browser->inGrid()){
+        // The first preview is ready before AppKit has serviced any display request.
+        [_surface draw];
     }
-#endif
+}
+- (void)scanPath:(fs::path)path {
+    auto cancel=_cancel;
+    auto opening=_opening;
+    std::weak_ptr<Browser> browser=_browser;
+    __weak ARViewer* weak=self;
     dispatch_async(_scanner,^{
         @autoreleasepool {
-            auto publish=[weak,cancel](Scan&& batch,bool last){
+            bool seed=true;
+            auto publish=[weak,cancel,opening,browser,&seed](Scan&& batch,bool last){
+                if(*cancel)return;
+                // The scan already inspected the requested photo. The same
+                // cache and workers serve this request and subsequent demand.
+                if(opening && seed && !batch.photos.empty()){
+                    if(auto owner=browser.lock())owner->images.prefetch(batch.photos.front());
+                }
+                seed=false;
                 auto snapshot=std::make_shared<Scan>(std::move(batch));
                 auto guard=cancel;
                 __weak ARViewer* recipient=weak;
-                dispatch_async(dispatch_get_main_queue(),^{
+                dispatch_block_t update=^{
                     if(!*guard)[recipient acceptBatch:snapshot last:last];
-                });
+                };
+                if(!opening || !opening->hold(update))dispatch_async(dispatch_get_main_queue(),update);
             };
             try {scan(path,cancel,publish);}
             catch(const std::exception& e){publish({{},0,e.what()},true);}
@@ -970,16 +888,12 @@ void start(bool atLaunch){
     auto bounds=self.bounds;
     if(_closed || !_desktop || NSIsEmptyRect(bounds))return;
     auto scale=self.window?self.window.backingScaleFactor:self.layer.contentsScale;
-#ifdef ALPHA_TRACE
-    auto paintStart=Clock::now();
-#endif
     if(!_backing.update(self.layer,bounds.size,scale,^{[self drawDesktop:bounds];})){
         NSLog(@"Window redraw failed at %.0f x %.0f",NSWidth(bounds),NSHeight(bounds));
         return;
     }
     ++_backingVersion;
 #ifdef ALPHA_TRACE
-    probe::first.artwork+=probe::duration(paintStart,Clock::now());
     id content=self.layer.contents;
     if(content && CFGetTypeID((__bridge CFTypeRef)content)==CGImageGetTypeID())++probe::fallback;
 #endif
@@ -1990,6 +1904,14 @@ void start(bool atLaunch){
         // A hosted Mac can start with <610 points of usable height. The
         // release layout intentionally hides the strip on such screens.
         std::cout<<"Initial content size "<<NSWidth(self.bounds)<<" x "<<NSHeight(self.bounds)<<std::endl;
+#if defined(__arm64__)
+        wait([&]{return !_scanning && b.count()==2 && _frame && (!_renderer || _presented);},
+             "initial CR3 open never presented");
+        if(b.current()->meta.brand()!=Brand::Canon || b.current()->path.filename()!="IMG_0483_craw.CR3" ||
+           _frame!=b.images.get(b.current(),_frame->quality).frame || _opening)
+            throw Problem("stale initial CR3 preview");
+        std::cout<<"PASS window startup CR3, completed scan and selected frame"<<std::endl;
+#endif
         [server.window setContentSize:NSMakeSize(1366,768)];[server arrange];
         [self openURL:[samples URLByAppendingPathComponent:@"iss030e122639.NEF"]];
         wait([&]{return !_scanning && b.count()==2 && _frame && !b.images.queued();});

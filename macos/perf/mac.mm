@@ -1,5 +1,9 @@
 #include "driver.hpp"
+#ifdef ALPHA_REF_TRACE
+#include "perf/trace.hpp" // Same probe header as the reference viewer and renderer.
+#else
 #include "trace.hpp"
+#endif
 #include "viewer.hpp"
 #include "browser.hpp"
 
@@ -7,6 +11,7 @@
 // benchmark switch or an alternate scheduler in the distributed .app.
 namespace {
 std::unique_ptr<perf::Navigation> trial;
+c2::fs::path requested;
 c2::Clock::time_point launch;
 double initialMs=0,firstPhotoMs=0;
 // Sample on the main thread. Write diagnostics only after the last key.
@@ -29,6 +34,28 @@ struct Timing {
 void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePtr& frame){
     static int submissions=0;
     if(!frame)return;
+    if(!trial){
+        if(initialMs)return;
+        double elapsed=perf::ms(launch);
+        auto path=requested.has_extension()?requested:requested/"p00000.NEF";
+        auto p=b.current();
+        bool nikon=path.extension()==".NEF";
+        perf::require(p && p->path==path && p->meta.model==(nikon?L"D3S":L"EOS M50") &&
+                      p->meta.width==(nikon?4256:6000) && frame==b.images.get(p,frame->quality).frame,
+                      "unexpected selection on open");
+        if(!firstPhotoMs){
+            perf::require(frame->w==(nikon?2128:1620) && frame->h==(nikon?1416:1080),"wrong preview size");
+            firstPhotoMs=elapsed;
+        }
+        if(scanning)return;
+        perf::require(b.count()==perf::count,"incomplete roll on open");
+        initialMs=elapsed;
+        perf::metric("first_photo_ms",0,firstPhotoMs);
+        perf::metric("initial_ms",0,initialMs);
+        std::cout.flush();
+        dispatch_async(dispatch_get_main_queue(),^{[NSApp terminate:nil];});
+        return;
+    }
     // Opening a large roll can produce a valid frame before the final batch.
     // Preserve the old scan-complete gate for navigation and time both events.
     if(!firstPhotoMs){
@@ -108,27 +135,25 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
 @end
 @implementation PerformanceApp
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
-    OPEN_TIME(launched);
     auto device=MTLCreateSystemDefaultDevice();
-    OPEN_TIME(device);
     perf::require(device!=nil,"no Metal device");
     auto rect=NSMakeRect(0,0,1366,768);
     _window=[[PerformanceWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled
                                                    backing:NSBackingStoreBuffered defer:NO];
-    OPEN_TIME(window);
+    auto url=[NSURL fileURLWithPath:@(requested.c_str())];
+#ifdef ALPHA_OPENING_URL
+    _viewer=[[PerformanceViewer alloc] initWithFrame:rect openingURL:url];
+#else
     _viewer=[[PerformanceViewer alloc] initWithFrame:rect];
-    OPEN_TIME(view);
+#endif
     _window.contentView=_viewer;
     [_window makeFirstResponder:_viewer];
-    OPEN_TIME(attached);
     [_window makeKeyAndOrderFront:nil];
-    OPEN_TIME(ordered);
     [NSApp activate];
     auto size=_viewer.bounds.size;
     std::cout<<"Adapter "<<device.name.UTF8String<<" viewport "<<size.width<<" x "<<size.height
              <<" scale "<<_window.backingScaleFactor<<std::endl;
-    OPEN_TIME(opened);
-    [_viewer openURL:[NSURL fileURLWithPath:@(trial->expected.front()->path.c_str())]];
+    [_viewer openURL:url];
     [NSTimer scheduledTimerWithTimeInterval:45 repeats:NO block:^(NSTimer*){
         std::cerr<<"Navigation timed out"<<std::endl;std::exit(2);
     }];
@@ -175,16 +200,15 @@ int main(int argc,char** argv)try {
             perf::verifyScan(items,mode=="raw",errors,first,perf::ms(start));
             return 0;
         }
-        trial=std::make_unique<perf::Navigation>(argv[2]);
-        if(mode=="decode"){trial->decodeOnly();return 0;}
-#ifdef ALPHA_TRACE
-        if(auto value=std::getenv("ALPHA_FIRST_TEST"))probe::variant=value;
-#endif
+        if(mode=="open"){
+            // No inspection in the test process before the app opens the path.
+            requested=argv[2];
+        }else{
+            trial=std::make_unique<perf::Navigation>(argv[2]);
+            if(mode=="decode"){trial->decodeOnly();return 0;}
+            requested=trial->expected.front()->path;
+        }
         launch=c2::Clock::now();
-#ifdef ALPHA_TRACE
-        launchTest::initial=trial->expected.front()->path;
-        launchTest::start(true);
-#endif
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];

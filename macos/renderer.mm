@@ -118,6 +118,54 @@ bool Renderer::uploadGrade(const Cube& cube){
     lookup_=lut;gradeSerial_=cube.serial;
     return true;
 }
+void Renderer::trim(){
+    staged_=nil;
+    stagedSerial_=0;
+#if defined(__arm64__)
+    for(auto& slot:slots_)slot.image=nil;
+#endif
+}
+
+void Renderer::stage(const FramePtr& frame){
+    if(!frame || frame->serial==serial_ || frame->serial==stagedSerial_)return;
+    staged_=nil;
+    stagedSerial_=0;
+    if(frame->w<=0 || frame->h<=0 || frame->w>16384 || frame->h>16384)return;
+
+#if defined(__arm64__)
+    Slot* candidate=nullptr;
+    // At most three 4-Mpixel previews including the active one. Never
+    // recycle an image still on screen or referenced by an in-flight draw.
+    if(frame->quality==Quality::Fast && size_t(frame->w)*frame->h<=4*1024*1024){
+        for(auto& slot:slots_){
+            if(slot.readers->load() || (slot.image && slot.image==image_))continue;
+            if(slot.image && slot.image.width==NSUInteger(frame->w) && slot.image.height==NSUInteger(frame->h)){
+                staged_=slot.image;
+                break;
+            }
+            if(!candidate || !slot.image)candidate=&slot;
+        }
+    }
+#endif
+    if(!staged_){
+        auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+            width:frame->w height:frame->h mipmapped:YES];
+        desc.storageMode=[device_ supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
+        desc.usage=MTLTextureUsageShaderRead;
+        staged_=[device_ newTextureWithDescriptor:desc];
+#if defined(__arm64__)
+        // If all slots are busy, use a one-off allocation. Never wait here.
+        if(candidate)candidate->image=staged_;
+#endif
+    }
+    PROBE_TIME(allocation);
+    if(!staged_)return;
+    [staged_ replaceRegion:MTLRegionMake2D(0,0,frame->w,frame->h) mipmapLevel:0
+                 withBytes:frame->pixels.data() bytesPerRow:size_t(frame->w)*4];
+    PROBE_TIME(upload);
+    stagedSerial_=frame->serial;
+}
+
 bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMetalDrawable> drawable,
                     const CubePtr& grade) {
     if(!target || (grade && !uploadGrade(*grade)))return false;
@@ -125,17 +173,11 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     if(!cmd)return false;
     if(!frame)clear();
     else if(frame->serial!=serial_){
-        if(frame->w>16384 || frame->h>16384)return false;
-        auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-            width:frame->w height:frame->h mipmapped:YES];
-        desc.storageMode=[device_ supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
-        desc.usage=MTLTextureUsageShaderRead;
-        auto texture=[device_ newTextureWithDescriptor:desc];
-        PROBE_TIME(allocation);
+        stage(frame);
+        auto texture=staged_;
         if(!texture)return false;
-        [texture replaceRegion:MTLRegionMake2D(0,0,frame->w,frame->h) mipmapLevel:0
-                     withBytes:frame->pixels.data() bytesPerRow:size_t(frame->w)*4];
-        PROBE_TIME(upload);
+        staged_=nil;
+        stagedSerial_=0;
         auto blit=[cmd blitCommandEncoder];
         if(!blit)return false;
         [blit generateMipmapsForTexture:texture];
@@ -162,6 +204,16 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     }
     [encoder endEncoding];
     PROBE_TIME(encoding);
+#if defined(__arm64__)
+    // Count every submission, including redraws of the same frame. Releasing
+    // cached references on memory pressure does not reset an in-flight count.
+    for(auto& slot:slots_)if(slot.image && slot.image==image_){
+        auto readers=slot.readers;
+        ++(*readers);
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer>){--(*readers);}];
+        break;
+    }
+#endif
 #ifdef ALPHA_TRACE
     if(drawable){
         auto i=probe::issued++;

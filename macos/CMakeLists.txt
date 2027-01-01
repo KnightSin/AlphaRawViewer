@@ -106,6 +106,8 @@ target_link_libraries(alpha_backing PUBLIC "-framework AppKit" "-framework CoreG
 add_executable(backing_tests backing_tests.mm)
 target_link_libraries(backing_tests PRIVATE alpha_backing)
 add_test(NAME window_backing COMMAND backing_tests)
+add_executable(opening_tests opening_tests.cpp)
+add_test(NAME window_opening COMMAND opening_tests)
 
 add_executable(AlphaRawViewer MACOSX_BUNDLE main.mm viewer.mm chrome.mm review_controls.mm "${icon}")
 target_link_libraries(AlphaRawViewer PRIVATE alpha_desktop alpha_metal alpha_backing
@@ -151,6 +153,10 @@ add_viewer_benchmark(viewer_perf "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(ALPHA_REFERENCE "" CACHE PATH "Optional checkout for paired benchmarks")
 if(ALPHA_REFERENCE AND EXISTS "${ALPHA_REFERENCE}/macos/viewer.mm")
   add_viewer_benchmark(viewer_ref "${ALPHA_REFERENCE}")
+  if(EXISTS "${ALPHA_REFERENCE}/macos/perf/trace.hpp")
+    add_viewer_benchmark(viewer_trace_ref "${ALPHA_REFERENCE}")
+    target_compile_definitions(viewer_trace_ref PRIVATE ALPHA_TRACE=1 ALPHA_REF_TRACE=1)
+  endif()
 endif()
 
 add_viewer_benchmark(viewer_trace "${CMAKE_CURRENT_SOURCE_DIR}/..")

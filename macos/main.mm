@@ -38,7 +38,7 @@
     _window.backgroundColor=ui::color(desktop::theme::top);
     _window.contentMinSize=NSMakeSize(720,470);
     _window.delegate=self;
-    _viewer=[[ARViewer alloc] initWithFrame:r];
+    _viewer=[[ARViewer alloc] initWithFrame:r openingURL:_initialURL];
     _window.contentView=_viewer;
     [_window center];
     [_window makeFirstResponder:_viewer];
@@ -119,6 +119,9 @@ int main(int argc,const char* argv[]){
         if(argc==4 && !strcmp(argv[1],"--check-ui")){
             app.checkSamples=[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
             app.checkOutput=[NSURL fileURLWithPath:@(argv[3]) isDirectory:YES];
+#if defined(__arm64__)
+            app.initialURL=[app.checkSamples URLByAppendingPathComponent:@"IMG_0483_craw.CR3"];
+#endif
         }
         if(argc==2 && argv[1][0]!='-')app.initialURL=[NSURL fileURLWithPath:@(argv[1])];
         NSApp.delegate=app;

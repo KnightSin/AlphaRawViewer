@@ -39,6 +39,27 @@ int main() {
             CHECK(renderer.draw(frame,{2,2,4,4},target));
             CHECK(pixel(4,4)==std::array<uint8_t,4>{110,126,117,255});
             std::cout<<"PASS Metal graded pixel matches v3.2.0 cube, bypass restores original\n";
+            // Change pixels on every submission, including consecutive
+            // same-sized previews. An abandoned upload must never win.
+            for(int i=0;i<18;++i){
+                auto next=std::make_shared<Frame>();
+                next->w=i%5?4:6;
+                next->h=4;
+                std::array<uint8_t,4> color{uint8_t(12*i),uint8_t(220-i),uint8_t(44+i),255};
+                for(int j=0;j<next->w*next->h;++j)
+                    next->pixels.insert(next->pixels.end(),color.begin(),color.end());
+                renderer.stage(next);
+                if(i==4)renderer.clear();
+                if(i==9)renderer.trim();
+                if(i==13)renderer.stage(frame);
+                CHECK(renderer.draw(next,{0,0,8,8},target));
+                CHECK(pixel(4,4)==color);
+                CHECK(renderer.draw(next,{-2,0,10,8},target));
+                CHECK(pixel(3,5)==color);
+            }
+            CHECK(renderer.draw(frame,{2,2,4,4},target));
+            CHECK(pixel(4,4)==std::array<uint8_t,4>{110,126,117,255});
+            std::cout<<"PASS preview replacement, restaging, redraw and texture trim\n";
             CHECK(renderer.draw({}, {},target));
             CHECK(pixel(2,2)==std::array<uint8_t,4>{14,11,9,255});
             std::cout<<"PASS Metal draw, clipping, channel order, zoom and clear\n";
