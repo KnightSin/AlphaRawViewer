@@ -243,6 +243,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)flushPreview:(NSUInteger)version retry:(BOOL)retry;
 - (void)servicePreview:(NSUInteger)version retry:(BOOL)retry;
 - (void)serviceDetailTimer;
+- (void)refreshPreviewDesktop;
 - (void)previewVisibilityChanged:(NSNotification*)note;
 #endif
 - (void)drawDesktop:(NSRect)dirty;
@@ -316,6 +317,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     alpha::DetailDeadline _detailDeadline;
     NavigationActivity _navigation;
     alpha::PaintOrder _paintOrder;
+    alpha::DesktopRefresh _desktopRefresh;
     std::optional<alpha::PreviewStamp> _previewInFlight;
     Clock::time_point _repeatUntil;
 #endif
@@ -898,6 +900,27 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         });
     }
 }
+#if defined(__arm64__)
+- (void)refreshPreviewDesktop {
+    if(_navigation.active() && _renderer && _frame && _frame->quality==Quality::Fast &&
+       _browser->view.zoom<=0 && !_browser->wantsRaw() && !_problem.length &&
+       !_browser->split() && !_browser->inGrid() && !_scanning && !self.inLiveResize &&
+       !_snapshot && !_peerSnapshot && self.layer.contents && !_surface.hidden &&
+       (self.window.occlusionState & NSWindowOcclusionStateVisible)){
+        auto delay=_desktopRefresh.request(Clock::now());
+        if(delay<0)return;
+        if(delay>0){
+            __weak ARViewer* weak=self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay),dispatch_get_main_queue(),^{
+                ARViewer* v=weak;
+                if(v && !v->_closed && v->_desktopRefresh.fire())v.needsDisplay=YES;
+            });
+            return;
+        }
+    }
+    self.needsDisplay=YES;
+}
+#endif
 - (void)decodeReady {
     if(_closed || !_desktop)return;
     auto& b=*_browser;
@@ -910,7 +933,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     // thumbnail needs no AppKit work. For missing thumbnails keep the same
     // unified full-view invalidation as a normal photo change, without
     // rebinding the toolbar or the sidebar to identical data.
-    if(_desktop->m.thumbnailReady())self.needsDisplay=YES;
+    if(_desktop->m.thumbnailReady()){
+#if defined(__arm64__)
+        [self refreshPreviewDesktop];
+#else
+        self.needsDisplay=YES;
+#endif
+    }
 }
 - (void)updatePhoto {
     if(_closed)return;
@@ -930,7 +959,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         }
     }
     [self updateButtons];
+#if defined(__arm64__)
+    [self refreshPreviewDesktop];
+#else
     self.needsDisplay=YES;
+#endif
 }
 #if defined(__arm64__)
 - (void)serviceDetailTimer {
@@ -1146,6 +1179,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #endif
         return;
     }
+    auto paintStart=Clock::now();
 #endif
     auto scale=self.window?self.window.backingScaleFactor:self.layer.contentsScale;
     if(!_backing.update(self.layer,bounds.size,scale,^{[self drawDesktop:bounds];})){
@@ -1153,6 +1187,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         return;
     }
     ++_backingVersion;
+#if defined(__arm64__)
+    _desktopRefresh.painted(paintStart,int(self.window.screen.maximumFramesPerSecond));
+#endif
 #ifdef ALPHA_TRACE
     id content=self.layer.contents;
     if(content && CFGetTypeID((__bridge CFTypeRef)content)==CGImageGetTypeID())++probe::fallback;
@@ -2202,7 +2239,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             if(!_navigation.active())throw Problem("missing asynchronous navigation activity");
             auto last=_backingVersion;
             bool visible=(self.window.occlusionState & NSWindowOcclusionStateVisible)!=0;
-            self.needsDisplay=YES;
+            [self refreshPreviewDesktop];
             [self.window displayIfNeeded];
             // The runner can leave an otherwise functional window occluded.
             // In that case explicitly exercise the real layer invalidation.

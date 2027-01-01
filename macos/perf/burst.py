@@ -89,6 +89,17 @@ def capture(exe, roll, scratch, mode="nav"):
             tolerance = 0.00501 if prefix == "phase" else 0.00001
             if min(parts) < 0 or abs(sum(parts) - total) > tolerance:
                 raise ValueError(f"inconsistent drawable times for {prefix}")
+    if "desktop_ms" in summary:
+        count = summary["desktop_calls"]
+        if not (0 <= summary["desktop_ms"] <= summary["elapsed_ms"]+.001 and
+                0 <= summary["desktop_pre_ms"] <= summary["initial_ms"]+summary["first_post_gap_ms"]+.001
+                and count.is_integer() and 0 <= count <= 1024):
+            raise ValueError("inconsistent desktop times")
+        for prefix in ("key1", "key2", "key3", "phase"):
+            for stage in ("queue", "waiting"):
+                limit = summary[("" if prefix == "phase" else prefix+"_")+stage+"_ms"]
+                if not 0 <= summary[f"{prefix}_{stage}_paint_ms"] <= limit + .00501:
+                    raise ValueError("inconsistent desktop overlap")
     if "ack_sum_ms" in summary:
         for label, total in (("{}_sum_ms", "gap_sum_ms"), ("gap_{}_ms", "gap_peak_ms")):
             pieces = [summary[label.format(k)] for k in ("ack", "paced", "late")]

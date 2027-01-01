@@ -48,6 +48,37 @@ public:
     }
 };
 
+// Only merge requests to refresh the single-photo desktop. Once the
+// previous paint is a display interval old, ask AppKit immediately.
+// The photo surface, input and the first paint never use this timer.
+class DesktopRefresh final {
+    using Clock=std::chrono::steady_clock;
+    using Time=Clock::time_point;
+    using Nanos=std::chrono::nanoseconds;
+    Time due_{};
+    bool pending_{},armed_{};
+public:
+    void painted(Time start,int fps){
+        // Screen information can be missing while moving between displays.
+        due_=start+Nanos(1000000000LL/(fps>=60?fps:60));
+        pending_=false;
+    }
+    // 0 = invalidate now, -1 = already armed, positive = arm once.
+    int64_t request(Time now){
+        if(now>=due_){
+            pending_=false;
+            return 0;
+        }
+        pending_=true;
+        if(std::exchange(armed_,true))return -1;
+        return std::chrono::ceil<Nanos>(due_-now).count();
+    }
+    bool fire(){
+        armed_=false;
+        return std::exchange(pending_,false);
+    }
+};
+
 // Main-thread state only. Automatic detail follows a submitted preview. The
 // bounded fallback also covers hidden windows and failures to decode or draw.
 // A rearmed dispatch timer may still deliver an earlier event, so consult

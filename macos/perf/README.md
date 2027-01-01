@@ -34,7 +34,7 @@
 
 当前 Apple Silicon 版从 AppKit 初始化前开始并行准备首次使用的渲染器，用一张 16 × 16 的纹理和独立的 [Metal 命令队列](https://developer.apple.com/documentation/metal/setting-up-a-command-structure)离屏运行缩略层生成和照片着色器。编译照片管线前先提交缩略层生成，编译结束后再提交第二次离屏绘制。窗口队列不等待离屏队列的完成通知，两者仍会共享同一 GPU。首张计时从请求预备工作之前开始。两个基线沿用原有的窗口初始化与离屏清屏时机。它不申请窗口 drawable，不进入屏幕提交数、按键序号和前 16 个屏幕绘制命令。独立诊断的 `trials.csv` 中，`warmup_start_ms` 表示从初始化 AppKit 到准备提交离屏命令的时间，`warmup_mips_ms` 和 `warmup_done_ms` 分别表示从第一次准备提交到缩略层命令、最后一个离屏命令成功完成回调的时间。旧版离屏清屏只有一个命令，`warmup_mips_ms` 记为 −1。`buffers-*.csv` 的 `before_gpu_ms` 和 `after_gpu_ms` 对应当前版在准备呈现前至 GPU 执行开始、GPU 执行结束至进入诊断完成处理程序的间隔。使用驱动时钟和 `CACurrentMediaTime`，时间不可用时记为 −1。准备工作失败时查看器仍能正常尝试绘制，诊断任务会报错。
 
-`trace/trials.csv` 的 `launch_return_ms` 与 `first_turn_ms` 记录从启动至 `openURL` 返回、以及此时投递的主队列回调开始执行的毫秒数。`key1_queue_paint_ms`、`key1_waiting_paint_ms` 分别是排队与等待绘制期间，主线程在 `updateLayer` 中绘制共享界面的重叠时间。第 2、3 键同理。两版本均由测试驱动记录前 64 次共享界面更新，仅在独立诊断中统计。
+`trace/trials.csv` 的 `launch_return_ms` 与 `first_turn_ms` 记录从启动至 `openURL` 返回、以及此时投递的主队列回调开始执行的毫秒数。`key1_queue_paint_ms`、`key1_waiting_paint_ms` 分别是排队与等待绘制期间，主线程在 `updateLayer` 中绘制共享界面的重叠时间。第 2、3 键同理。`phase_queue_paint_ms`、`phase_waiting_paint_ms` 则对应主线程最慢的一键。三个版本共用同一套时间戳，正式、诊断和不限速连翻均记录。`desktop_pre_ms` 统计投递第一键之前与共享界面绘制重叠的时间，`desktop_ms` 和 `desktop_calls` 给出投递第一键起至提交最后一张图之间与 `updateLayer` 交叠的毫秒数和调用次数。一次回调可跨过投递时间，只计相交部分。统计包括很快返回的回调与线程调度时间。每个进程最多记录 1,024 次调用，超限即报错。
 
 逐键诊断 CSV 中的 `from_launch` 是按键发送时刻相对于 AppKit 初始化起点的毫秒数。后续各列依次记录主线程排队、按键处理、等待绘制、获取 drawable、准备命令和纹理、上传像素、编码缩略层、编码渲染、安排呈现和提交命令的 CPU 耗时。未上传新纹理时相应分段为零。`submitted`、`completed` 和 `completed_after` 分别给出调用前已提交的命令数、调用前与返回时已收到的完成回调数。`updates` 和 `copies` 记录当前绘制前自绘图层的累计更新次数和其中回退到一次性位图的次数。`phase_key` 和四个阶段的毫秒数取自原有主线程诊断，与工作线程统计的最慢按键各用自己的计时点。
 

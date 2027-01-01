@@ -55,10 +55,16 @@ struct Timing {
     // Keep these observations in the test driver so that both the pinned
     // renderer and the current renderer see the same launch probes.
     Time launched{},firstTurn{};
-    std::array<std::pair<Time,Time>,64> desktop{};
+#endif
+    // Identical for all three views. Save only timestamps, with no
+    // references to the window or to the bitmap published by AppKit.
+    std::array<std::pair<Time,Time>,1024> desktop{};
+    std::array<Time,4> slowSpan{};
     size_t nPaint=0;
+    bool clipped=false;
     void painted(Time start,Time end){
         if(nPaint<desktop.size())desktop[nPaint++]={start,end};
+        else clipped=true;
     }
     double paintOverlap(Time start,Time end) const{
         double ms=0;
@@ -69,7 +75,6 @@ struct Timing {
         }
         return ms;
     }
-#endif
     c2::Clock::time_point posted,received,handled,drawing;
     double worst=0,queue=0,input=0,waiting=0,draw=0;
     int key=0,worstKey=0,sequence=0;
@@ -101,6 +106,7 @@ struct Timing {
         if(elapsed(posted,now)>worst && handled>=received && drawing>=handled){
             worst=elapsed(posted,now);worstKey=key;
             worstAttempts=entry;
+            slowSpan={posted,received,handled,drawing};
             queue=elapsed(posted,received);input=elapsed(received,handled);
             waiting=elapsed(handled,drawing);draw=elapsed(drawing,now);
         }
@@ -151,6 +157,16 @@ struct Timing {
         perf::metric("launch_return_ms",0,since(launched));
         perf::metric("first_turn_ms",0,firstTurn==Time{}?-1.:since(firstTurn));
 #endif
+        perf::require(!clipped,"incomplete desktop paint timings");
+        const auto first=early.front().front();
+        perf::metric("desktop_pre_ms",0,paintOverlap(start,first));
+        perf::metric("desktop_ms",0,paintOverlap(first,lastSubmission));
+        unsigned calls=0;
+        for(size_t i=0;i<nPaint;++i)
+            if(desktop[i].second>first && desktop[i].first<lastSubmission)++calls;
+        perf::metric("desktop_calls",0,calls);
+        perf::metric("phase_queue_paint_ms",0,paintOverlap(slowSpan[0],slowSpan[1]));
+        perf::metric("phase_waiting_paint_ms",0,paintOverlap(slowSpan[2],slowSpan[3]));
         perf::metric("empty_draws",0,emptyTotal);
         perf::metric("surface_misses",0,missTotal);
 #if defined(ALPHA_EARLY_METAL)
@@ -192,10 +208,8 @@ struct Timing {
             report(std::format("key{}",i+1),earlyAttempts[i]);
             perf::require(t.front()!=c2::Clock::time_point{} && std::is_sorted(t.begin(),t.end()),
                           "missing or unordered early key timestamps");
-#ifdef ALPHA_TRACE
             perf::metric(std::format("key{}_queue_paint_ms",i+1).c_str(),0,paintOverlap(t[0],t[1]));
             perf::metric(std::format("key{}_waiting_paint_ms",i+1).c_str(),0,paintOverlap(t[2],t[3]));
-#endif
             for(size_t j=0;j<4;++j){
                 double ms=std::chrono::duration<double,std::milli>(t[j+1]-t[j]).count();
                 perf::metric(std::format("key{}_{}_ms",i+1,phases[j]).c_str(),0,ms);
@@ -320,13 +334,11 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
     timing.hasPhoto=bool(frame);
     [super setPhoto:std::move(frame)];
 }
-#ifdef ALPHA_TRACE
 - (void)updateLayer {
     auto start=c2::Clock::now();
     [super updateLayer];
     timing.painted(start,c2::Clock::now());
 }
-#endif
 - (void)drawInMTKView:(MTKView*)view {
     timing.drawing=c2::Clock::now();
     timing.acquireBegin=timing.acquireEnd={};

@@ -122,6 +122,26 @@ int main()try{
     }
     std::cout<<"PASS bounded preview priority and desktop progress\n";
 
+    alpha::DesktopRefresh chrome;
+    check(chrome.request(start)==0,"first desktop paint delayed");
+    chrome.painted(start,60);
+    check(chrome.request(start+1ms)==15666666,"display interval");
+    for(int i=2;i<=16;++i)
+        check(chrome.request(start+i*1ms)==-1,"rearmed a pending paint");
+    check(chrome.fire() && !chrome.fire(),"missed or repeated desktop wake");
+    chrome.painted(start+17ms,120);
+    check(chrome.request(start+18ms)==7333333,"high refresh screen");
+    chrome.painted(start+20ms,120);
+    check(!chrome.fire(),"ordinary paint did not supersede the timer");
+    chrome.painted(start+30ms,0);
+    check(chrome.request(start+40ms)>0 && chrome.request(start+47ms)==0 &&
+          !chrome.fire(),"late timer lost priority or duplicated a paint");
+    chrome.painted(start+50ms,60);
+    check(chrome.request(start+51ms)>0,"missing new refresh");
+    chrome.painted(start+55ms,60);
+    check(chrome.request(start+56ms)==-1 && chrome.fire(),"lost latest request");
+    std::cout<<"PASS desktop refresh interval, supersession and progress on late callbacks\n";
+
     alpha::DisplayQueue display;
     check(display.idle() && !display.deferIfBusy(1),"first frame incorrectly deferred");
     display.submitted();
