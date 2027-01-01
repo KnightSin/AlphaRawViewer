@@ -274,10 +274,22 @@ void FrameCompletions::useProgress(id<MTLSharedEvent> event){
 
 bool FrameCompletions::deferIfBusy(uint64_t version){
     if(!resume_ || !display_->deferIfBusy(version+1))return false;
-    if(!encoded_ || armed_==encoded_)return true;
-    // Arm only once per command. The command's normal completion is always
-    // registered and can take the same ticket during notification setup.
-    const uint64_t sequence=armed_=encoded_;
+    if(!encoded_)return true;
+    // A pair can start with a solitary draw anywhere in a burst. Every
+    // onscreen command writes a signal, so we only need the previous one.
+    const uint64_t sequence=encoded_,threshold=sequence>1?sequence-1:1;
+    // A signal can precede this request, or the previous request's main
+    // queue listener may be late. Read once. Never spin or release readers.
+    if(progress_.signaledValue>=threshold){
+        if(!display_->takeProgress(sequence))return true;
+#ifdef ALPHA_TRACE
+        ++probe::immediate;
+#endif
+        return false;
+    }
+    // Arm once per submission. Its completion can still claim the ticket.
+    if(armed_==sequence)return true;
+    armed_=sequence;
     auto display=display_;
     auto resume=resume_;
 #ifdef ALPHA_TRACE
@@ -285,7 +297,7 @@ bool FrameCompletions::deferIfBusy(uint64_t version){
 #endif
     // A completed render pass immediately before this one is enough.
     // The callback still has to match the newest submission and ticket.
-    [progress_ notifyListener:listener_ atValue:threshold_ block:^(id<MTLSharedEvent>,uint64_t){
+    [progress_ notifyListener:listener_ atValue:threshold block:^(id<MTLSharedEvent>,uint64_t){
         const auto ticket=display->takeProgress(sequence);
         if(!ticket)return;
 #ifdef ALPHA_TRACE
@@ -303,12 +315,10 @@ void FrameCompletions::track(id<MTLCommandBuffer> command,bool onscreen,
     if(!readers && !display)return;
     if(readers)++(*readers);
     const auto sequence=display?display->submitted():0;
-    // Mark the first photo as well as overlapping passes. A second
-    // key often arrives with both the initial photo and key 1 in flight.
-    // Use the preceding signal only for adjacent passes on this queue.
-    if(display && progress_ && (sequence==1 || display->overlapping())){
+    // We cannot know yet whether the next key will overlap this pass.
+    // Mark the end of rendering even when the queue was previously idle.
+    if(display && progress_){
         [command encodeSignalEvent:progress_ value:sequence];
-        threshold_=encoded_ && encoded_+1==sequence?encoded_:sequence;
         encoded_=sequence;
 #ifdef ALPHA_TRACE
         ++probe::signals;

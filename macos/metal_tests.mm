@@ -137,6 +137,41 @@ static void checkCompletions(id<MTLDevice> device){
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
     CHECK(drained && pair.idle() && wakes==2 && readers->load()==0 && gate.signaledValue==2);
     std::cout<<"PASS preceding GPU signal resumes a full pair with both readers retained\n";
+    // A lone submission later in the burst must carry a signal too.
+    // Build a fresh pair after draining the first two completions.
+    auto fillCommand=^id<MTLCommandBuffer>{
+        auto cmd=[queue commandBuffer];
+        auto blit=[cmd blitCommandEncoder];
+        CHECK(cmd && blit);
+        [blit fillBuffer:scratch range:NSMakeRange(0,64) value:17];
+        [blit endEncoding];
+        return cmd;
+    };
+    auto later=fillCommand();
+    pair.track(later,true,readers);
+    [later commit];[later waitUntilCompleted];
+    CHECK(later.status==MTLCommandBufferStatusCompleted && gate.signaledValue==3 &&
+          pair.idle() && !readers->load());
+    auto front=fillCommand();
+    auto back=fillCommand();
+    pair.track(front,true,readers);
+    pair.track(back,true,readers);
+    // The already completed third signal must not unlock the new pair.
+    CHECK(pair.deferIfBusy(8));
+    gate.signaledValue=4;
+    // Do not service the main queue in between. A new draw should take
+    // the slot immediately, making the queued notification obsolete.
+    CHECK(!pair.deferIfBusy(9) && !pair.idle() && readers->load()==2);
+    CHECK(!pair.deferIfBusy(9) && wakes==2);
+    [front commit];[back commit];[back waitUntilCompleted];[front waitUntilCompleted];
+    drained=NO;
+    dispatch_async(dispatch_get_main_queue(),^{drained=YES;});
+    timeout=[NSDate dateWithTimeIntervalSinceNow:3];
+    while(!drained && [timeout timeIntervalSinceNow]>0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    CHECK(drained && gate.signaledValue==5 && pair.idle() && readers->load()==0 && wakes==2);
+    CHECK(front.status==MTLCommandBufferStatusCompleted && back.status==MTLCommandBufferStatusCompleted);
+    std::cout<<"PASS previous progress consumed inline before an armed listener without double delivery\n";
     std::cout<<"PASS Metal GPU signal, main-thread listener and delayed completion ownership\n";
 }
 #endif

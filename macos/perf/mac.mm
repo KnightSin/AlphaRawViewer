@@ -20,6 +20,7 @@ double initialMs=0,firstPhotoMs=0;
 struct Timing {
     using Time=c2::Clock::time_point;
     Time lastSubmission{},previousSubmit{};
+    Time appReady{},windowReady{},viewerReady{},openRequest{};
     std::array<double,perf::actions-1> gaps{};
     // All samples use the same steady clock. The sender observed the
     // submitted photo, waited for a target if necessary and then posted.
@@ -118,6 +119,10 @@ struct Timing {
             return std::chrono::duration<double,std::milli>(t-start).count();
         };
         perf::require(lastSubmission>=early.back().back(),"missing last submission");
+        perf::metric("app_ready_ms",0,since(appReady));
+        perf::metric("window_ready_ms",0,since(windowReady));
+        perf::metric("viewer_ready_ms",0,since(viewerReady));
+        perf::metric("open_request_ms",0,since(openRequest));
         perf::metric("first_post_gap_ms",0,since(early.front().front())-initial);
         perf::metric("last_submit_ms",0,since(lastSubmission));
         // Time *outside* a submitted key. Keep the original input clock
@@ -363,17 +368,20 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
 @end
 @implementation PerformanceApp
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
+    timing.appReady=c2::Clock::now();
     auto device=MTLCreateSystemDefaultDevice();
     perf::require(device!=nil,"no Metal device");
     auto rect=NSMakeRect(0,0,1366,768);
     _window=[[PerformanceWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled
                                                    backing:NSBackingStoreBuffered defer:NO];
     auto url=[NSURL fileURLWithPath:@(requested.c_str())];
+    timing.windowReady=c2::Clock::now();
 #ifdef ALPHA_OPENING_URL
     _viewer=[[PerformanceViewer alloc] initWithFrame:rect openingURL:url];
 #else
     _viewer=[[PerformanceViewer alloc] initWithFrame:rect];
 #endif
+    timing.viewerReady=c2::Clock::now();
     _window.contentView=_viewer;
     [_window makeFirstResponder:_viewer];
     [_window makeKeyAndOrderFront:nil];
@@ -381,6 +389,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
     auto size=_viewer.bounds.size;
     std::cout<<"Adapter "<<device.name.UTF8String<<" viewport "<<size.width<<" x "<<size.height
              <<" scale "<<_window.backingScaleFactor<<std::endl;
+    timing.openRequest=c2::Clock::now();
     [_viewer openURL:url];
 #ifdef ALPHA_TRACE
     timing.launched=c2::Clock::now();

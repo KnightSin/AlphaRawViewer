@@ -311,7 +311,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     dispatch_source_t _pressure;
     NSUInteger _generation,_presented;
 #if defined(__arm64__)
-    BOOL _drawPending,_drawDirect;
+    BOOL _drawPending,_drawDirect,_attachingOpening;
     NSUInteger _requestedDisplay;
     dispatch_source_t _detailTimer;
     alpha::DetailDeadline _detailDeadline;
@@ -572,6 +572,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     probe::stage.listening=probe::listening;
     probe::stage.signaled=probe::signaled;
     probe::stage.followed=probe::followed;
+    probe::stage.immediate=probe::immediate;
     if(!peer && probe::retry.ticket==_presented+1){
         probe::stage.busy=probe::retry.busy;
         probe::stage.dispatch=probe::retry.dispatch;
@@ -767,6 +768,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto old=_layout.canvas;
     _layout.apply(ui.layout,b.slots());
     if(!NSEqualRects(old,_layout.canvas))[self placeSurfaces];
+#if defined(__arm64__)
+    // Keep the viewport and visible filmstrip range up to date for decoding.
+    // Do not bind AppKit targets to transient selections that will be
+    // replaced before the caller returns to the event loop.
+    if(_attachingOpening || (_opening && !self.window))return;
+#endif
     ui.measure();
 
     // Give native controls exactly the hit regions used by the shared paint
@@ -1071,6 +1078,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     ++_generation;
     // Resetting a fresh browser would cancel the in-flight seed decode.
     if(!opening)_browser->reset(refresh);
+#if defined(__arm64__)
+    _attachingOpening=bool(opening);
+#endif
     _dragGrid=NO;[self arrange];
     _recentHistograms.clear();
     auto& model=_desktop->m;
@@ -1088,6 +1098,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         dispatch_async(dispatch_get_main_queue(),update);
     });
     for(auto update:ready)update();
+#if defined(__arm64__)
+    _attachingOpening=NO;
+    // Includes an empty prefix. Later batches use normal immediate binding.
+    [self updateButtons];
+#endif
     if(!_presented && _frame && _renderer && !_surface.hidden && self.window && !_browser->inGrid()){
         // The first preview is ready before AppKit has serviced any display request.
         [_surface draw];
@@ -2213,8 +2228,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         wait([&]{return !_scanning && b.count()==2 && _frame && (!_renderer || _presented);},
              "initial CR3 open never presented");
         if(b.current()->meta.brand()!=Brand::Canon || b.current()->path.filename()!="IMG_0483_craw.CR3" ||
-           _frame!=b.images.get(b.current(),_frame->quality).frame || _opening)
+           _frame!=b.images.get(b.current(),_frame->quality).frame || _opening || _attachingOpening)
             throw Problem("stale initial CR3 preview");
+        if(_desktop->m.frame!=_frame || _desktop->hits().empty() ||
+           (_desktop->layout.filters.valid() && _controls->search.hidden))
+            throw Problem("initial control binding missing after scan attachment");
+        std::cout<<"PASS first preview and shared controls bound after launch batches"<<std::endl;
         std::cout<<"PASS window startup CR3, completed scan and selected frame"<<std::endl;
 #endif
         [server.window setContentSize:NSMakeSize(1366,768)];[server arrange];

@@ -58,6 +58,10 @@ def capture(exe, roll, scratch, mode="nav"):
             or not 0 < summary["first_photo_ms"] <= summary["initial_ms"]
             or summary["elapsed_ms"] < sum(keys) - 0.001):
         raise ValueError("inconsistent timing or missing frame")
+    if "app_ready_ms" in summary and not (
+            0 <= summary["app_ready_ms"] <= summary["window_ready_ms"] <= summary["viewer_ready_ms"]
+            <= summary["open_request_ms"] <= summary["first_photo_ms"]):
+        raise ValueError("invalid launch milestones")
     if "first_post_gap_ms" in summary:
         first_post = summary["initial_ms"] + summary["first_post_gap_ms"]
         last = summary["last_submit_ms"]
@@ -280,6 +284,14 @@ def main():
                         raise ValueError("incomplete or unordered key trace")
                     folder = dest/label if trace_pair else dest
                     folder.mkdir(exist_ok=True)
+                    if "immediate" in trace[0]:
+                        prev = 0
+                        for record in trace[1:]:
+                            row = dict(zip(trace[0], record))
+                            direct = int(row["immediate"])
+                            if not prev <= direct <= int(row["signals"]) <= int(row["submitted"]):
+                                raise ValueError("invalid incremental progress receipt")
+                            prev = direct
                     with (folder/f"trace-{n+1}.csv").open("w", newline="") as t:
                         csv.writer(t).writerows(trace)
                     if (len(buffers) != 17 or

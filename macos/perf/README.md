@@ -26,6 +26,8 @@
 
 `[first]` 的 `open.csv` 按三种入口单独计时。测试进程直接打开图库中的第一份 NEF、第一份 CR3 或其目录，没有调用翻片用的 `Navigation` 构造函数预先检查目录。程序核对 36 个项目、打开的文件、相机和预览尺寸。文件复制及完整性验证在独立的测试准备阶段完成。各轮共用系统文件缓存，不能等同于重新启动电脑后的冷读取。
 
+测试驱动还记录启动过程中的四个时间戳。`app_ready_ms` 为进入 AppKit 启动完成回调，`window_ready_ms` 为窗口创建后即将初始化主视图，`viewer_ready_ms` 为主视图初始化完成，`open_request_ms` 为发起打开请求。四者均以原来的启动计时起点为零，单位为毫秒。三版仍以首张正确照片提交作为 `first_photo_ms` 的终点。
+
 `nav.csv` 保存每轮全部 140 个延迟。每轮 `key_p99` 为按耗时排序后第 139 个值，一次极端停顿可能不会改变它。`trials.csv` 保留 `second`、`third` 和两者较大值 `key23`，另按 50、100、250、500 毫秒分别记录严格超过阈值的按键数 `over50`、`over100`、`over250`、`over500`。每轮先取较大值，再计算跨轮中位数。`first` 是第一次按键，`first3` 是前三键中的最大耗时，`first3_over100` 为前三键中超过 100 毫秒的次数。`first3_wait_ms` 是前三次按键中最长的等待绘制时间。三版在同一个测试驱动中保存前三键的四段时间，所有按键完成后才输出 `key1_queue_ms`、`key1_input_ms`、`key1_waiting_ms`、`key1_draw_ms` 及第 2、3 键对应字段。分段使用主线程时间戳，和工作线程总耗时可有微小差异。
 
 三版的基准驱动在同一个 `MTKView.currentDrawable` 读取点前后读取单调时钟。只调用一次原有 getter，不替换系统方法，不添加 GPU 回调。对前三键和主线程最慢键，`key1_before_surface_ms`、`key1_surface_ms`、`key1_after_surface_ms` 把最终绘制入口至提交拆为获取缓冲前、获取缓冲、返回后至主图提交。相应前缀为 `key2`、`key3` 和 `phase`。驱动会核对三段之和。前段包含可能发生的纹理上传，若首次尝试上传后延迟重试，先前的上传耗时计在重试区间。获取缓冲耗时包含调用过程中线程被暂停的时间，不能直接推算 GPU 运行时长。这个读取点只在基准目标内计时。
@@ -77,7 +79,7 @@ Mac 还记录快速预览和全尺寸预览的解码启动次数，以及初始�
 
 正式计时、诊断和不限速三种模式都分开统计重试原因。`empty_draws` 是未取得照片时进入绘制的次数，`surface_misses` 是 `currentDrawable` 返回空值的次数。当前版另记 `busy_draws`（队列满而退出）和 `wake_draws`（通过主线程检查并尝试恢复）。两个固定基线缺少内部标记，对应字段记为 −1。每轮最慢按键 `phase_` 和前三键 `key1_` 至 `key3_` 分别记录 `empty`、`misses`、`missed_ms`、`busy`、`wakes`。`missed_ms` 只累计此前取不到显示缓冲的时间，已包含在 `retry_ms` 内。队列满次数不能单独说明等待发生在 GPU 执行、驱动回调还是主线程调度阶段。
 
-在 Apple Silicon 上，首次屏幕提交和有其他屏幕命令尚未完成的提交会在结束绘制编码后调用 [encodeSignalEvent](https://developer.apple.com/documentation/metal/mtlcommandbuffer/encodesignalevent%28_%3Avalue%3A%29)。只有实际需要等待时才注册[主队列通知](https://developer.apple.com/documentation/metal/mtlsharedevent/notify%28_%3Aatvalue%3Ablock%3A%29)。恰有两条命令等待回调，且这对命令仍为最新时，GPU 执行到信号点即可提前取得一次提交机会。连续两个命令都已编码信号时使用较早的信号，否则使用最新的信号。不会提前复用纹理，不会等待事件。独立诊断的 `signals`、`listening`、`signaled` 分别为写入信号、注册监听、共享事件先于 CPU 回调取走待绘制编号的累计次数。计数截至对应绘制入口。若由共享事件取走编号，`busy_ms` 包含事件送达主线程的耗时，`wake_gpu_ms` 与 `wake_lag_ms` 保持 −1。
+在 Apple Silicon 上，主图的每个屏幕命令都会在结束绘制编码后调用 [encodeSignalEvent](https://developer.apple.com/documentation/metal/mtlcommandbuffer/encodesignalevent%28_%3Avalue%3A%29)。只有实际需要等待时才注册[主队列通知](https://developer.apple.com/documentation/metal/mtlsharedevent/notify%28_%3Aatvalue%3Ablock%3A%29)。恰有两条命令等待回调，且这对命令仍为最新时，GPU 执行到信号点即可提前取得一次提交机会。使用较早一条命令的信号。若读取一次 [signaledValue](https://developer.apple.com/documentation/metal/mtlsharedevent/signaledvalue) 时该信号已到，直接在当前绘制入口取走待绘制编号，无需再投递到主线程。不会提前复用纹理，不会等待事件。`immediate` 统计这种直接恢复的次数。独立诊断的 `signals`、`listening`、`signaled` 分别为写入信号、注册监听、共享事件先于 CPU 回调取走待绘制编号的累计次数。计数截至对应绘制入口。若由共享事件取走编号，`busy_ms` 包含事件送达主线程的耗时，`wake_gpu_ms` 与 `wake_lag_ms` 保持 −1。
 
 当前版的独立诊断还记录触发重绘通知的最后一条命令。文件中的 `wake_gpu_ms` 表示该命令在 GPU 上的执行时间，包括登记等待之前可能已经执行的部分。`wake_lag_ms` 为 [GPU 结束时间](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpuendtime?language=objc) 到进入完成处理程序的时间，在回调入口读取 [CACurrentMediaTime](https://developer.apple.com/documentation/quartzcore/cacurrentmediatime%28%29)。无对应通知或驱动未返回有效时间时记为 −1。这些数值和已有等待时间相互重叠。没有额外的 GPU 等待、命令或轮询。正式测试仍关闭这些探针。
 
