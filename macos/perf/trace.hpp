@@ -3,12 +3,18 @@
 #include "core.hpp"
 #include <iostream>
 #include <atomic>
+#include <cstdlib>
+#include <string_view>
 // The diagnostic executable records input and encoding on the main thread.
 // Driver callbacks only publish timing values into fixed, process-lifetime cells.
 namespace probe {
 using namespace c2;
 using Time=Clock::time_point;
 #if defined(__arm64__)
+inline bool test(std::string_view name){
+    static const char* label=std::getenv("ALPHA_FIRST_TEST");
+    return label && std::string_view(label).find(name)!=std::string_view::npos;
+}
 inline Time warmupStart{};
 inline std::atomic<double> warmupDone{-1};
 #endif

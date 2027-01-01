@@ -514,6 +514,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #if defined(__arm64__)
     // Give one dirty single-photo layer a chance before the next window-wide
     // repaint. A newer submission, cancellation or a mode switch wins.
+#ifdef ALPHA_TRACE
+    if(probe::test("later") && _presented<4)return;
+#endif
     if(_drawPending || !self.window || !_renderer || !_frame || _frame->quality!=Quality::Fast ||
        _browser->inGrid() || _browser->split())return;
     _drawPending=YES;
@@ -812,8 +815,18 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     });
     for(auto update:ready)update();
     if(!_presented && _frame && _renderer && !_surface.hidden && self.window && !_browser->inGrid()){
-        // The first preview is ready before AppKit has serviced any display request.
+#if defined(ALPHA_TRACE) && defined(__arm64__)
+        if(probe::test("layer")){
+            [_surface.layer displayIfNeeded];
+            return;
+        }
+        if(probe::test("once"))_surface.needsDisplay=NO;
         [_surface draw];
+        if(probe::test("flush"))[CATransaction flush];
+        if(!_presented)_surface.needsDisplay=YES;
+#else
+        [_surface draw];
+#endif
     }
 }
 - (void)scanPath:(fs::path)path {
