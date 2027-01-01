@@ -131,7 +131,7 @@ int main() {
                 fast->pixels.insert(fast->pixels.end(),{uint8_t(91*x+17*y),uint8_t(x*3+y*11),
                     uint8_t((x/13+y/9)%2?255:0),255});
             full->pixels=fast->pixels;
-            alpha::Renderer reference(device);
+            alpha::Renderer fullChain(device);
             auto capture=[&](alpha::Renderer& r,const FramePtr& p,Box rect,const CubePtr& grade){
                 CHECK(r.draw(p,rect,target,nil,grade));
                 std::array<uint8_t,8*8*4> rgba{};
@@ -140,7 +140,7 @@ int main() {
                 return rgba;
             };
             auto match=[&](Box rect,const CubePtr& grade={}){
-                auto expected=capture(reference,full,rect,grade);
+                auto expected=capture(fullChain,full,rect,grade);
                 CHECK(capture(renderer,fast,rect,grade)==expected);
             };
             Box normal{-8,-6,24,18},small{1,1,5,4};
