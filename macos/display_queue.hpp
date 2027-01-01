@@ -33,6 +33,12 @@ public:
         previous_=now;
     }
     bool starting(Time now) const {return now<until_;}
+    // Once an established burst is past startup, let AppKit service the
+    // dirty view at a display opportunity rather than reclaiming a drawable
+    // from the compositor in the same turn that woke a preview.
+    bool useLayer(Time now,bool navigating,bool established) const {
+        return navigating && established && !starting(now);
+    }
     bool yieldToPhoto(bool ready){
         if(ready && state_==State::Available){
             state_=State::Waiting;

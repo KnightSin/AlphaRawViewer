@@ -112,6 +112,16 @@ def capture(exe, roll, scratch, mode="nav"):
         if (summary["paced_peak_ms"] > 16.66701 or summary["paced_over50"] or
                 (mode == "unpaced" and summary["paced_sum_ms"])):
             raise ValueError("invalid target interval")
+    if "gpu_listeners" in summary:
+        counts = [summary[k] for k in ("gpu_listeners", "gpu_event_tickets",
+                                       "gpu_inline_tickets", "driver_tickets")]
+        armed, events, immediate, driver = counts
+        if summary["busy_draws"] < 0:
+            if counts != [-1]*4:
+                raise ValueError("unexpected reference notification counts")
+        elif (not all(n >= 0 and n.is_integer() for n in counts)
+              or events > armed or max(armed, events+immediate, driver) > summary["submissions"]):
+            raise ValueError("invalid notification counts")
     if "surface_misses" in summary:
         markers = summary["busy_draws"] >= 0
         for prefix in ("key1", "key2", "key3", "phase"):

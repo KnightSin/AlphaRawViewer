@@ -1,4 +1,11 @@
 #pragma once
+#if defined(ALPHA_TRACE) || (defined(ALPHA_METAL_COUNTS) && defined(__arm64__))
+// Cumulative through the final submission. Increment on the main thread
+// only, with no timestamps, extra listeners or changes to command lifetime.
+namespace probe {
+inline int listening=0,signaled=0,immediate=0,driverTotal=0;
+}
+#endif
 #ifdef ALPHA_TRACE
 #include "core.hpp"
 #include <iostream>
@@ -22,7 +29,7 @@ struct Command {
 };
 inline std::array<Command,16> commands{};
 inline int issued=0,fallback=0,deferred=0,resumed=0,coalesced=0,prioritized=0,confirmed=0;
-inline int signals=0,listening=0,signaled=0,followed=0,immediate=0;
+inline int signals=0,followed=0;
 inline std::atomic<int> completed{0};
 // Only the main queue reads or changes this state. A driver completion
 // captures its own timestamp by value before enqueuing the numeric ticket.

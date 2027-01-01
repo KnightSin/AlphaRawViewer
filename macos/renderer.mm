@@ -282,7 +282,7 @@ bool FrameCompletions::deferIfBusy(uint64_t version){
     // queue listener may be late. Read once. Never spin or release readers.
     if(progress_.signaledValue>=threshold){
         if(!display_->takeProgress(sequence))return true;
-#ifdef ALPHA_TRACE
+#if defined(ALPHA_TRACE) || defined(ALPHA_METAL_COUNTS)
         ++probe::immediate;
 #endif
         return false;
@@ -292,7 +292,7 @@ bool FrameCompletions::deferIfBusy(uint64_t version){
     armed_=sequence;
     auto display=display_;
     auto resume=resume_;
-#ifdef ALPHA_TRACE
+#if defined(ALPHA_TRACE) || defined(ALPHA_METAL_COUNTS)
     ++probe::listening;
 #endif
     // A completed render pass immediately before this one is enough.
@@ -300,8 +300,10 @@ bool FrameCompletions::deferIfBusy(uint64_t version){
     [progress_ notifyListener:listener_ atValue:threshold block:^(id<MTLSharedEvent>,uint64_t){
         const auto ticket=display->takeProgress(sequence);
         if(!ticket)return;
-#ifdef ALPHA_TRACE
+#if defined(ALPHA_TRACE) || defined(ALPHA_METAL_COUNTS)
         ++probe::signaled;
+#endif
+#ifdef ALPHA_TRACE
         probe::retry.notify(ticket,Clock::now(),-1.,-1.);
 #endif
         resume(ticket-1);
@@ -345,6 +347,9 @@ void FrameCompletions::track(id<MTLCommandBuffer> command,bool onscreen,
             // The queue state may outlive the producer. A newer wake may
             // have superseded this ticket before the main queue ran.
             if(!display->takeReady(ticket))return;
+#ifdef ALPHA_METAL_COUNTS
+            ++probe::driverTotal;
+#endif
 #ifdef ALPHA_TRACE
             probe::retry.notify(ticket,completedAt,gpu,lag);
 #endif

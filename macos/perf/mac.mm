@@ -125,6 +125,15 @@ struct Timing {
         perf::metric("open_request_ms",0,since(openRequest));
         perf::metric("first_post_gap_ms",0,since(early.front().front())-initial);
         perf::metric("last_submit_ms",0,since(lastSubmission));
+#if defined(ALPHA_METAL_COUNTS) && defined(__arm64__)
+        perf::metric("gpu_listeners",0,probe::listening);
+        perf::metric("gpu_event_tickets",0,probe::signaled);
+        perf::metric("gpu_inline_tickets",0,probe::immediate);
+        perf::metric("driver_tickets",0,probe::driverTotal);
+#else
+        for(auto counter:{"gpu_listeners","gpu_event_tickets","gpu_inline_tickets","driver_tickets"})
+            perf::metric(counter,0,-1);
+#endif
         // Time *outside* a submitted key. Keep the original input clock
         // and cadence untouched. These intervals include any intended sleep.
         auto sorted=gaps;

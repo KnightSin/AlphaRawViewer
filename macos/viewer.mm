@@ -554,7 +554,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto r=v.rect();
     return {float(r.x*v.scale),float(r.y*v.scale),float(r.w*v.scale),float(r.h*v.scale)};
 }
-- (void)drawInMTKView:(MTKView*)view {
+- (void)renderSurface:(MTKView*)view {
     if(_closed || !_desktop || _browser->inGrid())return;
     bool peer=view==_peerSurface;
     auto& renderer=peer?_peerRenderer:_renderer;
@@ -666,6 +666,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #endif
     }
 }
+- (void)drawInMTKView:(MTKView*)view {
+    // AppKit can service more than one surface before its next outer
+    // autorelease pool. Drop the per-draw command objects at delegate exit.
+    @autoreleasepool { [self renderSurface:view]; }
+}
 #if defined(__arm64__)
 - (void)servicePreview:(NSUInteger)version retry:(BOOL)retry {
     [self flushPreview:version retry:retry];
@@ -685,9 +690,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #ifdef ALPHA_PERF
         if(retry)onPreviewWake();
 #endif
-        // Handle wake-ups and the start of a burst directly. During steady
-        // navigation the layer may have already drawn with the desktop.
-        // Consume its one dirty request rather than forcing a second draw.
+        // The command can finish well before WindowServer recycles its
+        // drawable. During steady navigation invalidate the layer once and
+        // release the main thread. Never drop an actual deferred request.
+        if(_paintOrder.useLayer(Clock::now(),_navigation.active(),_presented && !_scanning)){
+            _surface.needsDisplay=YES;
+            return;
+        }
+        // Give the first previews and recovery outside navigation a turn.
         if(retry || (_drawDirect && !_scanning && !_surface.inLiveResize &&
                      (self.window.occlusionState & NSWindowOcclusionStateVisible))){
             [_surface draw];
@@ -726,8 +736,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     // layer refresh for steady navigation, including the first display.
     if(self.window && _renderer && _frame && _frame->quality==Quality::Fast &&
        !_browser->inGrid() && !_browser->split()){
-        _drawDirect=_presented && !_scanning && _paintOrder.starting(Clock::now());
+        const auto now=Clock::now();
+        const bool established=_presented && !_scanning;
+        _drawDirect=established && _paintOrder.starting(now);
         if(!_drawDirect)_surface.needsDisplay=YES;
+        if(_paintOrder.useLayer(now,_navigation.active(),established))return;
         _requestedDisplay=_presented;
         if(_drawPending)return;
         _drawPending=YES;
@@ -772,7 +785,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     // Keep the viewport and visible filmstrip range up to date for decoding.
     // Do not bind AppKit targets to transient selections that will be
     // replaced before the caller returns to the event loop.
-    if(_attachingOpening || (_opening && !self.window))return;
+    // A pending launch URL replaces the welcome targets even when the
+    // window has just attached. Bind once to the actual opening state.
+    if(_attachingOpening || _opening)return;
 #endif
     ui.measure();
 

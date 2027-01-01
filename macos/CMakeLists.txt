@@ -166,3 +166,7 @@ endif()
 
 add_viewer_benchmark(viewer_trace "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_definitions(viewer_trace PRIVATE ALPHA_TRACE=1)
+# Main-thread counts only. Reference builds have no such notification paths.
+foreach(bench IN ITEMS viewer_perf viewer_trace)
+  target_compile_definitions(${bench} PRIVATE ALPHA_METAL_COUNTS=1)
+endforeach()

@@ -100,6 +100,8 @@ int main()try{
 
     alpha::PaintOrder paint;
     check(!paint.starting(start),"opening window priority");
+    check(!paint.useLayer(start,false,true) && !paint.useLayer(start,true,false),
+          "startup or non-navigation lost its immediate request");
     paint.step(start);
     check(paint.starting(start),"missing first key");
     for(int t=10;t<=2000;t+=10){
@@ -111,6 +113,10 @@ int main()try{
     check(!paint.starting(start+2149ms),"short pause reset the burst");
     paint.step(start+2299ms);
     check(paint.starting(start+2398ms) && !paint.starting(start+2399ms),"missing restart after idle");
+    check(!paint.useLayer(start+2398ms,true,true) && paint.useLayer(start+2399ms,true,true) &&
+          !paint.useLayer(start+2399ms,false,true) && !paint.useLayer(start+2399ms,true,false),
+          "wrong steady navigation delivery");
+    std::cout<<"PASS steady layer delivery after priority window, immediate first preview\n";
     check(!paint.yieldToPhoto(false) && !paint.restore(),"first paint postponed");
     check(paint.yieldToPhoto(true) && paint.restore() && !paint.restore(),"lost desktop repaint");
     check(!paint.yieldToPhoto(true),"continuous navigation starved the desktop");
