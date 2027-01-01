@@ -203,6 +203,24 @@ int main()try{
           "both paths claimed a ticket");
     check(display.takeReady(13) && !display.completed(second) && display.idle(),"fallback failed to drain");
     std::cout<<"PASS GPU progress, superseded signal, bounded credits and completion race\n";
+    check(!display.followIfBusy(14),"idle follow blocked display");
+    first=display.submitted();
+    check(display.followIfBusy(14) && display.followIfBusy(15),"missing optional notification");
+    check(!display.deferIfBusy(15),"optional notification blocked AppKit");
+    check(display.completed(first)==15 && display.takeReady(15) && !display.takeReady(15),
+          "one active command did not deliver latest request");
+    first=display.submitted();
+    check(display.followIfBusy(16),"could not follow command");
+    second=display.submitted();
+    check(!display.completed(first) && !display.completed(second) && !display.ready(16),
+          "layer was repainted after AppKit already submitted");
+    first=display.submitted();
+    second=display.submitted();
+    check(display.followIfBusy(17) && display.deferIfBusy(18) && display.followIfBusy(19),
+          "full queue did not accept the latest request");
+    check(display.takeProgress(second)==19 && !display.completed(first) && !display.completed(second)
+          && !display.ready(17) && display.idle(),"optional and required wake overlapped");
+    std::cout<<"PASS early completion for dirty layer, AppKit cancellation and one hard retry\n";
     for(int n=0;n<128;++n){
         display.submitted();
         display.submitted();

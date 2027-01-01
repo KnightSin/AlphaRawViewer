@@ -97,8 +97,13 @@ void prepareFirstRenderer(){
         @autoreleasepool {
             auto device=MTLCreateSystemDefaultDevice();
             if(device){
-                try {firstRenderer=std::make_unique<Renderer>(device);}
-                catch(const std::exception&){ /* Retry normally at view creation. */ }
+                try {
+                    auto renderer=std::make_unique<Renderer>(device);
+                    // The listener delivers on the main queue but needs no
+                    // window or view to be created alongside the pipeline.
+                    renderer->prepareProgress();
+                    firstRenderer=std::move(renderer);
+                }catch(const std::exception&){ /* Retry normally at view creation. */ }
             }
         }
     });
@@ -116,7 +121,9 @@ std::unique_ptr<Renderer> Renderer::forWindow(id<MTLDevice> device){
     prepareFirstRenderer();
     auto first=std::move(firstRenderer);
     if(first && first->device_==device)return first;
-    return std::make_unique<Renderer>(device);
+    auto next=std::make_unique<Renderer>(device);
+    next->prepareProgress();
+    return next;
 }
 #endif
 

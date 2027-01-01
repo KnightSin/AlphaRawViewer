@@ -96,6 +96,9 @@ class DisplayQueue final {
     uint64_t issued_{},progressed_{};
     std::atomic<uint64_t> confirmed_{0};
     uint64_t retry_{};
+    // The layer is already dirty. A new submission can satisfy this
+    // optional notification before the previous command completes.
+    std::atomic<uint64_t> follow_{0};
     // A freed slot can have a main-queue delivery already on its way.
     // Distinguish that short interval from waiting on the GPU itself.
     std::atomic<uint64_t> ready_{0};
@@ -105,7 +108,21 @@ public:
     bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
         return old==next && !idle();
     }
-    uint64_t submitted(){++active_;return ++issued_;}
+    uint64_t submitted(){
+        follow_.store(0);
+        ++active_;
+        return ++issued_;
+    }
+    // Only for a dirty fast preview. If AppKit draws first we don't need
+    // a wake. Otherwise, resume as soon as a pending pass completes.
+    bool followIfBusy(uint64_t ticket){
+        if(!ticket || idle())return false;
+        std::lock_guard guard(mutex_);
+        if(idle())return false;
+        if(retry_)retry_=ticket;
+        else follow_.store(ticket);
+        return true;
+    }
     bool takeDuplicate(const PreviewStamp& old,const PreviewStamp& next){
         if(!(old==next) || !idle())return false;
         auto number=issued_;
@@ -130,6 +147,7 @@ public:
         // At most two unfinished passes. Only the latest GPU signal can
         // provide a slot before a completion, and only for one new command.
         if(active<2 || (active==2 && progressed_==issued_))return false;
+        follow_.store(0);
         retry_=ticket;
         return true;
     }
@@ -140,6 +158,7 @@ public:
         // Keep the ticket until a retry can actually acquire a slot.
         if(--active_>=2)return 0;
         auto ticket=std::exchange(retry_,uint64_t{});
+        if(!ticket)ticket=follow_.exchange(0);
         if(ticket)ready_.store(ticket);
         return ticket;
     }

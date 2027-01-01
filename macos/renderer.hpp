@@ -30,6 +30,7 @@ public:
         return display_->takeDuplicate(old,next);
     }
     bool resumeReady(uint64_t version) const {return display_->ready(version+1);}
+    bool followIfBusy(uint64_t version){return resume_ && display_->followIfBusy(version+1);}
     bool deferIfBusy(uint64_t version);
     void track(id<MTLCommandBuffer> command, bool onscreen,
                std::shared_ptr<std::atomic<unsigned>> readers);
@@ -71,11 +72,10 @@ public:
     bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
         return completions_.pending(old,next);
     }
-    void setResume(void (^handler)(uint64_t)){
-        completions_.setResume(handler);
-        completions_.useProgress([device_ newSharedEvent]);
-    }
+    void prepareProgress(){completions_.useProgress([device_ newSharedEvent]);}
+    void setResume(void (^handler)(uint64_t)){completions_.setResume(handler);}
     bool idle() const {return completions_.idle();}
+    bool followIfBusy(uint64_t version){return completions_.followIfBusy(version);}
     bool takeDuplicate(const PreviewStamp& old,const PreviewStamp& next){
         return completions_.takeDuplicate(old,next);
     }

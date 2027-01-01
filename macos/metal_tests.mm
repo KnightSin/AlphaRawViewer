@@ -67,6 +67,34 @@ static void checkCompletions(id<MTLDevice> device){
     CHECK(!live.takeDuplicate(stamp,moved) && live.takeDuplicate(stamp,stamp));
     CHECK(!live.takeDuplicate(stamp,stamp) && wakes==1);
     std::cout<<"PASS Metal success permits one unchanged preview repeat without a wake\n";
+    auto single=[queue commandBuffer];
+    auto fillOne=[single blitCommandEncoder];
+    CHECK(single && fillOne);
+    [fillOne fillBuffer:scratch range:NSMakeRange(0,64) value:13];
+    [fillOne endEncoding];
+    __block uint64_t followed=0;
+    __block NSUInteger deliveries=0;
+    {
+        alpha::FrameCompletions optional;
+        optional.setResume(^(uint64_t ticket){
+            mainThread=[NSThread isMainThread];
+            ++deliveries;
+            followed=ticket;
+        });
+        CHECK(!optional.followIfBusy(20));
+        optional.track(single,true,readers);
+        CHECK(optional.followIfBusy(20) && optional.followIfBusy(21));
+        CHECK(!optional.deferIfBusy(21) && readers->load()==1);
+    }
+    [single commit];[single waitUntilCompleted];
+    timeout=[NSDate dateWithTimeIntervalSinceNow:3];
+    drained=NO;
+    dispatch_async(dispatch_get_main_queue(),^{drained=YES;});
+    while(!drained && [timeout timeIntervalSinceNow]>0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    CHECK(drained && mainThread && deliveries==1 && followed==21);
+    CHECK(single.status==MTLCommandBufferStatusCompleted && readers->load()==0);
+    std::cout<<"PASS Metal single completion resumes dirty layer after teardown\n";
     if(!progress){
         std::cout<<"PASS Metal completion fallback without shared events\n";
         return;

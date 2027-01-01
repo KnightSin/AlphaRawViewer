@@ -89,6 +89,20 @@ def capture(exe, roll, scratch, mode="nav"):
             tolerance = 0.00501 if prefix == "phase" else 0.00001
             if min(parts) < 0 or abs(sum(parts) - total) > tolerance:
                 raise ValueError(f"inconsistent drawable times for {prefix}")
+    if "surface_misses" in summary:
+        markers = summary["busy_draws"] >= 0
+        for prefix in ("key1", "key2", "key3", "phase"):
+            count, empty, misses, busy, wakes = [
+                summary[f"{prefix}_{s}"] for s in ("attempts", "empty", "misses", "busy", "wakes")]
+            if not all(v >= 0 and v.is_integer() for v in (count, empty, misses)):
+                raise ValueError("invalid draw counts")
+            if (markers and not all(v >= 0 and v.is_integer() for v in (busy, wakes))) or (
+                    not markers and (busy, wakes) != (-1, -1)):
+                raise ValueError("inconsistent preview completion markers")
+            failed = summary[f"{prefix}_missed_ms"]
+            if (empty+misses+max(0, busy) >= count or not 0 <= failed <= summary[f"{prefix}_retry_ms"]+0.00001
+                    or (not misses and failed)):
+                raise ValueError(f"inconsistent retries for {prefix}")
     return adapter, summary, keys, trace, buffers
 
 
@@ -250,7 +264,12 @@ def main():
                     with (folder/f"buffers-{n+1}.csv").open("w", newline="") as t:
                         csv.writer(t).writerows(buffers)
                     print("Worst phases", dict(zip(trace[0], trace[summary["slowest"]])))
-                print(label, n+1, {k: round(v, 2) for k, v in summary.items()}, flush=True)
+                # Keep the complete record in trials.csv. Print the main
+                # metrics and failure counters once per process.
+                shown = ("first_photo_ms", "first3", "key_p50", "key_p99", "key_p100", "slowest",
+                         "elapsed_ms", "over100", "empty_draws", "surface_misses", "busy_draws",
+                         "wake_draws", "phase_retry_ms", "phase_missed_ms")
+                print(label, n+1, {k: round(summary[k], 2) for k in shown if k in summary}, flush=True)
                 results[label].append(summary)
                 writer.writerow({"variant": label, "round": n+1, **summary})
                 points.writerow([label, n+1, *keys])

@@ -26,10 +26,23 @@ struct Timing {
     Time firstAttempt{};
     int attempts=0;
     Time acquireBegin{},acquireEnd{};
+    // The benchmark view sees each selected photo and each real getter
+    // result. Keep failed attempts distinct from the final acquisition.
+    bool hasPhoto=false;
+    struct Retries {
+        int empty=0,misses=0,busy=0,wakes=0;
+        double missedMs=0;
+        void missed(Time begin,Time end){
+            ++misses;
+            missedMs+=std::chrono::duration<double,std::milli>(end-begin).count();
+        }
+    } retries;
+    int busyTotal=0,wakeTotal=0,emptyTotal=0,missTotal=0;
     struct Attempts {
         int count{};
         double retryMs{};
         double beforeSurface{},surface{},afterSurface{};
+        Retries reasons{};
     };
     std::array<Attempts,3> earlyAttempts{};
     Attempts worstAttempts{};
@@ -67,7 +80,11 @@ struct Timing {
         previousSubmit=now;
         if(key==perf::actions)lastSubmission=now;
         Attempts entry{attempts,elapsed(firstAttempt,drawing),
-            elapsed(drawing,acquireBegin),elapsed(acquireBegin,acquireEnd),elapsed(acquireEnd,now)};
+            elapsed(drawing,acquireBegin),elapsed(acquireBegin,acquireEnd),elapsed(acquireEnd,now),retries};
+        busyTotal+=retries.busy;
+        wakeTotal+=retries.wakes;
+        emptyTotal+=retries.empty;
+        missTotal+=retries.misses;
         if(key>=1 && key<=int(early.size())){
             early[key-1]={posted,received,handled,drawing,now};
             earlyAttempts[key-1]=entry;
@@ -106,8 +123,32 @@ struct Timing {
         perf::metric("launch_return_ms",0,since(launched));
         perf::metric("first_turn_ms",0,firstTurn==Time{}?-1.:since(firstTurn));
 #endif
+        perf::metric("empty_draws",0,emptyTotal);
+        perf::metric("surface_misses",0,missTotal);
+#if defined(ALPHA_EARLY_METAL)
+        perf::metric("busy_draws",0,busyTotal);
+        perf::metric("wake_draws",0,wakeTotal);
+#else
+        // Pinned source trees have no internal busy/wake markers.
+        perf::metric("busy_draws",0,-1);
+        perf::metric("wake_draws",0,-1);
+#endif
         auto report=[](const std::string& label,Attempts a){
             perf::require(a.count>=1 && a.retryMs>=0,"missing draw attempt");
+            auto& r=a.reasons;
+            perf::require(r.empty+r.misses+r.busy<a.count &&
+                          r.missedMs>=0 && r.missedMs<=a.retryMs+0.00001,
+                          "inconsistent failed draw accounting");
+            perf::metric((label+"_empty").c_str(),0,r.empty);
+            perf::metric((label+"_misses").c_str(),0,r.misses);
+            perf::metric((label+"_missed_ms").c_str(),0,r.missedMs);
+#if defined(ALPHA_EARLY_METAL)
+            perf::metric((label+"_busy").c_str(),0,r.busy);
+            perf::metric((label+"_wakes").c_str(),0,r.wakes);
+#else
+            perf::metric((label+"_busy").c_str(),0,-1);
+            perf::metric((label+"_wakes").c_str(),0,-1);
+#endif
             perf::metric((label+"_attempts").c_str(),0,a.count);
             perf::metric((label+"_retry_ms").c_str(),0,a.retryMs);
             perf::require(a.beforeSurface>=0 && a.surface>=0 && a.afterSurface>=0,
@@ -134,6 +175,10 @@ struct Timing {
         }
     }
 } timing;
+#if defined(ALPHA_EARLY_METAL)
+void onDeferredPreview(){if(timing.key)++timing.retries.busy;}
+void onPreviewWake(){if(timing.key)++timing.retries.wakes;}
+#endif
 void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePtr& frame){
     static int submissions=0;
     if(!frame)return;
@@ -181,6 +226,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
             dispatch_async(dispatch_get_main_queue(),^{
                 timing.posted=posted;timing.received=c2::Clock::now();timing.key=++timing.sequence;
                 timing.attempts=0;
+                timing.retries={};
                 unichar c=forward?NSRightArrowFunctionKey:NSLeftArrowFunctionKey;
                 auto s=[NSString stringWithCharacters:&c length:1];
                 auto event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
@@ -226,6 +272,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
     timing.acquireBegin=c2::Clock::now();
     auto drawable=self.currentDrawable;
     timing.acquireEnd=c2::Clock::now();
+    if(!drawable && timing.key)timing.retries.missed(timing.acquireBegin,timing.acquireEnd);
     return drawable;
 }
 @end
@@ -238,6 +285,10 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
 @interface PerformanceViewer : ARViewer
 @end
 @implementation PerformanceViewer
+- (void)setPhoto:(c2::FramePtr)frame {
+    timing.hasPhoto=bool(frame);
+    [super setPhoto:std::move(frame)];
+}
 #ifdef ALPHA_TRACE
 - (void)updateLayer {
     auto start=c2::Clock::now();
@@ -249,6 +300,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
     timing.drawing=c2::Clock::now();
     timing.acquireBegin=timing.acquireEnd={};
     if(timing.key && ++timing.attempts==1)timing.firstAttempt=timing.drawing;
+    if(timing.key && !timing.hasPhoto)++timing.retries.empty;
 #ifdef ALPHA_TRACE
     probe::stage={timing.drawing};
 #endif

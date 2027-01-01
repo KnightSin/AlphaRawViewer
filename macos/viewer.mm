@@ -543,6 +543,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     probe::stage.signals=probe::signals;
     probe::stage.listening=probe::listening;
     probe::stage.signaled=probe::signaled;
+    probe::stage.followed=probe::followed;
     if(!peer && probe::retry.ticket==_presented+1){
         probe::stage.busy=probe::retry.busy;
         probe::stage.dispatch=probe::retry.dispatch;
@@ -589,8 +590,11 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #ifdef ALPHA_TRACE
         auto requested=Clock::now();
 #endif
-        // Two outstanding commands reserve the last slot for the compositor.
+        // Keep one slot for the compositor until a pass reports progress.
         if(renderer->deferIfBusy(_presented)){
+#ifdef ALPHA_PERF
+            onDeferredPreview();
+#endif
 #ifdef ALPHA_TRACE
             ++probe::deferred;
             probe::retry.request(_presented+1,requested);
@@ -649,6 +653,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #ifdef ALPHA_TRACE
         if(retry)++probe::resumed;
 #endif
+#ifdef ALPHA_PERF
+        if(retry)onPreviewWake();
+#endif
         // Handle wake-ups and the start of a burst directly. During steady
         // navigation the layer may have already drawn with the desktop.
         // Consume its one dirty request rather than forcing a second draw.
@@ -657,9 +664,19 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             [_surface draw];
         }else{
             if(_drawDirect)_surface.needsDisplay=YES;
-            // Steady navigation already invalidated the layer. When the GPU
-            // is occupied let AppKit service it rather than forcing a pass.
-            if(!_drawDirect && !_renderer->idle())return;
+            // AppKit can draw the dirty layer even with one active command.
+            // Also give that command's completion a chance to drive it. A
+            // regular submission first cancels this optional notification.
+#ifdef ALPHA_TRACE
+            auto requested=Clock::now();
+#endif
+            if(!_drawDirect && _renderer->followIfBusy(version)){
+#ifdef ALPHA_TRACE
+                ++probe::followed;
+                probe::retry.request(version+1,requested);
+#endif
+                return;
+            }
             [_surface.layer displayIfNeeded];
         }
     }
