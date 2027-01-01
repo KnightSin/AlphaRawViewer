@@ -100,8 +100,8 @@ int main()try{
 
     alpha::PaintOrder paint;
     check(!paint.starting(start),"opening window priority");
-    check(!paint.useLayer(start,false,true) && !paint.useLayer(start,true,false),
-          "startup or non-navigation lost its immediate request");
+    check(!paint.useLayer(start,false,1) && !paint.useLayer(start,true,0) &&
+          !paint.useLayer(start,true,1),"startup lost its immediate request");
     paint.step(start);
     check(paint.starting(start),"missing first key");
     for(int t=10;t<=2000;t+=10){
@@ -113,9 +113,15 @@ int main()try{
     check(!paint.starting(start+2149ms),"short pause reset the burst");
     paint.step(start+2299ms);
     check(paint.starting(start+2398ms) && !paint.starting(start+2399ms),"missing restart after idle");
-    check(!paint.useLayer(start+2398ms,true,true) && paint.useLayer(start+2399ms,true,true) &&
-          !paint.useLayer(start+2399ms,false,true) && !paint.useLayer(start+2399ms,true,false),
+    check(!paint.useLayer(start+2399ms,true,31),"idle GPU waited for another layer pass");
+    paint.blocked(31);
+    check(!paint.useLayer(start+2398ms,true,31) && paint.useLayer(start+2399ms,true,31) &&
+          !paint.useLayer(start+2399ms,false,31) && !paint.useLayer(start+2399ms,true,32),
           "wrong steady navigation delivery");
+    paint.blocked(32);
+    check(!paint.useLayer(start+2400ms,true,31) && paint.useLayer(start+2400ms,true,32),
+          "stale queue pressure affected a new submission");
+    std::cout<<"PASS only the congested ticket yields a compositor turn\n";
     std::cout<<"PASS steady layer delivery after priority window, immediate first preview\n";
     check(!paint.yieldToPhoto(false) && !paint.restore(),"first paint postponed");
     check(paint.yieldToPhoto(true) && paint.restore() && !paint.restore(),"lost desktop repaint");

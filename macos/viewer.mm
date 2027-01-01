@@ -621,6 +621,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #endif
         // Keep one slot for the compositor until a pass reports progress.
         if(renderer->deferIfBusy(_presented)){
+            _paintOrder.blocked(_presented+1);
 #ifdef ALPHA_PERF
             onDeferredPreview();
 #endif
@@ -690,11 +691,19 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #ifdef ALPHA_PERF
         if(retry)onPreviewWake();
 #endif
-        // The command can finish well before WindowServer recycles its
-        // drawable. During steady navigation invalidate the layer once and
-        // release the main thread. Never drop an actual deferred request.
-        if(_paintOrder.useLayer(Clock::now(),_navigation.active(),_presented && !_scanning)){
+        // After a full pair, the command can finish before WindowServer
+        // recycles its drawable. Keep this dirty until the next layer pass.
+        // An idle queue or one completed command need no such delay.
+        const auto now=Clock::now();
+        const bool moving=_presented && !_scanning && _navigation.active();
+        if(_paintOrder.useLayer(now,moving,version+1)){
             _surface.needsDisplay=YES;
+            return;
+        }
+        if(retry && moving && !_paintOrder.starting(now)){
+            // A supplemental wake consumes the existing dirty layer.
+            // Do not force MTKView to draw and leave a duplicate pending.
+            [_surface.layer displayIfNeeded];
             return;
         }
         // Give the first previews and recovery outside navigation a turn.
@@ -740,7 +749,6 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         const bool established=_presented && !_scanning;
         _drawDirect=established && _paintOrder.starting(now);
         if(!_drawDirect)_surface.needsDisplay=YES;
-        if(_paintOrder.useLayer(now,_navigation.active(),established))return;
         _requestedDisplay=_presented;
         if(_drawPending)return;
         _drawPending=YES;

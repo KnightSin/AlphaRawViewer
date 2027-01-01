@@ -23,6 +23,7 @@ class PaintOrder final {
     State state_=State::Available;
     using Time=std::chrono::steady_clock::time_point;
     Time previous_{},until_{};
+    uint64_t blocked_{};
 public:
     // A burst is a short change of pace after the user starts moving.
     // Once navigation is steady, keep chrome and photo updates together.
@@ -33,11 +34,12 @@ public:
         previous_=now;
     }
     bool starting(Time now) const {return now<until_;}
-    // Once an established burst is past startup, let AppKit service the
-    // dirty view at a display opportunity rather than reclaiming a drawable
-    // from the compositor in the same turn that woke a preview.
-    bool useLayer(Time now,bool navigating,bool established) const {
-        return navigating && established && !starting(now);
+    // Only a full pair needs a compositor turn. A lone completion or
+    // an idle queue can consume the dirty layer now. Successful submission
+    // advances the ticket even if the next photo is requested immediately.
+    void blocked(uint64_t ticket){blocked_=ticket;}
+    bool useLayer(Time now,bool navigating,uint64_t ticket) const {
+        return navigating && ticket && ticket==blocked_ && !starting(now);
     }
     bool yieldToPhoto(bool ready){
         if(ready && state_==State::Available){
