@@ -64,6 +64,7 @@ class DesktopRefresh final {
     using Time=Clock::time_point;
     using Nanos=std::chrono::nanoseconds;
     Time due_{};
+    uint64_t selection_{};
     bool pending_{},armed_{};
 public:
     void painted(Time start,int fps){
@@ -72,8 +73,12 @@ public:
         pending_=false;
     }
     // 0 = invalidate now, -1 = already armed, positive = arm once.
-    int64_t request(Time now){
-        if(now>=due_){
+    int64_t request(Time now,uint64_t selection=0){
+        // The first update of a new selection must keep its labels and
+        // filmstrip in step. Merge later thumbnail or decode invalidations.
+        const bool changed=selection && selection!=selection_;
+        selection_=selection;
+        if(changed || now>=due_){
             pending_=false;
             return 0;
         }

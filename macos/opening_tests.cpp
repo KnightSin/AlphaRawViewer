@@ -152,6 +152,14 @@ int main()try{
     check(chrome.request(start+51ms)>0,"missing new refresh");
     chrome.painted(start+55ms,60);
     check(chrome.request(start+56ms)==-1 && chrome.fire(),"lost latest request");
+    chrome.painted(start+80ms,60);
+    check(chrome.request(start+81ms,70)==0 && chrome.request(start+82ms,70)>0,
+          "selection or repeated thumbnail refresh");
+    check(chrome.request(start+83ms,71)==0 && !chrome.fire(),
+          "new selection did not supersede pending thumbnail paint");
+    check(chrome.request(start+84ms,71)>0 && chrome.fire(),
+          "lost trailing refresh of selected photo");
+    std::cout<<"PASS first refresh per selection and trailing thumbnail update\n";
     std::cout<<"PASS desktop refresh interval, supersession and progress on late callbacks\n";
 
     alpha::DisplayQueue display;

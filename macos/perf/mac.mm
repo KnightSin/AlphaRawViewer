@@ -37,7 +37,18 @@ struct Timing {
     bool hasPhoto=false;
     struct Retries {
         int empty=0,misses=0,busy=0,wakes=0;
-        double missedMs=0;
+        double missedMs=0,wakeMs=-1,afterWakeMs=-1;
+        Time blocked{},resumed{};
+        void defer(){
+            if(++busy==1)blocked=c2::Clock::now();
+        }
+        void wake(){
+            ++wakes;
+            if(busy && wakeMs<0){
+                resumed=c2::Clock::now();
+                wakeMs=std::chrono::duration<double,std::milli>(resumed-blocked).count();
+            }
+        }
         void missed(Time begin,Time end){
             ++misses;
             missedMs+=std::chrono::duration<double,std::milli>(end-begin).count();
@@ -94,6 +105,7 @@ struct Timing {
         }
         previousSubmit=now;
         if(key==perf::actions)lastSubmission=now;
+        if(retries.wakeMs>=0)retries.afterWakeMs=elapsed(retries.resumed,drawing);
         Attempts entry{attempts,elapsed(firstAttempt,drawing),
             elapsed(drawing,acquireBegin),elapsed(acquireBegin,acquireEnd),elapsed(acquireEnd,now),retries};
         busyTotal+=retries.busy;
@@ -207,6 +219,11 @@ struct Timing {
             perf::metric((label+"_busy").c_str(),0,-1);
             perf::metric((label+"_wakes").c_str(),0,-1);
 #endif
+            perf::require((r.wakeMs==-1 && r.afterWakeMs==-1) ||
+                          (r.busy && r.wakes && r.wakeMs>=0 && r.afterWakeMs>=0 &&
+                           r.wakeMs+r.afterWakeMs<=a.retryMs+.00001),"invalid recovery time");
+            perf::metric((label+"_after_wake_ms").c_str(),0,r.afterWakeMs);
+            perf::metric((label+"_wake_ms").c_str(),0,r.wakeMs);
             perf::metric((label+"_attempts").c_str(),0,a.count);
             perf::metric((label+"_retry_ms").c_str(),0,a.retryMs);
             perf::require(a.beforeSurface>=0 && a.surface>=0 && a.afterSurface>=0,
@@ -232,8 +249,8 @@ struct Timing {
     }
 } timing;
 #if defined(ALPHA_EARLY_METAL)
-void onDeferredPreview(){if(timing.key)++timing.retries.busy;}
-void onPreviewWake(){if(timing.key)++timing.retries.wakes;}
+void onDeferredPreview(){if(timing.key)timing.retries.defer();}
+void onPreviewWake(){if(timing.key)timing.retries.wake();}
 #endif
 void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePtr& frame){
     static int submissions=0;

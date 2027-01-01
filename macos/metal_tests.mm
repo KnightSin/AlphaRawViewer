@@ -172,6 +172,31 @@ static void checkCompletions(id<MTLDevice> device){
     CHECK(drained && gate.signaledValue==5 && pair.idle() && readers->load()==0 && wakes==2);
     CHECK(front.status==MTLCommandBufferStatusCompleted && back.status==MTLCommandBufferStatusCompleted);
     std::cout<<"PASS previous progress consumed inline before an armed listener without double delivery\n";
+    // The previous signal cannot cross an unmarked steady frame. Force
+    // a new pair before committing either member, and verify that even
+    // the first member completing does not fabricate a GPU event.
+    auto ordinary=fillCommand();
+    pair.track(ordinary,true,readers,false);
+    [ordinary commit];[ordinary waitUntilCompleted];
+    CHECK(ordinary.status==MTLCommandBufferStatusCompleted && pair.idle() &&
+          gate.signaledValue==5 && !readers->load());
+    auto solo=fillCommand();
+    auto overlap=fillCommand();
+    pair.track(solo,true,readers,false);
+    pair.track(overlap,true,readers,false);
+    CHECK(pair.deferIfBusy(10) && readers->load()==2);
+    [solo commit];[solo waitUntilCompleted];
+    CHECK(solo.status==MTLCommandBufferStatusCompleted && gate.signaledValue==5 &&
+          readers->load()==1 && !pair.idle());
+    [overlap commit];[overlap waitUntilCompleted];
+    CHECK(overlap.status==MTLCommandBufferStatusCompleted && gate.signaledValue==8);
+    drained=NO;
+    dispatch_async(dispatch_get_main_queue(),^{drained=YES;});
+    timeout=[NSDate dateWithTimeIntervalSinceNow:3];
+    while(!drained && [timeout timeIntervalSinceNow]>0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    CHECK(drained && mainThread && version==10 && wakes==3 && pair.idle() && !readers->load());
+    std::cout<<"PASS steady single skips the event, next overlap signals without stale credit\n";
     std::cout<<"PASS Metal GPU signal, main-thread listener and delayed completion ownership\n";
 }
 #endif

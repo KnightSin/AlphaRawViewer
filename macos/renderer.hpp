@@ -18,7 +18,7 @@ class FrameCompletions final {
     void (^resume_)(uint64_t)=nil;
     id<MTLSharedEvent> progress_=nil;
     MTLSharedEventListener* listener_=nil;
-    uint64_t encoded_{},armed_{};
+    uint64_t encoded_{},threshold_{},armed_{};
 public:
     void setResume(void (^handler)(uint64_t)){resume_=[handler copy];}
     void useProgress(id<MTLSharedEvent> event);
@@ -33,7 +33,7 @@ public:
     bool followIfBusy(uint64_t version){return resume_ && display_->followIfBusy(version+1);}
     bool deferIfBusy(uint64_t version);
     void track(id<MTLCommandBuffer> command, bool onscreen,
-               std::shared_ptr<std::atomic<unsigned>> readers);
+               std::shared_ptr<std::atomic<unsigned>> readers,bool signalSingle=true);
 };
 #endif
 
@@ -83,7 +83,7 @@ public:
     bool deferIfBusy(uint64_t version){return completions_.deferIfBusy(version);}
 #endif
     bool draw(const c2::FramePtr& frame,c2::Box rect, id<MTLTexture> target,
-              id<CAMetalDrawable> drawable=nil,const c2::CubePtr& grade={});
+              id<CAMetalDrawable> drawable=nil,const c2::CubePtr& grade={},bool signalSingle=true);
     void clear(){trim();image_=nil;lookup_=nil;serial_=gradeSerial_=0;}
 };
 }

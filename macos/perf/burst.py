@@ -132,6 +132,11 @@ def capture(exe, roll, scratch, mode="nav"):
             if (markers and not all(v >= 0 and v.is_integer() for v in (busy, wakes))) or (
                     not markers and (busy, wakes) != (-1, -1)):
                 raise ValueError("inconsistent preview completion markers")
+            wake = summary.get(f"{prefix}_wake_ms", -1)
+            after = summary.get(f"{prefix}_after_wake_ms", -1)
+            if (wake, after) != (-1, -1) and not (busy > 0 and wakes > 0 and min(wake, after) >= 0
+                                                   and wake+after <= summary[f"{prefix}_retry_ms"]+.00001):
+                raise ValueError("invalid wake interval")
             failed = summary[f"{prefix}_missed_ms"]
             if (empty+misses+max(0, busy) >= count or not 0 <= failed <= summary[f"{prefix}_retry_ms"]+0.00001
                     or (not misses and failed)):

@@ -275,9 +275,9 @@ void FrameCompletions::useProgress(id<MTLSharedEvent> event){
 bool FrameCompletions::deferIfBusy(uint64_t version){
     if(!resume_ || !display_->deferIfBusy(version+1))return false;
     if(!encoded_)return true;
-    // A pair can start with a solitary draw anywhere in a burst. Every
-    // onscreen command writes a signal, so we only need the previous one.
-    const uint64_t sequence=encoded_,threshold=sequence>1?sequence-1:1;
+    // Use the preceding pass only when it actually carried a signal.
+    // A solitary steady pass may have skipped it altogether.
+    const uint64_t sequence=encoded_,threshold=threshold_;
     // A signal can precede this request, or the previous request's main
     // queue listener may be late. Read once. Never spin or release readers.
     if(progress_.signaledValue>=threshold){
@@ -295,8 +295,7 @@ bool FrameCompletions::deferIfBusy(uint64_t version){
 #if defined(ALPHA_TRACE) || defined(ALPHA_METAL_COUNTS)
     ++probe::listening;
 #endif
-    // A completed render pass immediately before this one is enough.
-    // The callback still has to match the newest submission and ticket.
+    // Both the newest submission and the current ticket must still match.
     [progress_ notifyListener:listener_ atValue:threshold block:^(id<MTLSharedEvent>,uint64_t){
         const auto ticket=display->takeProgress(sequence);
         if(!ticket)return;
@@ -312,19 +311,23 @@ bool FrameCompletions::deferIfBusy(uint64_t version){
 }
 
 void FrameCompletions::track(id<MTLCommandBuffer> command,bool onscreen,
-                             std::shared_ptr<std::atomic<unsigned>> readers){
+                             std::shared_ptr<std::atomic<unsigned>> readers,bool signalSingle){
     auto display=(onscreen && resume_)?display_:nullptr;
     if(!readers && !display)return;
     if(readers)++(*readers);
     const auto sequence=display?display->submitted():0;
-    // We cannot know yet whether the next key will overlap this pass.
-    // Mark the end of rendering even when the queue was previously idle.
+    // Prime even a solitary command at launch and the start of navigation.
+    // At steady speed avoid a GPU event on an uncontended frame. A later
+    // pair must never accept an older signal across this unmarked gap.
     if(display && progress_){
-        [command encodeSignalEvent:progress_ value:sequence];
-        encoded_=sequence;
+        if(signalSingle || display->overlapping()){
+            threshold_=encoded_ && encoded_+1==sequence?encoded_:sequence;
+            [command encodeSignalEvent:progress_ value:sequence];
+            encoded_=sequence;
 #ifdef ALPHA_TRACE
-        ++probe::signals;
+            ++probe::signals;
 #endif
+        }else encoded_=0;
     }
     auto resume=resume_;
     [command addCompletedHandler:^(id<MTLCommandBuffer> finished){
@@ -360,7 +363,7 @@ void FrameCompletions::track(id<MTLCommandBuffer> command,bool onscreen,
 #endif
 
 bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMetalDrawable> drawable,
-                    const CubePtr& grade) {
+                    const CubePtr& grade,[[maybe_unused]] bool signalSingle) {
     if(!target || (grade && !uploadGrade(*grade)))return false;
     auto cmd=[queue_ commandBuffer];
     if(!cmd)return false;
@@ -407,7 +410,7 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
         readers=slot.readers;
         break;
     }
-    completions_.track(cmd,drawable!=nil,std::move(readers));
+    completions_.track(cmd,drawable!=nil,std::move(readers),signalSingle);
 #endif
 #ifdef ALPHA_TRACE
     if(drawable){

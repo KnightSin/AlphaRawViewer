@@ -584,6 +584,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #endif
     auto bounds=[self drawableRect:peer];
     auto grade=_desktop->m.grade(peer);
+    bool signalSingle=true;
 #if defined(__arm64__)
     std::optional<alpha::PreviewStamp> stamp;
     if(!peer && !_browser->split() && frame->quality==Quality::Fast){
@@ -632,6 +633,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             return;
         }
     }
+    if(stamp && _navigation.active())signalSingle=_paintOrder.starting(Clock::now());
 #endif
     auto drawable=view.currentDrawable;
     PROBE_TIME(drawable);
@@ -645,7 +647,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #endif
         return;
     }
-    if(!renderer->draw(frame,bounds,drawable.texture,drawable,grade)){
+    if(!renderer->draw(frame,bounds,drawable.texture,drawable,grade,signalSingle)){
         renderer.reset();view.hidden=YES;
         if(peer)_peerFallback=image(frame,_desktop->m.grade(true));else _fallback=image(frame,_desktop->m.grade());
         self.needsDisplay=YES;
@@ -718,7 +720,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #ifdef ALPHA_TRACE
             auto requested=Clock::now();
 #endif
-            if(!_drawDirect && _renderer->followIfBusy(version)){
+            // Once navigation is steady, consume the pending layer now.
+            // A lone pass leaves space. A full pair registers its own retry.
+            if(!moving && !_drawDirect && _renderer->followIfBusy(version)){
 #ifdef ALPHA_TRACE
                 ++probe::followed;
                 probe::retry.request(version+1,requested);
@@ -937,7 +941,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
        !_browser->split() && !_browser->inGrid() && !_scanning && !self.inLiveResize &&
        !_snapshot && !_peerSnapshot && self.layer.contents && !_surface.hidden &&
        (self.window.occlusionState & NSWindowOcclusionStateVisible)){
-        auto delay=_desktopRefresh.request(Clock::now());
+        auto now=Clock::now();
+        auto delay=_desktopRefresh.request(now,_paintOrder.starting(now)?0:_generation);
         if(delay<0)return;
         if(delay>0){
             __weak ARViewer* weak=self;
