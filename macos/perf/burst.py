@@ -145,9 +145,7 @@ def main():
     probes = single or trace_pair
     variants = [("trace", current)] if single else [("baseline", Path(sys.argv[4])), ("optimized", current)]
     base = os.environ.get("ALPHA_BURST_BASE", "")
-    rounds = 8
-    if single:
-        variants = [(case,current) for case in ["trace","shader","mips","shader-once","once","later","shader-later","shader-layer","layer","shader-flush"]]
+    rounds = 6
     if trace_pair:
         rounds = 8
     elif not probes:
@@ -165,13 +163,7 @@ def main():
         points.writerow(["variant", "round", *[f"ms{i+1}" for i in range(140)]])
         writer = None
         for n in range(rounds):
-            order = variants
-            if single:
-                shift = (n // 2) % len(variants)
-                order = variants[shift:] + variants[:shift]
-            for label, exe in (order if n % 2 == 0 else reversed(order)):
-                if single:
-                    os.environ['ALPHA_FIRST_TEST'] = label
+            for label, exe in (variants if n % 2 == 0 else reversed(variants)):
                 adapter, summary, keys, trace, buffers = capture(exe, roll, scratch)
                 adapters.add(adapter)
                 if writer is None:

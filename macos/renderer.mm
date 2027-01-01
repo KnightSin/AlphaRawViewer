@@ -37,7 +37,7 @@ void require(id object,NSError* error) {
 // Start the first render pass while AppKit builds the window. The private
 // target never consumes a drawable or changes the selected photo. Resource
 // pressure can skip this pass without disabling the normal renderer.
-void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLRenderPipelineState> pipeline){
+void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue){
     auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:1 height:1 mipmapped:NO];
     desc.storageMode=MTLStorageModePrivate;
@@ -46,24 +46,6 @@ void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLRenderPip
     if(!target)return;
     auto command=[queue commandBuffer];
     if(!command)return;
-#ifdef ALPHA_TRACE
-    id<MTLTexture> source=nil;
-    if(probe::test("mips") || probe::test("shader")){
-        auto tile=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-            width:16 height:16 mipmapped:YES];
-        tile.storageMode=MTLStorageModeShared;
-        tile.usage=MTLTextureUsageShaderRead;
-        source=[device newTextureWithDescriptor:tile];
-        if(!source)return;
-        std::array<uint32_t,16*16> pixels{};
-        [source replaceRegion:MTLRegionMake2D(0,0,16,16) mipmapLevel:0
-                    withBytes:pixels.data() bytesPerRow:16*4];
-        auto blit=[command blitCommandEncoder];
-        if(!blit)return;
-        [blit generateMipmapsForTexture:source];
-        [blit endEncoding];
-    }
-#endif
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
     auto color=pass.colorAttachments[0];
     color.texture=target;
@@ -72,15 +54,6 @@ void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLRenderPip
     color.clearColor=MTLClearColorMake(9./255,11./255,14./255,1);
     auto encoder=[command renderCommandEncoderWithDescriptor:pass];
     if(!encoder)return;
-#ifdef ALPHA_TRACE
-    if(probe::test("shader")){
-        float bounds[]={0.f,0.f,1.f,1.f};
-        [encoder setRenderPipelineState:pipeline];
-        [encoder setVertexBytes:bounds length:sizeof(bounds) atIndex:0];
-        [encoder setFragmentTexture:source atIndex:0];
-        [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-    }
-#endif
     [encoder endEncoding];
 #ifdef ALPHA_TRACE
     auto start=c2::Clock::now();
@@ -110,7 +83,7 @@ Renderer::Renderer(id<MTLDevice> device):device_(device),queue_([device newComma
     // The comparison pane creates its own renderer later. Only the first
     // queue in the process needs the offscreen pass.
     static dispatch_once_t prepared;
-    dispatch_once(&prepared,^{prepareQueue(device_,queue_,pipeline_);});
+    dispatch_once(&prepared,^{prepareQueue(device_,queue_);});
 #endif
 }
 
