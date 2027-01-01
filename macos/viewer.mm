@@ -16,6 +16,30 @@ using namespace ui;
 namespace {
 enum Tool {Folder,File,Refresh,Grid,Single,Compare,Embedded,Raw,Fit,Actual,Minus,Plus,Pin,
            FocusTool,Film,Side,Full,Prev,Next,Welcome,Details,Swap,Promote,ShowOriginal,ShowJpeg,ToolCount};
+#if defined(__arm64__)
+// Selection starts work in the decoder and Metal after the key handler
+// returns. One activity covers the burst, never an idle window. The
+// system is still free to sleep. No latency-critical or display assertion.
+class NavigationActivity final {
+    id<NSObject> activity_=nil;
+public:
+    NavigationActivity()=default;
+    NavigationActivity(const NavigationActivity&)=delete;
+    NavigationActivity& operator=(const NavigationActivity&)=delete;
+    ~NavigationActivity(){finish();}
+    bool active() const {return activity_!=nil;}
+    void start(){
+        if(!activity_)activity_=[NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                              reason:@"Loading selected photo previews"];
+    }
+    void finish(){
+        if(!activity_)return;
+        [NSProcessInfo.processInfo endActivity:activity_];
+        activity_=nil;
+    }
+};
+#endif
 using Cmd=desktop::Command;
 int toolIndex(Cmd c){
     switch(c){
@@ -290,6 +314,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     NSUInteger _requestedDisplay;
     dispatch_source_t _detailTimer;
     alpha::DetailDeadline _detailDeadline;
+    NavigationActivity _navigation;
     alpha::PaintOrder _paintOrder;
     std::optional<alpha::PreviewStamp> _previewInFlight;
     Clock::time_point _repeatUntil;
@@ -449,6 +474,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _opening.reset();
     if(_pressure)dispatch_source_cancel(_pressure);
 #if defined(__arm64__)
+    _navigation.finish();
     if(_detailTimer)dispatch_source_cancel(_detailTimer);
     [NSNotificationCenter.defaultCenter removeObserver:self
         name:NSWindowDidChangeOcclusionStateNotification object:nil];
@@ -910,6 +936,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)serviceDetailTimer {
     if(_closed || !_detailTimer)return;
     auto remaining=_detailDeadline.next(_generation,Clock::now());
+    if(remaining<=0)_navigation.finish();
     if(remaining<0)return;
     if(remaining){
         dispatch_source_set_timer(_detailTimer,dispatch_time(DISPATCH_TIME_NOW,remaining*NSEC_PER_MSEC),
@@ -924,6 +951,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _beforeFocus.reset();
     if(_pan){_pan=NO;[NSCursor.arrowCursor set];}
     auto token=++_generation;
+#if defined(__arm64__)
+    if(_browser->inGrid() || _browser->split() || !_renderer)_navigation.finish();
+#endif
     if(_browser->split())[self placeSurfaces];
     if(_browser->inGrid()){[self updatePhoto];return;}
     // Don't start full-resolution jobs for the selection and its neighbours
@@ -988,6 +1018,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)openURL:(NSURL*)url {[self openURL:url refresh:NO];}
 - (void)openURL:(NSURL*)url refresh:(BOOL)refresh {
     if(!url.isFileURL || _closed || ![self mayLeave])return;
+#if defined(__arm64__)
+    _navigation.finish();
+#endif
     if(!refresh){_controls->search.stringValue=@"";_desktop->scroll(-10000);}
     _notice=nil;self.toolTip=nil;++_noticeVersion;
     _url=url.URLByStandardizingPath;
@@ -1192,7 +1225,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         [self changed];
     }else if(b.navigate(next,repeat)){
 #if defined(__arm64__)
-        if(!b.inGrid() && !b.split())_paintOrder.step(Clock::now());
+        if(!b.inGrid() && !b.split()){
+            _paintOrder.step(Clock::now());
+            if(_renderer && _detailTimer)_navigation.start();
+        }
 #endif
         [self changed];
     }
@@ -2163,6 +2199,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         // A run of cached selections must not starve the shared desktop,
         // even when the parent wants to paint before the preview callback.
         if(_renderer){
+            if(!_navigation.active())throw Problem("missing asynchronous navigation activity");
             auto last=_backingVersion;
             bool visible=(self.window.occlusionState & NSWindowOcclusionStateVisible)!=0;
             self.needsDisplay=YES;
@@ -2177,6 +2214,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
                 throw Problem("desktop changed selection during repaint");
             std::cout<<"PASS shared desktop repainted after 64 cached selections"
                      <<(visible?" (visible)":" (occluded)")<<std::endl;
+            wait([&]{return !_navigation.active();},"navigation activity survived idle");
+            std::cout<<"PASS navigation activity ended after preview burst"<<std::endl;
         }
 #endif
         auto point=NSMakePoint(NSMidX(_layout.canvas),NSMidY(_layout.canvas));

@@ -62,6 +62,9 @@ public:
     // Only the separate macOS saturation run opts out of pacing. Set once
     // before the input thread starts. Keep one confirmed photo per key.
     bool unpaced=false;
+    // The sender reads these on its own thread and posts the values by
+    // copy. Never change the deadline or the polling interval for timing.
+    Clock::time_point observed{},deadline{};
 #endif
     std::vector<PhotoPtr> expected;
     explicit Navigation(const fs::path& root){
@@ -89,6 +92,8 @@ public:
             for(int i=0;i<actions;++i){
                 if(stopped_.load())return;
 #ifdef __APPLE__
+                observed=Clock::now();
+                deadline=i && unpaced?observed:next;
                 if(!i || !unpaced)
 #endif
                     std::this_thread::sleep_until(next);

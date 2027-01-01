@@ -21,6 +21,11 @@ struct Timing {
     using Time=c2::Clock::time_point;
     Time lastSubmission{},previousSubmit{};
     std::array<double,perf::actions-1> gaps{};
+    // All samples use the same steady clock. The sender observed the
+    // submitted photo, waited for a target if necessary and then posted.
+    Time observed{},deadline{};
+    struct Interval {double ack{},paced{},late{};};
+    std::array<Interval,perf::actions-1> intervals{};
     // Reuse the draw entry timestamp. Distinguish waiting for a first
     // attempt from a retry in the same formal run, without Metal probes.
     Time firstAttempt{};
@@ -76,7 +81,11 @@ struct Timing {
         auto elapsed=[](auto start,auto end){
             return std::chrono::duration<double,std::milli>(end-start).count();
         };
-        if(key>1 && key<=perf::actions)gaps[key-2]=elapsed(previousSubmit,posted);
+        if(key>1 && key<=perf::actions){
+            gaps[key-2]=elapsed(previousSubmit,posted);
+            auto due=std::clamp(deadline,observed,posted);
+            intervals[key-2]={elapsed(previousSubmit,observed),elapsed(observed,due),elapsed(due,posted)};
+        }
         previousSubmit=now;
         if(key==perf::actions)lastSubmission=now;
         Attempts entry{attempts,elapsed(firstAttempt,drawing),
@@ -117,7 +126,26 @@ struct Timing {
         perf::metric("gap_p50_ms",0,sorted[sorted.size()/2]);
         perf::metric("gap_p99_ms",0,sorted[sorted.size()-2]);
         perf::metric("gap_peak_ms",0,sorted.back());
-        perf::metric("gap_after_key",0,int(std::max_element(gaps.begin(),gaps.end())-gaps.begin())+1);
+        auto at=std::max_element(gaps.begin(),gaps.end())-gaps.begin();
+        perf::metric("gap_after_key",0,int(at)+1);
+        auto reportGap=[&](const std::string& name,double Interval::*field){
+            double sum=0,peak=0;
+            int over=0;
+            for(auto &entry:intervals){
+                auto t=entry.*field;
+                perf::require(t>=0,"negative sender interval");
+                sum+=t;
+                peak=std::max(peak,t);
+                over+=t>50;
+            }
+            perf::metric((name+"_sum_ms").c_str(),0,sum);
+            perf::metric((name+"_peak_ms").c_str(),0,peak);
+            perf::metric((name+"_over50").c_str(),0,over);
+            perf::metric(("gap_"+name+"_ms").c_str(),0,intervals[at].*field);
+        };
+        reportGap("ack",&Interval::ack);
+        reportGap("paced",&Interval::paced);
+        reportGap("late",&Interval::late);
         perf::metric("gap_over50",0,longGaps);
 #ifdef ALPHA_TRACE
         perf::metric("launch_return_ms",0,since(launched));
@@ -223,7 +251,10 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
         initialMs=perf::ms(launch);
         trial->start([window](bool forward){
             auto posted=c2::Clock::now();
+            auto observed=trial->observed,deadline=trial->deadline;
             dispatch_async(dispatch_get_main_queue(),^{
+                timing.observed=observed;
+                timing.deadline=deadline;
                 timing.posted=posted;timing.received=c2::Clock::now();timing.key=++timing.sequence;
                 timing.attempts=0;
                 timing.retries={};

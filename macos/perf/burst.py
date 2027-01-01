@@ -89,6 +89,14 @@ def capture(exe, roll, scratch, mode="nav"):
             tolerance = 0.00501 if prefix == "phase" else 0.00001
             if min(parts) < 0 or abs(sum(parts) - total) > tolerance:
                 raise ValueError(f"inconsistent drawable times for {prefix}")
+    if "ack_sum_ms" in summary:
+        for label, total in (("{}_sum_ms", "gap_sum_ms"), ("gap_{}_ms", "gap_peak_ms")):
+            pieces = [summary[label.format(k)] for k in ("ack", "paced", "late")]
+            if min(pieces) < 0 or abs(sum(pieces)-summary[total]) > 0.00001:
+                raise ValueError("inconsistent sender intervals")
+        if (summary["paced_peak_ms"] > 16.66701 or summary["paced_over50"] or
+                (mode == "unpaced" and summary["paced_sum_ms"])):
+            raise ValueError("invalid target interval")
     if "surface_misses" in summary:
         markers = summary["busy_draws"] >= 0
         for prefix in ("key1", "key2", "key3", "phase"):

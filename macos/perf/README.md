@@ -40,6 +40,8 @@
 
 三版还共用原有的主线程提交与发键时间戳，检查 139 个相邻按键之间的间隔。每段从上一张正确主图提交算到下一键投递，含主动等待目标节拍、轮询及线程调度。`gap_sum_ms`、`gap_p50_ms`、`gap_p99_ms`、`gap_peak_ms` 分别为整轮间隔总和、中位数、第 138 小和最长的间隔。`gap_after_key` 是最长间隔前的按键序号，`gap_over50` 是超过 50 毫秒的间隔数。间隔均计入 `elapsed_ms`。由于主线程与发键线程的采样位置有别，间隔之和与整轮耗时减去全部按键耗时的结果可能稍有差异。测试不改变原有发键线程、节拍和等待实现。
 
+为了区分耗时发生在应答轮询还是定速等待，发键线程在等待目标节拍前多读一次单调时钟，并把时间戳和原目标时刻一起随事件传递。`ack_sum_ms` 是上一次主线程记录提交到发键线程看到应答的累计时间，包含正确性检查、轮询与调度。`paced_sum_ms` 是应答以后按原目标节拍还需等待的时间，以实际间隔为上限。`late_sum_ms` 是目标等待以外、应答后至实际投递的额外时间，可能包含休眠超时和线程调度。三项之和等于 `gap_sum_ms`。对应的 `*_peak_ms` 和 `*_over50` 给出各项最大值与超过 50 毫秒的次数。`gap_ack_ms`、`gap_paced_ms` 和 `gap_late_ms` 是最长间隔中三项各自的时间。不限速测试排除第一键前的间隔后，主动等待恒为零。
+
 使用 `[metal] [burst]` 时，所有正式对照结束后才在 `trace/` 运行六轮诊断。加上 `[first]` 或 `[pace]` 时，两版交替各跑八轮，分段记录分别在 `trace/baseline/` 和 `trace/optimized/`，汇总表和全部按键在 `trace/`。每轮的 `buffers-N.csv` 记录前 16 个屏幕绘制命令，包含首张和可能重复提交的首图。命令序号与方向键序号分别计数。`scheduled_ms` 和 `completed_ms` 分别从安排呈现前计到调度回调和完成回调。这两个数包含回调本身的调度等待。`gpu_ms` 为驱动报告的 [GPUEndTime](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpuendtime?language=objc) 与 [GPUStartTime](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpustarttime?language=objc) 之差。`presented_ms` 取自系统的 [presentedTime](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime?language=objc)，相对于同一帧安排呈现前的主机时间，0 表示系统没有给出有效的呈现时刻，无法由此判断实体屏幕上的丢帧情况。`callback_ms` 记录收到呈现回调的时刻相对提交前的耗时。没有获得对应时间时记为 −1。虚拟显示的回调无法代替实体屏幕测量。正式对照完全关闭这些探针。
 
 ## 工作负载
