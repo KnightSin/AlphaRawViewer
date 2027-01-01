@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <utility>
@@ -12,6 +13,43 @@ struct PreviewStamp final {
     double width,height;
     float x,y,w,h;
     bool operator==(const PreviewStamp&) const = default;
+};
+
+// Main-thread state only. Automatic detail follows a submitted preview. The
+// bounded fallback also covers hidden windows and failures to decode or draw.
+// A rearmed dispatch timer may still deliver an earlier event, so consult
+// both the current selection and the deadline before starting a full decode.
+class DetailDeadline final {
+    using Clock=std::chrono::steady_clock;
+    using Time=Clock::time_point;
+    using Millis=std::chrono::milliseconds;
+    uint64_t selection_{};
+    Time due_{};
+    Millis quiet_{};
+    bool waiting_=false;
+public:
+    void select(uint64_t selection,Time now,int quietMs,bool waitForPreview){
+        selection_=selection;
+        quiet_=Millis{quietMs};
+        waiting_=waitForPreview;
+        due_=now+(waiting_?Millis{600}:quiet_);
+    }
+    bool preview(uint64_t selection,Time now){
+        if(!selection || selection!=selection_ || !waiting_)return false;
+        waiting_=false;
+        if(now+quiet_>=due_)return false;
+        due_=now+quiet_;
+        return true;
+    }
+    // -1 ignores stale events, 0 starts detail exactly once. A positive
+    // value rearms the one-shot timer, rounding up to avoid early wakeups.
+    int next(uint64_t selection,Time now){
+        if(!selection || selection!=selection_)return -1;
+        if(now<due_)return int(std::chrono::ceil<Millis>(due_-now).count());
+        selection_=0;
+        waiting_=false;
+        return 0;
+    }
 };
 
 // One UI producer. Metal may complete an earlier command on another thread

@@ -61,6 +61,30 @@ int main()try{
     }
     check(sample.expired(),"retained abandoned launch");
     std::cout<<"PASS empty, early, partial, large and abandoned opens, 64 concurrent handoffs\n";
+    using namespace std::chrono_literals;
+    const auto start=std::chrono::steady_clock::time_point{};
+    alpha::DetailDeadline detail;
+    check(detail.next(1,start)<0,"unarmed detail timer");
+    detail.select(1,start,180,true);
+    check(detail.next(1,start+180ms)==420,"detail started behind a blocked preview");
+    check(detail.preview(1,start+250ms),"lost delayed preview");
+    check(!detail.preview(1,start+350ms),"duplicate draw postponed detail");
+    check(detail.next(1,start+429ms+500us)==1,"rounded down the final quiet interval");
+    check(detail.next(1,start+430ms)==0 && detail.next(1,start+431ms)<0,"repeat detail request");
+    detail.select(2,start,180,true);
+    detail.select(3,start+100ms,70,true);
+    check(!detail.preview(2,start+120ms) && detail.next(2,start+600ms)<0,"stale selection");
+    check(detail.preview(3,start+150ms) && detail.next(3,start+180ms)==40,
+          "old timer promoted current frame");
+    check(detail.next(3,start+220ms)==0,"missing automatic detail");
+    detail.select(4,start,180,true);
+    check(!detail.preview(4,start+570ms) && detail.next(4,start+600ms)==0,"unbounded late display");
+    detail.select(5,start,70,true);
+    check(detail.next(5,start+600ms)==0,"missing display fallback");
+    detail.select(6,start,70,false);
+    check(!detail.preview(6,start+50ms) && detail.next(6,start+70ms)==0,"delayed existing preview");
+    std::cout<<"PASS detail follows the first submitted preview, cancellation, quiet time and fallback\n";
+
     alpha::DisplayQueue display;
     check(display.idle() && !display.deferIfBusy(1),"first frame incorrectly deferred");
     display.submitted();

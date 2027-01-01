@@ -217,6 +217,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)updatePhoto;
 #if defined(__arm64__)
 - (void)flushPreview:(NSUInteger)version retry:(BOOL)retry;
+- (void)serviceDetailTimer;
 #endif
 - (void)drawDesktop:(NSRect)dirty;
 - (void)decodeReady;
@@ -285,6 +286,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #if defined(__arm64__)
     BOOL _drawPending;
     NSUInteger _requestedDisplay;
+    dispatch_source_t _detailTimer;
+    alpha::DetailDeadline _detailDeadline;
     std::optional<alpha::PreviewStamp> _previewInFlight;
 #endif
     Clock::time_point _lastSelection;
@@ -334,6 +337,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         });
     });
 #if defined(__arm64__)
+    _detailTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
+    if(_detailTimer){
+        dispatch_source_set_event_handler(_detailTimer,^{[weak serviceDetailTimer];});
+        dispatch_source_set_timer(_detailTimer,DISPATCH_TIME_FOREVER,DISPATCH_TIME_FOREVER,0);
+        dispatch_resume(_detailTimer);
+    }
     if(request.isFileURL){
         _openingPath=fs::path(request.URLByStandardizingPath.fileSystemRepresentation);
         _opening=std::make_shared<alpha::OpeningQueue<dispatch_block_t>>();
@@ -435,6 +444,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(_cancel)*_cancel=true;
     _opening.reset();
     if(_pressure)dispatch_source_cancel(_pressure);
+#if defined(__arm64__)
+    if(_detailTimer)dispatch_source_cancel(_detailTimer);
+#endif
     _surface.delegate=nil;_peerSurface.delegate=nil;
     _backing.clear();
     _browser->images.stop();
@@ -504,6 +516,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(!peer && probe::retry.ticket==_presented+1){
         probe::stage.busy=probe::retry.busy;
         probe::stage.dispatch=probe::retry.dispatch;
+        probe::stage.wakeGpu=probe::retry.wakeGpu;
+        probe::stage.wakeLag=probe::retry.wakeLag;
     }
     probe::stage.submitted=probe::issued;
     probe::stage.finished=probe::completed.load();
@@ -566,6 +580,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(stamp && (drawable.texture.width!=stamp->width || drawable.texture.height!=stamp->height))
             stamp.reset();
         _previewInFlight=stamp;
+        if(_detailTimer && frame->quality==Quality::Fast &&
+           _detailDeadline.preview(_generation,Clock::now()))[self serviceDetailTimer];
 #endif
 #ifdef ALPHA_PERF
         onSubmit(self.window,*_browser,_scanning,_frame);
@@ -588,7 +604,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(retry || (version && !_scanning && !_surface.inLiveResize &&
                      (self.window.occlusionState & NSWindowOcclusionStateVisible))){
             [_surface draw];
-        }else [_surface.layer displayIfNeeded];
+        }else{
+            _surface.needsDisplay=YES;
+            [_surface.layer displayIfNeeded];
+        }
     }
 }
 #endif
@@ -602,23 +621,27 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _fallback=_renderer?nil:image(_frame,_desktop->m.grade());
     _surface.hidden=!_frame || !_renderer || _browser->inGrid();
     if(!_frame && _renderer)_renderer->clear();
-    _surface.needsDisplay=YES;
 #if defined(__arm64__)
-    // Give one dirty single-photo layer a chance before the next window-wide
-    // repaint. A newer submission, cancellation or a mode switch wins.
-    if(!self.window || !_renderer || !_frame || _frame->quality!=Quality::Fast ||
-       _browser->inGrid() || _browser->split())return;
-    _requestedDisplay=_presented;
-    if(_drawPending)return;
-    _drawPending=YES;
-    __weak ARViewer* owner=self;
-    dispatch_async(dispatch_get_main_queue(),^{
-        ARViewer* v=owner;
-        if(!v)return;
-        v->_drawPending=NO;
-        [v flushPreview:v->_requestedDisplay retry:NO];
-    });
+    // Queue a single draw request, not both a manual pass and a second
+    // AppKit invalidation for every ready frame. Keep normal invalidation
+    // for first display, layout changes and non-preview rendering.
+    if(self.window && _renderer && _frame && _frame->quality==Quality::Fast &&
+       !_browser->inGrid() && !_browser->split()){
+        if(!_presented || _scanning)_surface.needsDisplay=YES;
+        _requestedDisplay=_presented;
+        if(_drawPending)return;
+        _drawPending=YES;
+        __weak ARViewer* owner=self;
+        dispatch_async(dispatch_get_main_queue(),^{
+            ARViewer* v=owner;
+            if(!v)return;
+            v->_drawPending=NO;
+            [v flushPreview:v->_requestedDisplay retry:NO];
+        });
+        return;
+    }
 #endif
+    _surface.needsDisplay=YES;
 }
 - (void)syncStatus {
     auto& model=_desktop->m;
@@ -812,6 +835,20 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     [self updateButtons];
     self.needsDisplay=YES;
 }
+#if defined(__arm64__)
+- (void)serviceDetailTimer {
+    if(_closed || !_detailTimer)return;
+    auto remaining=_detailDeadline.next(_generation,Clock::now());
+    if(remaining<0)return;
+    if(remaining){
+        dispatch_source_set_timer(_detailTimer,dispatch_time(DISPATCH_TIME_NOW,remaining*NSEC_PER_MSEC),
+                                  DISPATCH_TIME_FOREVER,NSEC_PER_MSEC);
+        return;
+    }
+    _browser->detail(true);
+    [self decodeReady];
+}
+#endif
 - (void)changed {
     _beforeFocus.reset();
     if(_pan){_pan=NO;[NSCursor.arrowCursor set];}
@@ -826,12 +863,25 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _lastSelection=now;
     [self updatePhoto];
     __weak ARViewer* weak=self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-        ARViewer* viewer=weak;
-        if(!viewer || viewer->_closed || token!=viewer->_generation)return;
-        viewer->_browser->detail(true);
-        [viewer decodeReady];
-    });
+#if defined(__arm64__)
+    if(_detailTimer){
+        // Time spent waiting for the fast frame is not idle viewing time.
+        // Leave explicit zoom, comparison and manual development unchanged.
+        bool pending=_renderer && !_browser->split() && _browser->current() &&
+            _browser->view.zoom<=0 && !_browser->wantsRaw() && !_problem.length &&
+            (!_frame || (_frame->quality==Quality::Fast && !_previewInFlight));
+        _detailDeadline.select(token,Clock::now(),delay,pending);
+        [self serviceDetailTimer];
+    }else
+#endif
+    {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            ARViewer* viewer=weak;
+            if(!viewer || viewer->_closed || token!=viewer->_generation)return;
+            viewer->_browser->detail(true);
+            [viewer decodeReady];
+        });
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC),dispatch_get_main_queue(),^{
         ARViewer* viewer=weak;
         if(viewer && viewer->_generation==token)[viewer trim];

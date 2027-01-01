@@ -226,17 +226,25 @@ void FrameCompletions::track(id<MTLCommandBuffer> command,bool onscreen,
     if(readers)++(*readers);
     if(display)display->submitted();
     auto resume=resume_;
-    [command addCompletedHandler:^(id<MTLCommandBuffer>){
+    [command addCompletedHandler:^(id<MTLCommandBuffer> finished){
+#ifdef ALPHA_TRACE
+        auto arrived=CACurrentMediaTime();
+#endif
         if(readers)--(*readers);
         if(!display)return;
         auto ticket=display->completed();
         if(!ticket)return;
 #ifdef ALPHA_TRACE
         auto completedAt=Clock::now();
+        // Only copy times for the command that released a pending redraw.
+        // The main queue must not keep a command buffer or drawable alive.
+        const auto start=finished.GPUStartTime,end=finished.GPUEndTime;
+        const double gpu=start>0 && end>=start?1000.*(end-start):-1.;
+        const double lag=end>0 && arrived>=end?1000.*(arrived-end):-1.;
 #endif
         dispatch_async(dispatch_get_main_queue(),^{
 #ifdef ALPHA_TRACE
-            probe::retry.notify(ticket,completedAt);
+            probe::retry.notify(ticket,completedAt,gpu,lag);
 #endif
             resume(ticket-1);
         });

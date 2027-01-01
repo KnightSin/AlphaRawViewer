@@ -65,3 +65,7 @@ Mac 还记录快速预览和全尺寸预览的解码启动次数，以及初始�
 [Apple Silicon 首次翻片停顿复测](../../docs/benchmarks/macos-metal-startup/README.md) · [Windows 3.2.0 与首次 macOS 优化对照](../../docs/benchmarks/macos-3.2.0/README.md)
 
 在 `[pace]` 的 Metal 诊断中，`trace/baseline/` 仍是 `fedbf29` 的原始记录，`normal` 统计有未完成命令时留给常规图层刷新的次数。两个版本的 `deferred` 都统计绘制队列满时登记通知的次数。当前版 `trace/optimized/` 另存 `resumed`（通知通过主线程有效性检查后触发的重绘）和 `coalesced`（上一份相同预览仍在执行时合并的重复请求）。这些累计值在后续绘制开始时采样，多次登记可合并为一次通知，较新提交会使旧通知失效。`busy_ms` 是从预览像素上传后登记重绘到驱动完成处理程序取出编号的时间，`dispatch_ms` 是其后排到主线程通知入口的时间，单位均为毫秒。两项仅统计当前提交前同一编号已送达的通知，均包含在按键等待中，不能把它们加到总延迟上，也不能把 `busy_ms` 解释成 GPU 执行时间。正式测试中的按键时钟不会在重试时重置，仍然以正确照片的实际提交为终点。
+
+当前版的独立诊断还记录触发重绘通知的最后一条命令。文件中的 `wake_gpu_ms` 表示该命令在 GPU 上的执行时间，包括登记等待之前可能已经执行的部分。`wake_lag_ms` 为 [GPU 结束时间](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpuendtime?language=objc) 到进入完成处理程序的时间，在回调入口读取 [CACurrentMediaTime](https://developer.apple.com/documentation/quartzcore/cacurrentmediatime%28%29)。无对应通知或驱动未返回有效时间时记为 −1。这些数值和已有等待时间相互重叠。没有额外的 GPU 等待、命令或轮询。正式测试仍关闭这些探针。
+
+`full_starts` 是该次连翻进程中实际启动全尺寸解码的次数。它和进程峰值内存 `peak_mib` 可用来检查某轮停顿时是否启动了大图解码。仅凭同轮出现两者不能推断因果关系。
