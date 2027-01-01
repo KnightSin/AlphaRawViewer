@@ -39,7 +39,9 @@ public:
     void stage(const c2::FramePtr& frame);
     void trim();
 #if defined(__arm64__)
-    bool idle() const {return display_->idle();}
+    bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
+        return display_->pending(old,next);
+    }
     void setResume(Resume handler){resume_=[handler copy];}
     bool deferIfBusy(uint64_t version){return resume_ && display_->deferIfBusy(version+1);}
 #endif

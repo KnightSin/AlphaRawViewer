@@ -69,6 +69,31 @@ int main()try{
     check(display.deferIfBusy(3) && display.deferIfBusy(4),"missing deferral");
     check(display.completed()==4 && !display.idle(),"stale selection or missed retry");
     check(display.completed()==0 && display.idle(),"duplicate retry");
+    const alpha::PreviewStamp preview{17,2,1366,768,10,20,832,512};
+    check(!display.pending(preview,preview),"idle display suppressed a repaint");
+    display.submitted();
+    check(display.pending(preview,preview),"duplicate preview used a second slot");
+    auto moved=preview;
+    for(auto field:{&alpha::PreviewStamp::x,&alpha::PreviewStamp::y,
+                    &alpha::PreviewStamp::w,&alpha::PreviewStamp::h}){
+        moved=preview;
+        ++(moved.*field);
+        check(!display.pending(preview,moved),"lost pan or zoom");
+    }
+    moved=preview; ++moved.width;
+    check(!display.pending(preview,moved),"lost resize");
+    moved=preview; ++moved.height;
+    check(!display.pending(preview,moved),"lost scale change");
+    moved=preview; ++moved.grade;
+    check(!display.pending(preview,moved),"lost grading change");
+    moved=preview; ++moved.frame;
+    check(!display.pending(preview,moved) && !display.deferIfBusy(6),"blocked a ready preview");
+    display.submitted();
+    check(display.deferIfBusy(7),"failed to register a retry");
+    display.submitted(); // A detail pass bypassed the fast-preview limit.
+    check(display.completed()==0 && display.deferIfBusy(8),"retry ran with both slots full");
+    check(display.completed()==8 && display.completed()==0 && display.idle(),"retry was not coalesced");
+    std::cout<<"PASS pending preview identity, pan, zoom, grading and completion capacity\n";
     for(int n=0;n<128;++n){
         display.submitted();
         display.submitted();

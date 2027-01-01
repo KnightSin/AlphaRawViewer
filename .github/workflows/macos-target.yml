@@ -57,13 +57,13 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          ref: ${{ contains(github.event.head_commit.message, '[first]') && '31591490eda1c34c71264285dbeb6837267edafb' || contains(github.event.head_commit.message, '[metal]') && '88d86b531e79f43648cdf871559d2a29859131db' || contains(github.event.head_commit.message, '[ui]') && '2e4c824a820c4fa6b1dada6361e85327c505b874' || '05f487123b062128e1638b25c53e088d8ce76050' }}
+          ref: ${{ contains(github.event.head_commit.message, '[pace]') && 'fedbf293a73bd15baf3a2b49656cb9053f3f1bed' || contains(github.event.head_commit.message, '[first]') && '31591490eda1c34c71264285dbeb6837267edafb' || contains(github.event.head_commit.message, '[metal]') && '88d86b531e79f43648cdf871559d2a29859131db' || contains(github.event.head_commit.message, '[ui]') && '2e4c824a820c4fa6b1dada6361e85327c505b874' || '05f487123b062128e1638b25c53e088d8ce76050' }}
           path: perf-reference
           sparse-checkout: |
             macos
             src
       - name: Fetch the previous first-preview implementation
-        if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') && contains(github.event.head_commit.message, '[first]') && contains(github.event.head_commit.message, '[tail]') }}
+        if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') && (contains(github.event.head_commit.message, '[pace]') || (contains(github.event.head_commit.message, '[first]') && contains(github.event.head_commit.message, '[tail]'))) }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
@@ -136,7 +136,15 @@ jobs:
         if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') }}
         run: |
           export ALPHA_BURST_BASE="$(git -C perf-reference rev-parse HEAD)"
-          if [[ "${{ contains(github.event.head_commit.message, '[first]') }}" == true ]]; then
+          if [[ "${{ contains(github.event.head_commit.message, '[pace]') }}" == true ]]; then
+            export ALPHA_BURST_PRIOR="$(git -C perf-prior rev-parse HEAD)"
+            test "$ALPHA_BURST_BASE" = fedbf293a73bd15baf3a2b49656cb9053f3f1bed
+            test "$ALPHA_BURST_PRIOR" = d0af7ae36077a4ffb8cd15fc5600dde1b2e2083b
+            cmake --build build/mac --target viewer_perf viewer_ref viewer_prior --parallel 3
+            python3 macos/perf/burst.py "$RUNNER_TEMP/samples" burst build/mac/viewer_perf/AlphaBench \
+              build/mac/viewer_ref/AlphaBench build/mac/viewer_prior/AlphaBench --triple
+            exit 0
+          elif [[ "${{ contains(github.event.head_commit.message, '[first]') }}" == true ]]; then
             test "$ALPHA_BURST_BASE" = 31591490eda1c34c71264285dbeb6837267edafb
           elif [[ "${{ contains(github.event.head_commit.message, '[metal]') }}" == true ]]; then
             test "$ALPHA_BURST_BASE" = 88d86b531e79f43648cdf871559d2a29859131db
@@ -144,7 +152,7 @@ jobs:
           cmake --build build/mac --target viewer_perf viewer_ref --parallel 3
           python3 macos/perf/burst.py "$RUNNER_TEMP/samples" burst build/mac/viewer_perf/AlphaBench build/mac/viewer_ref/AlphaBench
       - name: Check the previous first-preview implementation on the same runner
-        if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') && contains(github.event.head_commit.message, '[first]') && contains(github.event.head_commit.message, '[tail]') }}
+        if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') && !contains(github.event.head_commit.message, '[pace]') && contains(github.event.head_commit.message, '[first]') && contains(github.event.head_commit.message, '[tail]') }}
         run: |
           export ALPHA_BURST_BASE="$(git -C perf-prior rev-parse HEAD)"
           test "$ALPHA_BURST_BASE" = d0af7ae36077a4ffb8cd15fc5600dde1b2e2083b
@@ -154,7 +162,7 @@ jobs:
       - name: Verify first Metal completions after uninstrumented pairs
         if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') && contains(github.event.head_commit.message, '[metal]') }}
         run: |
-          if [[ "${{ contains(github.event.head_commit.message, '[first]') }}" == true ]]; then
+          if [[ "${{ contains(github.event.head_commit.message, '[pace]') || contains(github.event.head_commit.message, '[first]') }}" == true ]]; then
             export ALPHA_BURST_BASE="$(git -C perf-reference rev-parse HEAD)"
             cmake --build build/mac --target viewer_trace viewer_trace_ref --parallel 3
             python3 macos/perf/burst.py "$RUNNER_TEMP/samples" burst/trace \

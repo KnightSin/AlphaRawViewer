@@ -215,6 +215,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)applyGrade:(int)look preset:(int)preset lut:(const CubePtr&)lut name:(const std::wstring&)name;
 - (void)arrange;
 - (void)updatePhoto;
+#if defined(__arm64__)
+- (void)flushPreview:(NSUInteger)version retry:(BOOL)retry;
+#endif
 - (void)drawDesktop:(NSRect)dirty;
 - (void)decodeReady;
 - (void)updateButtons;
@@ -281,6 +284,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     NSUInteger _generation,_presented;
 #if defined(__arm64__)
     BOOL _drawPending;
+    std::optional<alpha::PreviewStamp> _previewInFlight;
 #endif
     Clock::time_point _lastSelection;
     BOOL _sidebar,_film,_scanning,_pan,_closed;
@@ -350,11 +354,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             // One explicitly copied block per renderer. A completion only
             // passes an integer ticket, never an escaping stack callback.
             _renderer->setResume(^(uint64_t version){
-                ARViewer* v=weak;
-                if(!v || v->_closed || !v.window || v->_presented!=version ||
-                   !v->_renderer || !v->_frame || v->_surface.hidden || v->_browser->inGrid())return;
-                v->_surface.needsDisplay=YES;
-                [v->_surface.layer displayIfNeeded];
+                [weak flushPreview:version retry:YES];
             });
 #endif
             _surface=[self makeSurface:device];
@@ -471,7 +471,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _surface.needsDisplay=YES;_peerSurface.needsDisplay=YES;
     self.needsDisplay=YES;
 }
-- (void)viewDidMoveToWindow {[super viewDidMoveToWindow];[self arrange];}
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+#if defined(__arm64__)
+    _previewInFlight.reset();
+#endif
+    [self arrange];
+}
 - (void)viewDidChangeBackingProperties {[super viewDidChangeBackingProperties];[self arrange];}
 - (void)setFrameSize:(NSSize)size {[super setFrameSize:size];[self arrange];}
 - (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {view.needsDisplay=YES;}
@@ -490,14 +496,31 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     probe::stage.updates=_backingVersion;
     probe::stage.copies=probe::fallback;
     probe::stage.deferred=probe::deferred;
-    probe::stage.normal=probe::normal;
+    probe::stage.resumed=probe::resumed;
+    probe::stage.coalesced=probe::coalesced;
     probe::stage.submitted=probe::issued;
     probe::stage.finished=probe::completed.load();
 #endif
+    auto bounds=[self drawableRect:peer];
+    auto grade=_desktop->m.grade(peer);
 #if defined(__arm64__)
-    // Keep CPU upload outside the time we hold a drawable.
+    std::optional<alpha::PreviewStamp> stamp;
     if(!peer && !_browser->split() && frame->quality==Quality::Fast){
-        // Let the next completion invalidate the latest selection.
+        // A manual preview and AppKit's pending display can refer to exactly
+        // the same image. Do not spend a second slot on that pending preview.
+        // The first draw after scan completion must still be submitted.
+        if(!_scanning){
+            auto size=view.drawableSize;
+            stamp=alpha::PreviewStamp{frame->serial,grade?grade->serial:0,
+                size.width,size.height,bounds.x,bounds.y,bounds.w,bounds.h};
+            if(_previewInFlight && renderer->pending(*_previewInFlight,*stamp)){
+#ifdef ALPHA_TRACE
+                ++probe::coalesced;
+#endif
+                return;
+            }
+        }
+        // Two outstanding commands reserve the last slot for the compositor.
         if(renderer->deferIfBusy(_presented)){
 #ifdef ALPHA_TRACE
             ++probe::deferred;
@@ -512,21 +535,51 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #ifdef ALPHA_TRACE
     probe::stage.after=probe::completed.load();
 #endif
-    if(!drawable)return;
-    if(!renderer->draw(frame,[self drawableRect:peer],drawable.texture,drawable,_desktop->m.grade(peer))){
+    if(!drawable){
+#if defined(__arm64__)
+        if(stamp && !view.hidden && (self.window.occlusionState & NSWindowOcclusionStateVisible))
+            view.needsDisplay=YES;
+#endif
+        return;
+    }
+    if(!renderer->draw(frame,bounds,drawable.texture,drawable,grade)){
         renderer.reset();view.hidden=YES;
         if(peer)_peerFallback=image(frame,_desktop->m.grade(true));else _fallback=image(frame,_desktop->m.grade());
         self.needsDisplay=YES;
     }else if(peer)++_peerPresented;
     else {
         ++_presented;
+#if defined(__arm64__)
+        if(stamp && (drawable.texture.width!=stamp->width || drawable.texture.height!=stamp->height))
+            stamp.reset();
+        _previewInFlight=stamp;
+#endif
 #ifdef ALPHA_PERF
         onSubmit(self.window,*_browser,_scanning,_frame);
 #endif
     }
 }
+#if defined(__arm64__)
+- (void)flushPreview:(NSUInteger)version retry:(BOOL)retry {
+    if(_closed || _presented!=version || !self.window || !_renderer || !_frame ||
+       _frame->quality!=Quality::Fast || _surface.hidden || _browser->inGrid() || _browser->split())return;
+    // One command in flight leaves a slot for the next photo. Never wait
+    // for an idle GPU or an unrelated window-wide AppKit display pass.
+    @autoreleasepool {
+        if(retry){
+#ifdef ALPHA_TRACE
+            ++probe::resumed;
+#endif
+            [_surface draw];
+        }else [_surface.layer displayIfNeeded];
+    }
+}
+#endif
 - (void)setPhoto:(FramePtr)frame {
     if(_frame==frame)return;
+#if defined(__arm64__)
+    _previewInFlight.reset();
+#endif
     _frame=std::move(frame);
     _desktop->m.frame=_frame;
     _fallback=_renderer?nil:image(_frame,_desktop->m.grade());
@@ -545,17 +598,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         ARViewer* v=owner;
         if(!v)return;
         v->_drawPending=NO;
-        if(v->_closed || v->_presented!=version || !v.window || !v->_renderer || !v->_frame ||
-           v->_frame->quality!=Quality::Fast || v->_surface.hidden ||
-           v->_browser->inGrid() || v->_browser->split())return;
-        // With a command still running, let the normal dirty-layer pass run.
-        if(!v->_renderer->idle()){
-#ifdef ALPHA_TRACE
-            ++probe::normal;
-#endif
-            return;
-        }
-        @autoreleasepool {[v->_surface.layer displayIfNeeded];}
+        [v flushPreview:version retry:NO];
     });
 #endif
 }

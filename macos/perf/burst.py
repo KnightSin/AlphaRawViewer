@@ -13,6 +13,15 @@ import tempfile
 from run import navigation_roll, summarize
 
 
+# Balance all positions and all directed neighbours in each block of six.
+# For two executables retain the historical alternating AB/BA order.
+def order(variants, n):
+    if len(variants) == 3:
+        indices = ((0, 1, 2), (2, 1, 0), (1, 2, 0), (0, 2, 1), (2, 0, 1), (1, 0, 2))
+        return [variants[i] for i in indices[n % len(indices)]]
+    return variants if n % 2 == 0 else list(reversed(variants))
+
+
 def capture(exe, roll, scratch):
     result = subprocess.run([exe, "nav", roll, scratch], stdout=subprocess.PIPE,
                             text=True, timeout=90, check=True)
@@ -53,7 +62,8 @@ def capture(exe, roll, scratch):
     summary["initial_plus_burst_ms"] = summary["initial_ms"] + summary["elapsed_ms"]
     summary.update(over50=sum(k > 50 for k in keys), over100=sum(k > 100 for k in keys),
                    slowest=keys.index(max(keys))+1, first10=max(keys[:10]),
-                   second=keys[1], third=keys[2], key23=max(keys[1:3]),
+                   first=keys[0], second=keys[1], third=keys[2], key23=max(keys[1:3]), first3=max(keys[:3]),
+                   first3_over100=sum(k > 100 for k in keys[:3]),
                    over250=sum(k > 250 for k in keys), over500=sum(k > 500 for k in keys),
                    phase_key=int(phases[1]), queue_ms=float(phases[2]), input_ms=float(phases[3]),
                    waiting_ms=float(phases[4]), draw_ms=float(phases[5]))
@@ -71,7 +81,8 @@ def report_pair(rows, base):
              "", "| Median in ms | Reference | Current | Change | Lower in pairs |",
              "| --- | ---: | ---: | ---: | ---: |"]
     for key, title in [("first_photo_ms", "First correct photo"), ("initial_ms", "Scan complete and submitted"),
-                       ("second", "Key 2"), ("third", "Key 3"),
+                       ("first", "Key 1"), ("second", "Key 2"), ("third", "Key 3"),
+                       ("first3", "Slowest in first three"),
                        ("key23", "Slower of keys 2 and 3"), ("key_p50", "P50"), ("key_p95", "P95"),
                        ("key_p99", "P99"), ("key_p100", "Slowest key"), ("first10", "Slowest in first ten"),
                        ("elapsed_ms", "140 keys"), ("initial_plus_burst_ms", "Initial + 140 keys")]:
@@ -83,6 +94,7 @@ def report_pair(rows, base):
         trial, peak = max(enumerate(group, 1), key=lambda row: row[1]['key_p100'])
         table.append(f"- {label} · worst {peak['key_p100']:.2f} ms "
                      f"(round {trial}, key {peak['slowest']}) · "
+                     f"{sum(r['first3_over100'] for r in group)} of first three keys >100 ms · "
                      f"{sum(r['key23'] > 250 for r in group)} rounds with key 2 or 3 >250 ms · "
                      f"{sum(r['over50'] for r in group)} keys >50 ms · "
                      f"{sum(r['over100'] for r in group)} keys >100 ms · "
@@ -103,9 +115,9 @@ def measure_opens(dest, roll, scratch, variants, adapters):
     with (dest/"open.csv").open("w", newline="") as f:
         out = csv.writer(f)
         out.writerow(["input", "round", "variant", "first_photo_ms", "initial_ms"])
-        for n in range(10):
+        for n in range(12 if len(variants) == 3 else 10):
             for name, path in (sources if n % 2 == 0 else reversed(sources)):
-                for label, exe in (variants if n % 2 == 0 else reversed(variants)):
+                for label, exe in order(variants, n):
                     result = subprocess.run([exe, "open", path, scratch], stdout=subprocess.PIPE,
                                             text=True, timeout=60, check=True)
                     times = {}
@@ -124,6 +136,13 @@ def measure_opens(dest, roll, scratch, variants, adapters):
                     results.setdefault((name, label), []).append(first)
                     out.writerow([name, n+1, label, first, gate])
                     f.flush()
+    if len(variants) == 3:
+        summary = ["### Direct open · 12 matched triples · medians in ms", "",
+                   "| Open | d0af7ae | fedbf29 | Current |", "| --- | ---: | ---: | ---: |"]
+        for name, _ in sources:
+            values = [statistics.median(results[name, label]) for label, _ in variants]
+            summary.append(f"| {name} | " + " | ".join(f"{v:.2f}" for v in values) + " |")
+        return "\n".join(summary) + "\n"
     summary = ["### First correct preview without prior metadata inspection by the test process", "",
                "| Open · 10 pairs | Reference median (ms) | Current median (ms) | Change | Lower in pairs |",
                "| --- | ---: | ---: | ---: | ---: |"]
@@ -138,17 +157,26 @@ def measure_opens(dest, roll, scratch, variants, adapters):
 
 def main():
     trace_pair = len(sys.argv) == 6 and sys.argv[-1] == "--trace-pair"
-    if len(sys.argv) not in (4, 5) and not trace_pair:
-        sys.exit("burst.py SAMPLES OUTPUT CURRENT [BASELINE [--trace-pair]]")
+    triple = len(sys.argv) == 7 and sys.argv[-1] == "--triple"
+    if len(sys.argv) not in (4, 5) and not trace_pair and not triple:
+        sys.exit("burst.py SAMPLES OUTPUT CURRENT [BASELINE [--trace-pair | PRIOR --triple]]")
     samples, dest, current = map(Path, sys.argv[1:4])
     single = len(sys.argv) == 4
     probes = single or trace_pair
     variants = [("trace", current)] if single else [("baseline", Path(sys.argv[4])), ("optimized", current)]
     base = os.environ.get("ALPHA_BURST_BASE", "")
-    first_preview = base in {"31591490eda1c34c71264285dbeb6837267edafb",
+    if triple:
+        prior = os.environ["ALPHA_BURST_PRIOR"]
+        if (base != "fedbf293a73bd15baf3a2b49656cb9053f3f1bed" or
+                prior != "d0af7ae36077a4ffb8cd15fc5600dde1b2e2083b"):
+            raise ValueError("unexpected redraw references")
+        variants.insert(0, ("prior", Path(sys.argv[5])))
+    first_preview = triple or base in {"31591490eda1c34c71264285dbeb6837267edafb",
                              "d0af7ae36077a4ffb8cd15fc5600dde1b2e2083b"}
     rounds = 6
-    if trace_pair:
+    if triple:
+        rounds = 24
+    elif trace_pair:
         rounds = 8
     elif not probes:
         if first_preview:
@@ -167,7 +195,7 @@ def main():
         points.writerow(["variant", "round", *[f"ms{i+1}" for i in range(140)]])
         writer = None
         for n in range(rounds):
-            for label, exe in (variants if n % 2 == 0 else reversed(variants)):
+            for label, exe in order(variants, n):
                 adapter, summary, keys, trace, buffers = capture(exe, roll, scratch)
                 adapters.add(adapter)
                 if writer is None:
@@ -203,9 +231,15 @@ def main():
     environment = [host, *adapters, os.environ.get("GITHUB_SHA", "local")]
     if base and not single:
         environment.append("baseline " + base)
+    if triple:
+        environment.append("prior " + prior)
     (dest/"host.txt").write_text("\n".join(environment)+"\n")
     if not probes:
         report = report_pair(results, base)
+        if triple:
+            pair = {"baseline": results["prior"], "optimized": results["optimized"]}
+            report = ("## 24 matched triples · same 140 keys · all six orders\n\n"
+                      + report_pair(pair, prior) + "\n" + report)
         if first_preview:
             report += "\n" + measure_opens(dest, roll, scratch, variants, adapters)
         (dest/"summary.md").write_text(report, encoding="utf-8")
