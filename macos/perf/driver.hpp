@@ -58,6 +58,11 @@ class Navigation {
     std::atomic_bool stopped_{false};
     std::thread keys_;
 public:
+#ifdef __APPLE__
+    // Only the separate macOS saturation run opts out of pacing. Set once
+    // before the input thread starts. Keep one confirmed photo per key.
+    bool unpaced=false;
+#endif
     std::vector<PhotoPtr> expected;
     explicit Navigation(const fs::path& root){
         std::set<std::string> ids;
@@ -83,7 +88,10 @@ public:
             auto next=Clock::now()+16667us;
             for(int i=0;i<actions;++i){
                 if(stopped_.load())return;
-                std::this_thread::sleep_until(next);
+#ifdef __APPLE__
+                if(!i || !unpaced)
+#endif
+                    std::this_thread::sleep_until(next);
                 bool forward=(i/steps)%2==0;
                 int offset=i%steps+1;
                 sent_=Clock::now();

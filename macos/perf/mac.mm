@@ -195,6 +195,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
         perf::metric("initial_ms",0,initialMs);
         timing.reportEarly(launch,initialMs);
         perf::metric("submissions",0,submissions);
+        if(trial->unpaced)perf::metric("unpaced",0,1);
         perf::metric("full_starts",0,b.images.starts()[int(c2::Quality::Full)]);
 #ifdef ALPHA_TRACE
         probe::report(launch);
@@ -314,6 +315,7 @@ int main(int argc,char** argv)try {
         }else{
             trial=std::make_unique<perf::Navigation>(argv[2]);
             if(mode=="decode"){trial->decodeOnly();return 0;}
+            trial->unpaced=mode=="unpaced";
             requested=trial->expected.front()->path;
         }
         launch=c2::Clock::now();

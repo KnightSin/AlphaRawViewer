@@ -118,6 +118,48 @@ int main() {
             CHECK(renderer.draw(frame,{2,2,4,4},target));
             CHECK(pixel(4,4)==std::array<uint8_t,4>{110,126,117,255});
             std::cout<<"PASS preview replacement, restaging, redraw and texture trim\n";
+#if defined(__arm64__)
+            // Compare every output byte against the same pixels with a
+            // complete chain. Force both an active and a staged texture to
+            // grow without changing the preview's identity.
+            auto fast=std::make_shared<Frame>();
+            auto full=std::make_shared<Frame>();
+            fast->w=full->w=179;
+            fast->h=full->h=131;
+            full->quality=Quality::Full;
+            for(int y=0;y<fast->h;++y)for(int x=0;x<fast->w;++x)
+                fast->pixels.insert(fast->pixels.end(),{uint8_t(91*x+17*y),uint8_t(x*3+y*11),
+                    uint8_t((x/13+y/9)%2?255:0),255});
+            full->pixels=fast->pixels;
+            alpha::Renderer reference(device);
+            auto capture=[&](alpha::Renderer& r,const FramePtr& p,Box rect,const CubePtr& grade){
+                CHECK(r.draw(p,rect,target,nil,grade));
+                std::array<uint8_t,8*8*4> rgba{};
+                [target getBytes:rgba.data() bytesPerRow:8*4
+                     fromRegion:MTLRegionMake2D(0,0,8,8) mipmapLevel:0];
+                return rgba;
+            };
+            auto match=[&](Box rect,const CubePtr& grade={}){
+                auto expected=capture(reference,full,rect,grade);
+                CHECK(capture(renderer,fast,rect,grade)==expected);
+            };
+            Box normal{-8,-6,24,18},small{1,1,5,4};
+            renderer.clear();
+            renderer.stage(fast,normal);
+            match(normal);
+            match({-13.25f,-7.5f,31.5f,22.75f},look);
+            match(small);
+            match(normal);
+            renderer.clear();
+            renderer.stage(fast,normal);
+            match(small);
+            auto dot=std::make_shared<Frame>();
+            dot->w=dot->h=1;
+            dot->pixels={13,17,117,255};
+            CHECK(renderer.draw(dot,{0,0,8,8},target));
+            CHECK(pixel(1,5)==std::array<uint8_t,4>{13,17,117,255});
+            std::cout<<"PASS Metal reduced mip chain matches full pixels, grading, resize and staged replacement\n";
+#endif
             CHECK(renderer.draw({}, {},target));
             CHECK(pixel(2,2)==std::array<uint8_t,4>{14,11,9,255});
             std::cout<<"PASS Metal draw, clipping, channel order, zoom and clear\n";

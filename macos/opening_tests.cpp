@@ -1,5 +1,6 @@
 #include "opening.hpp"
 #include "display_queue.hpp"
+#include "mip_levels.hpp"
 #include <atomic>
 #include <iostream>
 #include <memory>
@@ -84,6 +85,18 @@ int main()try{
     detail.select(6,start,70,false);
     check(!detail.preview(6,start+50ms) && detail.next(6,start+70ms)==0,"delayed existing preview");
     std::cout<<"PASS detail follows the first submitted preview, cancellation, quiet time and fallback\n";
+
+    using alpha::mipLevels;
+    static_assert(mipLevels(2128,1416,800,520,true)==5);
+    static_assert(mipLevels(1620,1080,800,520,true)==5);
+    static_assert(mipLevels(2128,1416,800,520,false)==12);
+    static_assert(mipLevels(1620,1080,800,520,false)==11);
+    static_assert(mipLevels(1,1,1,1,true)==1 && mipLevels(7,3,8,8,true)==3);
+    static_assert(mipLevels(128,64,16,8,true)==5);
+    static_assert(mipLevels(128,64,15.99f,8,true)==8);
+    static_assert(mipLevels(64,128,8,15.99f,true)==8);
+    static_assert(mipLevels(64,128,0,0,true)==8);
+    std::cout<<"PASS preview mip levels, threshold, tiny and portrait images\n";
 
     alpha::PaintOrder paint;
     check(!paint.starting(start),"opening window priority");

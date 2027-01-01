@@ -57,7 +57,7 @@ public:
     static void startPreparing();
     static std::unique_ptr<Renderer> forWindow(id<MTLDevice> device);
 #endif
-    void stage(const c2::FramePtr& frame);
+    void stage(const c2::FramePtr& frame,c2::Box rect={});
     void trim();
 #if defined(__arm64__)
     bool pending(const PreviewStamp& old,const PreviewStamp& next) const {

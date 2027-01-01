@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "mip_levels.hpp"
 #include "perf/trace.hpp"
 #import <dispatch/dispatch.h>
 #ifdef ALPHA_TRACE
@@ -178,20 +179,41 @@ void Renderer::trim(){
 #endif
 }
 
-void Renderer::stage(const FramePtr& frame){
-    if(!frame || frame->serial==serial_ || frame->serial==stagedSerial_)return;
+namespace {
+#if defined(__arm64__)
+unsigned levelsFor(const Frame& frame,Box rect){
+    return mipLevels(unsigned(frame.w),unsigned(frame.h),rect.w,rect.h,frame.quality==Quality::Fast);
+}
+#endif
+// Shrinking the window can require more levels of the same frame. Never
+// sample past a previous preview's allocation just because its ID matches.
+bool covers(const Frame& frame,Box rect,uint64_t serial,id<MTLTexture> texture){
+    if(serial!=frame.serial || !texture)return false;
+#if defined(__arm64__)
+    return texture.mipmapLevelCount>=levelsFor(frame,rect);
+#else
+    return true;
+#endif
+}
+}
+
+void Renderer::stage(const FramePtr& frame,Box rect){
+    if(!frame || covers(*frame,rect,serial_,image_) ||
+       covers(*frame,rect,stagedSerial_,staged_))return;
     staged_=nil;
     stagedSerial_=0;
     if(frame->w<=0 || frame->h<=0 || frame->w>16384 || frame->h>16384)return;
 
 #if defined(__arm64__)
+    auto levels=levelsFor(*frame,rect);
     Slot* candidate=nullptr;
     // At most three 4-Mpixel previews including the active one. Never
     // recycle an image still on screen or referenced by an in-flight draw.
     if(frame->quality==Quality::Fast && size_t(frame->w)*frame->h<=4*1024*1024){
         for(auto& slot:slots_){
             if(slot.readers->load() || (slot.image && slot.image==image_))continue;
-            if(slot.image && slot.image.width==NSUInteger(frame->w) && slot.image.height==NSUInteger(frame->h)){
+            if(slot.image && slot.image.width==NSUInteger(frame->w) &&
+               slot.image.height==NSUInteger(frame->h) && slot.image.mipmapLevelCount==levels){
                 staged_=slot.image;
                 break;
             }
@@ -202,6 +224,9 @@ void Renderer::stage(const FramePtr& frame){
     if(!staged_){
         auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
             width:frame->w height:frame->h mipmapped:YES];
+#if defined(__arm64__)
+        desc.mipmapLevelCount=levels;
+#endif
         desc.storageMode=[device_ supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
         desc.usage=MTLTextureUsageShaderRead;
         staged_=[device_ newTextureWithDescriptor:desc];
@@ -261,16 +286,18 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     auto cmd=[queue_ commandBuffer];
     if(!cmd)return false;
     if(!frame)clear();
-    else if(frame->serial!=serial_){
-        stage(frame);
+    else if(!covers(*frame,rect,serial_,image_)){
+        stage(frame,rect);
         auto texture=staged_;
         if(!texture)return false;
         staged_=nil;
         stagedSerial_=0;
-        auto blit=[cmd blitCommandEncoder];
-        if(!blit)return false;
-        [blit generateMipmapsForTexture:texture];
-        [blit endEncoding];
+        if(texture.mipmapLevelCount>1){
+            auto blit=[cmd blitCommandEncoder];
+            if(!blit)return false;
+            [blit generateMipmapsForTexture:texture];
+            [blit endEncoding];
+        }
         image_=texture;
         serial_=frame->serial;
         PROBE_TIME(mipmaps);
@@ -305,6 +332,7 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
 #endif
 #ifdef ALPHA_TRACE
     if(drawable){
+        probe::stage.levels=unsigned(image_.mipmapLevelCount);
         auto i=probe::issued++;
         auto stamp=c2::Clock::now();
         if(size_t(i)<probe::commands.size()){

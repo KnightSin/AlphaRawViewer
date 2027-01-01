@@ -22,8 +22,8 @@ def order(variants, n):
     return variants if n % 2 == 0 else list(reversed(variants))
 
 
-def capture(exe, roll, scratch):
-    result = subprocess.run([exe, "nav", roll, scratch], stdout=subprocess.PIPE,
+def capture(exe, roll, scratch, mode="nav"):
+    result = subprocess.run([exe, mode, roll, scratch], stdout=subprocess.PIPE,
                             text=True, timeout=90, check=True)
     metrics, trace, buffers = {}, [], []
     adapter, phases = None, None
@@ -52,6 +52,8 @@ def capture(exe, roll, scratch):
     if not adapter or len(keys) != 140 or not all(0 < k <= 5000 for k in keys):
         raise ValueError("incomplete navigation or invalid latency")
     summary = summarize(metrics)
+    if summary.get("unpaced", 0) != (1 if mode == "unpaced" else 0):
+        raise ValueError("wrong navigation pacing mode")
     if (not all(math.isfinite(v) for v in summary.values()) or summary["submissions"] < 141
             or not 0 < summary["first_photo_ms"] <= summary["initial_ms"]
             or summary["elapsed_ms"] < sum(keys) - 0.001):
@@ -175,9 +177,10 @@ def measure_opens(dest, roll, scratch, variants, adapters):
 
 def main():
     trace_pair = len(sys.argv) == 6 and sys.argv[-1] == "--trace-pair"
-    triple = len(sys.argv) == 7 and sys.argv[-1] == "--triple"
+    unpaced = len(sys.argv) == 7 and sys.argv[-1] == "--unpaced"
+    triple = unpaced or (len(sys.argv) == 7 and sys.argv[-1] == "--triple")
     if len(sys.argv) not in (4, 5) and not trace_pair and not triple:
-        sys.exit("burst.py SAMPLES OUTPUT CURRENT [BASELINE [--trace-pair | PRIOR --triple]]")
+        sys.exit("burst.py SAMPLES OUTPUT CURRENT [BASELINE [--trace-pair | PRIOR (--triple | --unpaced)]]")
     samples, dest, current = map(Path, sys.argv[1:4])
     single = len(sys.argv) == 4
     probes = single or trace_pair
@@ -193,7 +196,7 @@ def main():
                              "d0af7ae36077a4ffb8cd15fc5600dde1b2e2083b"}
     rounds = 6
     if triple:
-        rounds = 24
+        rounds = 12 if unpaced else 24
     elif trace_pair:
         rounds = 8
     elif not probes:
@@ -214,7 +217,8 @@ def main():
         writer = None
         for n in range(rounds):
             for label, exe in order(variants, n):
-                adapter, summary, keys, trace, buffers = capture(exe, roll, scratch)
+                mode = "unpaced" if unpaced else "nav"
+                adapter, summary, keys, trace, buffers = capture(exe, roll, scratch, mode)
                 adapters.add(adapter)
                 if writer is None:
                     writer = csv.DictWriter(g, fieldnames=["variant", "round", *summary])
@@ -256,9 +260,11 @@ def main():
         report = report_pair(results, base)
         if triple:
             pair = {"baseline": results["prior"], "optimized": results["optimized"]}
-            report = ("## 24 matched triples · same 140 keys · all six orders\n\n"
+            title = ("12 unpaced triples · issue the next key after the previous submission" if unpaced
+                     else "24 matched triples")
+            report = (f"## {title} · same 140 keys · all six orders\n\n"
                       + report_pair(pair, prior) + "\n" + report)
-        if first_preview:
+        if first_preview and not unpaced:
             report += "\n" + measure_opens(dest, roll, scratch, variants, adapters)
         (dest/"summary.md").write_text(report, encoding="utf-8")
         if "GITHUB_STEP_SUMMARY" in os.environ:

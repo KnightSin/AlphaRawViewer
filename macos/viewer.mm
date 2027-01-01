@@ -285,7 +285,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     dispatch_source_t _pressure;
     NSUInteger _generation,_presented;
 #if defined(__arm64__)
-    BOOL _drawPending;
+    BOOL _drawPending,_drawDirect;
     NSUInteger _requestedDisplay;
     dispatch_source_t _detailTimer;
     alpha::DetailDeadline _detailDeadline;
@@ -546,7 +546,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         }
         // An upload uses a free texture, never a drawable. Overlap it with
         // the previous commands. They can finish before we need a wake-up.
-        renderer->stage(frame);
+        renderer->stage(frame,bounds);
 #ifdef ALPHA_TRACE
         auto requested=Clock::now();
 #endif
@@ -607,14 +607,14 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #ifdef ALPHA_TRACE
         if(retry)++probe::resumed;
 #endif
-        // After the initial display a ready photo can be drawn on this
-        // main-queue turn. Don't force layout or consume other invalidations
-        // while the surface is being attached, resized or uncovered.
-        if(retry || (version && !_scanning && !_surface.inLiveResize &&
+        // Handle wake-ups and the start of a burst directly. During steady
+        // navigation the layer may have already drawn with the desktop.
+        // Consume its one dirty request rather than forcing a second draw.
+        if(retry || (_drawDirect && !_scanning && !_surface.inLiveResize &&
                      (self.window.occlusionState & NSWindowOcclusionStateVisible))){
             [_surface draw];
         }else{
-            _surface.needsDisplay=YES;
+            if(_drawDirect)_surface.needsDisplay=YES;
             [_surface.layer displayIfNeeded];
         }
     }
@@ -631,12 +631,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     _surface.hidden=!_frame || !_renderer || _browser->inGrid();
     if(!_frame && _renderer)_renderer->clear();
 #if defined(__arm64__)
-    // Queue a single draw request, not both a manual pass and a second
-    // AppKit invalidation for every ready frame. Keep normal invalidation
-    // for first display, layout changes and non-preview rendering.
+    // Stamp one request for the latest ready preview. Keep the existing
+    // layer refresh for steady navigation, including the first display.
     if(self.window && _renderer && _frame && _frame->quality==Quality::Fast &&
        !_browser->inGrid() && !_browser->split()){
-        if(!_presented || _scanning)_surface.needsDisplay=YES;
+        _drawDirect=_presented && !_scanning && _paintOrder.starting(Clock::now());
+        if(!_drawDirect)_surface.needsDisplay=YES;
         _requestedDisplay=_presented;
         if(_drawPending)return;
         _drawPending=YES;
@@ -1039,7 +1039,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #if defined(__arm64__)
     // Never enter a child MTKView's draw from a parent layer update. A
     // pending main-queue callback can give the photo one turn of priority.
-    bool starting=_drawPending && _requestedDisplay==_presented && _paintOrder.starting(Clock::now());
+    bool starting=_drawPending && _drawDirect && _requestedDisplay==_presented;
     bool ready=_presented && _renderer && (starting || _renderer->resumeReady(_presented)) &&
         _frame && _frame->quality==Quality::Fast && !_surface.hidden &&
         !_scanning && !_browser->inGrid() && !_browser->split() && !self.inLiveResize &&
