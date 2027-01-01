@@ -217,6 +217,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)updatePhoto;
 #if defined(__arm64__)
 - (void)flushPreview:(NSUInteger)version retry:(BOOL)retry;
+- (void)servicePreview:(NSUInteger)version retry:(BOOL)retry;
 - (void)serviceDetailTimer;
 #endif
 - (void)drawDesktop:(NSRect)dirty;
@@ -365,7 +366,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             // One explicitly copied block per renderer. A completion only
             // passes an integer ticket, never an escaping stack callback.
             _renderer->setResume(^(uint64_t version){
-                [weak flushPreview:version retry:YES];
+                [weak servicePreview:version retry:YES];
             });
 #else
             _renderer=std::make_unique<alpha::Renderer>(device);
@@ -591,6 +592,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     }
 }
 #if defined(__arm64__)
+- (void)servicePreview:(NSUInteger)version retry:(BOOL)retry {
+    [self flushPreview:version retry:retry];
+    // A newer selection, changed mode or busy drawable can invalidate
+    // a queued photo. Always return the deferred paint to AppKit.
+    if(!_closed && _paintOrder.restore())self.needsDisplay=YES;
+}
 - (void)flushPreview:(NSUInteger)version retry:(BOOL)retry {
     if(_closed || _presented!=version || !self.window || !_renderer || !_frame ||
        _frame->quality!=Quality::Fast || _surface.hidden || _browser->inGrid() || _browser->split())return;
@@ -638,10 +645,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             ARViewer* v=owner;
             if(!v)return;
             v->_drawPending=NO;
-            [v flushPreview:v->_requestedDisplay retry:NO];
-            // Restore the latest desktop even if the selection changed,
-            // became a grid, or a busy drawable deferred the photo itself.
-            if(!v->_closed && v->_paintOrder.restore())v.needsDisplay=YES;
+            [v servicePreview:v->_requestedDisplay retry:NO];
         });
         return;
     }
@@ -1035,8 +1039,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #if defined(__arm64__)
     // Never enter a child MTKView's draw from a parent layer update. A
     // pending main-queue callback can give the photo one turn of priority.
-    bool ready=_drawPending && _requestedDisplay && _requestedDisplay==_presented &&
-        _frame && _frame->quality==Quality::Fast && _renderer && !_surface.hidden &&
+    bool starting=_drawPending && _requestedDisplay==_presented && _paintOrder.starting(Clock::now());
+    bool ready=_presented && _renderer && (starting || _renderer->resumeReady(_presented)) &&
+        _frame && _frame->quality==Quality::Fast && !_surface.hidden &&
         !_scanning && !_browser->inGrid() && !_browser->split() && !self.inLiveResize &&
         !_snapshot && !_peerSnapshot && self.layer.contents &&
         (self.window.occlusionState & NSWindowOcclusionStateVisible);
@@ -1123,7 +1128,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(extend && !b.split() && next>=0){
         b.pick(alpha::Pick::Extend,next);
         [self changed];
-    }else if(b.navigate(next,repeat))[self changed];
+    }else if(b.navigate(next,repeat)){
+#if defined(__arm64__)
+        if(!b.inGrid() && !b.split())_paintOrder.step(Clock::now());
+#endif
+        [self changed];
+    }
 }
 - (void)step:(int)steps {
     [self moveTo:_browser->index()+steps direction:steps extend:NO repeat:NO];

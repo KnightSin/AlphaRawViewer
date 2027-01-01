@@ -18,7 +18,8 @@ double initialMs=0,firstPhotoMs=0;
 // Sample on the main thread. Write diagnostics only after the last key.
 struct Timing {
     using Time=c2::Clock::time_point;
-    Time lastSubmission{};
+    Time lastSubmission{},previousSubmit{};
+    std::array<double,perf::actions-1> gaps{};
     // Reuse the draw entry timestamp. Distinguish waiting for a first
     // attempt from a retry in the same formal run, without Metal probes.
     Time firstAttempt{};
@@ -59,6 +60,8 @@ struct Timing {
         auto elapsed=[](auto start,auto end){
             return std::chrono::duration<double,std::milli>(end-start).count();
         };
+        if(key>1 && key<=perf::actions)gaps[key-2]=elapsed(previousSubmit,posted);
+        previousSubmit=now;
         if(key==perf::actions)lastSubmission=now;
         Attempts entry{attempts,elapsed(firstAttempt,drawing)};
         if(key>=1 && key<=int(early.size())){
@@ -81,6 +84,20 @@ struct Timing {
         perf::require(lastSubmission>=early.back().back(),"missing last submission");
         perf::metric("first_post_gap_ms",0,since(early.front().front())-initial);
         perf::metric("last_submit_ms",0,since(lastSubmission));
+        // Time *outside* a submitted key. Keep the original input clock
+        // and cadence untouched. These intervals include any intended sleep.
+        auto sorted=gaps;
+        std::sort(sorted.begin(),sorted.end());
+        perf::require(sorted.front()>=0,"overlapping input intervals");
+        double total=0;
+        int longGaps=0;
+        for(auto gap:gaps){total+=gap;longGaps+=gap>50;}
+        perf::metric("gap_sum_ms",0,total);
+        perf::metric("gap_p50_ms",0,sorted[sorted.size()/2]);
+        perf::metric("gap_p99_ms",0,sorted[sorted.size()-2]);
+        perf::metric("gap_peak_ms",0,sorted.back());
+        perf::metric("gap_after_key",0,int(std::max_element(gaps.begin(),gaps.end())-gaps.begin())+1);
+        perf::metric("gap_over50",0,longGaps);
 #ifdef ALPHA_TRACE
         perf::metric("launch_return_ms",0,since(launched));
         perf::metric("first_turn_ms",0,firstTurn==Time{}?-1.:since(firstTurn));

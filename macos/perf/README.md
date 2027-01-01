@@ -35,6 +35,8 @@
 
 逐键诊断 CSV 中的 `from_launch` 是按键发送时刻相对于 AppKit 初始化起点的毫秒数。后续各列依次记录主线程排队、按键处理、等待绘制、获取 drawable、准备命令和纹理、上传像素、编码缩略层、编码渲染、安排呈现和提交命令的 CPU 耗时。未上传新纹理时相应分段为零。`submitted`、`completed` 和 `completed_after` 分别给出调用前已提交的命令数、调用前与返回时已收到的完成回调数。`updates` 和 `copies` 记录当前绘制前自绘图层的累计更新次数和其中回退到一次性位图的次数。`phase_key` 和四个阶段的毫秒数取自原有主线程诊断，与工作线程统计的最慢按键各用自己的计时点。
 
+三版还共用原有的主线程提交与发键时间戳，检查 139 个相邻按键之间的间隔。每段从上一张正确主图提交算到下一键投递，含主动等待目标节拍、轮询及线程调度。`gap_sum_ms`、`gap_p50_ms`、`gap_p99_ms`、`gap_peak_ms` 分别为整轮间隔总和、中位数、第 138 小和最长的间隔。`gap_after_key` 是最长间隔前的按键序号，`gap_over50` 是超过 50 毫秒的间隔数。间隔均计入 `elapsed_ms`。由于主线程与发键线程的采样位置有别，间隔之和与整轮耗时减去全部按键耗时的结果可能稍有差异。测试不改变原有发键线程、节拍和等待实现。
+
 使用 `[metal] [burst]` 时，所有正式对照结束后才在 `trace/` 运行六轮诊断。加上 `[first]` 或 `[pace]` 时，两版交替各跑八轮，分段记录分别在 `trace/baseline/` 和 `trace/optimized/`，汇总表和全部按键在 `trace/`。每轮的 `buffers-N.csv` 记录前 16 个屏幕绘制命令，包含首张和可能重复提交的首图。命令序号与方向键序号分别计数。`scheduled_ms` 和 `completed_ms` 分别从安排呈现前计到调度回调和完成回调。这两个数包含回调本身的调度等待。`gpu_ms` 为驱动报告的 [GPUEndTime](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpuendtime?language=objc) 与 [GPUStartTime](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpustarttime?language=objc) 之差。`presented_ms` 取自系统的 [presentedTime](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime?language=objc)，相对于同一帧安排呈现前的主机时间，0 表示系统没有给出有效的呈现时刻，无法由此判断实体屏幕上的丢帧情况。`callback_ms` 记录收到呈现回调的时刻相对提交前的耗时。没有获得对应时间时记为 −1。虚拟显示的回调无法代替实体屏幕测量。正式对照完全关闭这些探针。
 
 ## 工作负载
@@ -66,7 +68,7 @@ Mac 还记录快速预览和全尺寸预览的解码启动次数，以及初始�
 
 [Apple Silicon 首次翻片停顿复测](../../docs/benchmarks/macos-metal-startup/README.md) · [Windows 3.2.0 与首次 macOS 优化对照](../../docs/benchmarks/macos-3.2.0/README.md)
 
-在 `[pace]` 的 Metal 诊断中，`trace/baseline/` 仍是 `fedbf29` 的原始记录，`normal` 统计有未完成命令时留给常规图层刷新的次数。两个版本的 `deferred` 都统计绘制队列满时登记通知的次数。当前版 `trace/optimized/` 另存 `resumed`（通知通过主线程有效性检查后触发的重绘）和 `coalesced`（上一份相同预览仍在执行时合并的重复请求）。`prioritized` 统计界面底图已有内容且预览回调已经入队时，让主图先提交的次数。下一次界面绘制不再让行。上述累计值在后续绘制开始时采样，多次登记可合并为一次通知，较新提交会使旧通知失效。`busy_ms` 是从预览像素上传后登记重绘到驱动完成处理程序取出编号的时间，`dispatch_ms` 是其后排到主线程通知入口的时间，单位均为毫秒。两项仅统计当前提交前同一编号已送达的通知，均包含在按键等待中，不能把它们加到总延迟上，也不能把 `busy_ms` 解释成 GPU 执行时间。正式测试中的按键时钟不会在重试时重置，仍然以正确照片的实际提交为终点。
+在 `[pace]` 的 Metal 诊断中，`trace/baseline/` 仍是 `fedbf29` 的原始记录，`normal` 统计有未完成命令时留给常规图层刷新的次数。两个版本的 `deferred` 都统计绘制队列满时登记通知的次数。当前版 `trace/optimized/` 另存 `resumed`（通知通过主线程有效性检查后触发的重绘）和 `coalesced`（上一份相同预览仍在执行时合并的重复请求）。`prioritized` 统计界面底图已有内容且预览回调已经入队时，让主图先提交的次数。适用于开始翻片后的 100 毫秒和 GPU 已完成、恢复通知等待主线程处理的时段。下一次界面绘制不再让行。上述累计值在后续绘制开始时采样，多次登记可合并为一次通知，较新提交会使旧通知失效。`busy_ms` 是从预览像素上传后登记重绘到驱动完成处理程序取出编号的时间，`dispatch_ms` 是其后排到主线程通知入口的时间，单位均为毫秒。两项仅统计当前提交前同一编号已送达的通知，均包含在按键等待中，不能把它们加到总延迟上，也不能把 `busy_ms` 解释成 GPU 执行时间。正式测试中的按键时钟不会在重试时重置，仍然以正确照片的实际提交为终点。
 
 当前版的独立诊断还记录触发重绘通知的最后一条命令。文件中的 `wake_gpu_ms` 表示该命令在 GPU 上的执行时间，包括登记等待之前可能已经执行的部分。`wake_lag_ms` 为 [GPU 结束时间](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpuendtime?language=objc) 到进入完成处理程序的时间，在回调入口读取 [CACurrentMediaTime](https://developer.apple.com/documentation/quartzcore/cacurrentmediatime%28%29)。无对应通知或驱动未返回有效时间时记为 −1。这些数值和已有等待时间相互重叠。没有额外的 GPU 等待、命令或轮询。正式测试仍关闭这些探针。
 

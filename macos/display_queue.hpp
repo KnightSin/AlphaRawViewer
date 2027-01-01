@@ -21,7 +21,18 @@ struct PreviewStamp final {
 class PaintOrder final {
     enum class State { Available, Waiting, Due };
     State state_=State::Available;
+    using Time=std::chrono::steady_clock::time_point;
+    Time previous_{},until_{};
 public:
+    // A burst is a short change of pace after the user starts moving.
+    // Once navigation is steady, keep chrome and photo updates together.
+    // Consecutive keys do not extend the priority window.
+    void step(Time now){
+        using namespace std::chrono_literals;
+        if(until_==Time{} || now-previous_>=150ms)until_=now+100ms;
+        previous_=now;
+    }
+    bool starting(Time now) const {return now<until_;}
     bool yieldToPhoto(bool ready){
         if(ready && state_==State::Available){
             state_=State::Waiting;
@@ -81,6 +92,9 @@ class DisplayQueue final {
     std::mutex mutex_;
     std::atomic<unsigned> active_{0};
     uint64_t retry_{};
+    // A freed slot can have a main-queue delivery already on its way.
+    // Distinguish that short interval from waiting on the GPU itself.
+    std::atomic<uint64_t> ready_{0};
 public:
     bool idle() const {return active_.load()==0;}
     bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
@@ -101,7 +115,13 @@ public:
         // A full-quality or split-pane draw can bypass the preview limit.
         // Keep the ticket until a retry can actually acquire a slot.
         if(--active_>=2)return 0;
-        return std::exchange(retry_,uint64_t{});
+        auto ticket=std::exchange(retry_,uint64_t{});
+        if(ticket)ready_.store(ticket);
+        return ticket;
+    }
+    bool ready(uint64_t ticket) const {return ticket && ready_.load()==ticket;}
+    bool takeReady(uint64_t ticket){
+        return ticket && ready_.compare_exchange_strong(ticket,uint64_t{});
     }
 };
 } // namespace alpha

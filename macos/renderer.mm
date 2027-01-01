@@ -243,6 +243,9 @@ void FrameCompletions::track(id<MTLCommandBuffer> command,bool onscreen,
         const double lag=end>0 && arrived>=end?1000.*(arrived-end):-1.;
 #endif
         dispatch_async(dispatch_get_main_queue(),^{
+            // The queue state may outlive the producer. A newer wake may
+            // have superseded this ticket before the main queue ran.
+            if(!display->takeReady(ticket))return;
 #ifdef ALPHA_TRACE
             probe::retry.notify(ticket,completedAt,gpu,lag);
 #endif

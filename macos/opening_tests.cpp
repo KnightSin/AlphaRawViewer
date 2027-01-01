@@ -86,6 +86,18 @@ int main()try{
     std::cout<<"PASS detail follows the first submitted preview, cancellation, quiet time and fallback\n";
 
     alpha::PaintOrder paint;
+    check(!paint.starting(start),"opening window priority");
+    paint.step(start);
+    check(paint.starting(start),"missing first key");
+    for(int t=10;t<=2000;t+=10){
+        paint.step(start+std::chrono::milliseconds(t));
+        check(paint.starting(start+std::chrono::milliseconds(t))==(t<100),
+              "held key extended priority or lost the initial burst");
+    }
+    paint.step(start+2149ms);
+    check(!paint.starting(start+2149ms),"short pause reset the burst");
+    paint.step(start+2299ms);
+    check(paint.starting(start+2398ms) && !paint.starting(start+2399ms),"missing restart after idle");
     check(!paint.yieldToPhoto(false) && !paint.restore(),"first paint postponed");
     check(paint.yieldToPhoto(true) && paint.restore() && !paint.restore(),"lost desktop repaint");
     check(!paint.yieldToPhoto(true),"continuous navigation starved the desktop");
@@ -105,6 +117,14 @@ int main()try{
     check(display.deferIfBusy(3) && display.deferIfBusy(4),"missing deferral");
     check(display.completed()==4 && !display.idle(),"stale selection or missed retry");
     check(display.completed()==0 && display.idle(),"duplicate retry");
+    check(!display.ready(0) && !display.ready(3) && display.ready(4),"wrong queued ticket");
+    check(!display.takeReady(3) && display.ready(4),"old callback consumed newer request");
+    display.submitted();
+    display.submitted();
+    check(display.deferIfBusy(5) && !display.ready(5),"premature wakeup");
+    check(display.completed()==5 && !display.takeReady(4),"replaced wake was delivered");
+    check(display.takeReady(5) && !display.takeReady(5) && !display.ready(5),"duplicate delivery");
+    check(display.completed()==0 && display.idle(),"leaked busy slot");
     const alpha::PreviewStamp preview{17,2,1366,768,10,20,832,512};
     check(!display.pending(preview,preview),"idle display suppressed a repaint");
     display.submitted();
@@ -129,6 +149,7 @@ int main()try{
     display.submitted(); // A detail pass bypassed the fast-preview limit.
     check(display.completed()==0 && display.deferIfBusy(8),"retry ran with both slots full");
     check(display.completed()==8 && display.completed()==0 && display.idle(),"retry was not coalesced");
+    check(display.takeReady(8),"missing queued retry");
     std::cout<<"PASS pending preview identity, pan, zoom, grading and completion capacity\n";
     for(int n=0;n<128;++n){
         display.submitted();
@@ -138,6 +159,7 @@ int main()try{
         bool deferred=display.deferIfBusy(5);
         driver.join();
         check(delivered==(deferred?5:0),"lost or spurious completion wakeup");
+        check(display.takeReady(5)==deferred && !display.takeReady(5),"queued retry not unique");
         check(display.completed()==0 && display.idle(),"could not drain display");
     }
     std::cout<<"PASS busy display, coalescing and 128 concurrent completion handoffs\n";

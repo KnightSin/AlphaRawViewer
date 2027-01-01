@@ -21,6 +21,7 @@ public:
     bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
         return display_->pending(old,next);
     }
+    bool resumeReady(uint64_t version) const {return display_->ready(version+1);}
     bool deferIfBusy(uint64_t version){return resume_ && display_->deferIfBusy(version+1);}
     void track(id<MTLCommandBuffer> command, bool onscreen,
                std::shared_ptr<std::atomic<unsigned>> readers);
@@ -63,6 +64,7 @@ public:
         return completions_.pending(old,next);
     }
     void setResume(void (^handler)(uint64_t)){completions_.setResume(handler);}
+    bool resumeReady(uint64_t version) const {return completions_.resumeReady(version);}
     bool deferIfBusy(uint64_t version){return completions_.deferIfBusy(version);}
 #endif
     bool draw(const c2::FramePtr& frame,c2::Box rect, id<MTLTexture> target,
