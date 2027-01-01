@@ -14,7 +14,7 @@ inline std::string_view variant="trace";
 struct Startup {
     Time launched{},device{},window{},entered{},backend{},renderer{},surface{},buttons{},controls{},init{},view{},attached{},ordered{},opened{},scanning{},seed{},finish{},ready{},draw{},acquired{},sent{};
     double artwork=0;
-    int earlyDraws=0;
+    int earlyDraws=0,held=0,loaded=0,immediate=0;
 };
 inline Startup first;
 inline void stamp(Time& value){if(value==Time{})value=Clock::now();}
@@ -31,7 +31,7 @@ struct Command {
     std::atomic<int> success{-1};
 };
 inline std::array<Command,16> commands{};
-inline int issued=0,fallback=0,reused=0;
+inline int issued=0,fallback=0;
 inline std::atomic<int> completed{0};
 struct Stages {
     Time begin{},drawable{},allocation{},upload{},mipmaps{},encoding{},present{},commit{};
@@ -74,7 +74,9 @@ inline void report(Time launch){
     mark("draw",first.draw);
     mark("acquired",first.acquired);
     mark("sent",first.sent);
-    std::cout<<"METRIC,reused,0,"<<reused<<"\n";
+    std::cout<<"METRIC,held,0,"<<first.held<<"\n"
+             <<"METRIC,loaded,0,"<<first.loaded<<"\n"
+             <<"METRIC,immediate,0,"<<first.immediate<<"\n";
     std::cout<<"METRIC,paint_ms,0,"<<first.artwork<<"\n"
              <<"METRIC,early_draws,0,"<<first.earlyDraws<<"\n";
 #if defined(__arm64__)
@@ -87,15 +89,7 @@ inline void report(Time launch){
         auto& d=s.draw;
         std::cout<<"TRACE "<<s.index;
         auto start=launch;
-        // For early transfers, separate the drawable wait from the time
-        // already spent preparing a texture before that call.
-        auto drawable=d.drawable,allocation=d.allocation,upload=d.upload;
-        if(d.upload!=Time{} && d.upload<d.drawable){
-            drawable=d.begin+(d.drawable-d.upload);
-            allocation=drawable+(d.allocation-d.begin);
-            upload=d.drawable;
-        }
-        for(auto end:{s.post,s.receive,s.handled,d.begin,drawable,allocation,upload,d.mipmaps,
+        for(auto end:{s.post,s.receive,s.handled,d.begin,d.drawable,d.allocation,d.upload,d.mipmaps,
                       d.encoding,d.present,d.commit}){
             if(end==Time{})end=start;
             std::cout<<" "<<duration(start,end);

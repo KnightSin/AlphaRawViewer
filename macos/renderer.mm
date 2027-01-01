@@ -118,42 +118,6 @@ bool Renderer::uploadGrade(const Cube& cube){
     lookup_=lut;gradeSerial_=cube.serial;
     return true;
 }
-#ifdef ALPHA_TRACE
-void Renderer::stage(const FramePtr& frame){
-    if(!frame || serial_==frame->serial || stagedSerial_==frame->serial)return;
-    if(frame->w>16384 || frame->h>16384)return;
-    auto variant=probe::variant;
-    bool reuse=variant.find("reuse")!=std::string_view::npos;
-    Slot* candidate=nullptr;
-    staged_=nil;
-    stagedSerial_=0;
-    if(reuse){
-        for(auto& slot:spares_){
-            if(slot.busy->load() || (slot.image && slot.image==image_))continue;
-            if(slot.image && slot.image.width==NSUInteger(frame->w) && slot.image.height==NSUInteger(frame->h)){
-                staged_=slot.image;
-                ++probe::reused;
-                break;
-            }
-            if(!candidate || !slot.image)candidate=&slot;
-        }
-    }
-    if(!staged_){
-        auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-            width:frame->w height:frame->h mipmapped:YES];
-        desc.storageMode=[device_ supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
-        desc.usage=MTLTextureUsageShaderRead;
-        staged_=[device_ newTextureWithDescriptor:desc];
-        if(candidate)candidate->image=staged_;
-    }
-    PROBE_TIME(allocation);
-    if(!staged_)return;
-    [staged_ replaceRegion:MTLRegionMake2D(0,0,frame->w,frame->h) mipmapLevel:0
-                 withBytes:frame->pixels.data() bytesPerRow:size_t(frame->w)*4];
-    PROBE_TIME(upload);
-    stagedSerial_=frame->serial;
-}
-#endif
 bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMetalDrawable> drawable,
                     const CubePtr& grade) {
     if(!target || (grade && !uploadGrade(*grade)))return false;
@@ -162,13 +126,6 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     if(!frame)clear();
     else if(frame->serial!=serial_){
         if(frame->w>16384 || frame->h>16384)return false;
-#ifdef ALPHA_TRACE
-        stage(frame);
-        auto texture=staged_;
-        if(!texture)return false;
-        staged_=nil;
-        stagedSerial_=0;
-#else
         auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
             width:frame->w height:frame->h mipmapped:YES];
         desc.storageMode=[device_ supportsFamily:MTLGPUFamilyApple1]?MTLStorageModeShared:MTLStorageModeManaged;
@@ -179,7 +136,6 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
         [texture replaceRegion:MTLRegionMake2D(0,0,frame->w,frame->h) mipmapLevel:0
                      withBytes:frame->pixels.data() bytesPerRow:size_t(frame->w)*4];
         PROBE_TIME(upload);
-#endif
         auto blit=[cmd blitCommandEncoder];
         if(!blit)return false;
         [blit generateMipmapsForTexture:texture];
@@ -208,12 +164,6 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     PROBE_TIME(encoding);
 #ifdef ALPHA_TRACE
     if(drawable){
-        for(auto& slot:spares_)if(slot.image && slot.image==image_){
-            auto busy=slot.busy;
-            ++(*busy);
-            [cmd addCompletedHandler:^(id<MTLCommandBuffer>){--(*busy);}];
-            break;
-        }
         auto i=probe::issued++;
         auto stamp=c2::Clock::now();
         if(size_t(i)<probe::commands.size()){
