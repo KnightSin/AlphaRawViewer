@@ -207,11 +207,22 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
 #if defined(__arm64__)
     // Count every submission, including redraws of the same frame. Releasing
     // cached references on memory pressure does not reset an in-flight count.
+    std::shared_ptr<std::atomic<unsigned>> readers;
     for(auto& slot:slots_)if(slot.image && slot.image==image_){
-        auto readers=slot.readers;
+        readers=slot.readers;
         ++(*readers);
-        [cmd addCompletedHandler:^(id<MTLCommandBuffer>){--(*readers);}];
         break;
+    }
+    auto display=drawable?display_:nullptr;
+    if(display)display->submitted();
+    if(readers || display){
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer>){
+            if(readers)--(*readers);
+            if(display){
+                auto wake=display->completed();
+                if(wake)dispatch_async(dispatch_get_main_queue(),wake);
+            }
+        }];
     }
 #endif
 #ifdef ALPHA_TRACE

@@ -60,3 +60,5 @@ python3 macos/perf/report.py results perf-arm64 perf-x86_64 perf-windows
 Mac 还记录快速预览和全尺寸预览的解码启动次数，以及初始照片就绪后 Metal 的提交总数。每轮日志中的 `Longest key` 给出最慢一次的方向键序号、主线程排队、事件处理、等待绘制和绘制提交耗时。日志用于定位停顿，计时边界与跨平台总延迟有少量差异。单次超出 5 秒或测试缺帧会令任务失败。
 
 [Apple Silicon 首次翻片停顿复测](../../docs/benchmarks/macos-metal-startup/README.md) · [Windows 3.2.0 与首次 macOS 优化对照](../../docs/benchmarks/macos-3.2.0/README.md)
+
+在本版的 Metal 诊断中，`trace/optimized/trace-*.csv` 的 `normal` 表示已有命令执行时让常规图层刷新的累计次数，`deferred` 表示已有两帧未完成而改由完成通知触发重绘的累计次数。两者都在后续绘制开始时采样。正式测试中的按键时钟不会在重试时重置，仍然以正确照片的实际提交为终点。

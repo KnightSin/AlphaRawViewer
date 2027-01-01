@@ -1,4 +1,5 @@
 #include "opening.hpp"
+#include "display_queue.hpp"
 #include <atomic>
 #include <iostream>
 #include <memory>
@@ -60,6 +61,25 @@ int main()try{
     }
     check(sample.expired(),"retained abandoned launch");
     std::cout<<"PASS empty, early, partial, large and abandoned opens, 64 concurrent handoffs\n";
+    alpha::DisplayQueue<int> display;
+    check(display.idle() && !display.deferIfBusy(1),"first frame incorrectly deferred");
+    display.submitted();
+    check(!display.idle() && !display.deferIfBusy(2),"second drawable unavailable");
+    display.submitted();
+    check(display.deferIfBusy(3) && display.deferIfBusy(4),"missing deferral");
+    check(display.completed()==4 && !display.idle(),"stale selection or missed retry");
+    check(display.completed()==0 && display.idle(),"duplicate retry");
+    for(int n=0;n<128;++n){
+        display.submitted();
+        display.submitted();
+        int delivered=0;
+        std::thread driver([&]{delivered=display.completed();});
+        bool deferred=display.deferIfBusy(5);
+        driver.join();
+        check(delivered==(deferred?5:0),"lost or spurious completion wakeup");
+        check(display.completed()==0 && display.idle(),"could not drain display");
+    }
+    std::cout<<"PASS busy display, coalescing and 128 concurrent completion handoffs\n";
     return 0;
 }catch(const std::exception& ex){
     std::cerr<<ex.what()<<std::endl;

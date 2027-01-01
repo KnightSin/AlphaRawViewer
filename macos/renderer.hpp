@@ -1,5 +1,7 @@
 #pragma once
 #include "color.hpp"
+#include "display_queue.hpp"
+#import <dispatch/dispatch.h>
 #include <array>
 #include <atomic>
 #include <memory>
@@ -28,11 +30,17 @@ class Renderer {
         std::shared_ptr<std::atomic<unsigned>> readers=std::make_shared<std::atomic<unsigned>>(0);
     };
     std::array<Slot,3> slots_;
+    using Display=DisplayQueue<dispatch_block_t>;
+    std::shared_ptr<Display> display_=std::make_shared<Display>();
 #endif
 public:
     explicit Renderer(id<MTLDevice> device);
     void stage(const c2::FramePtr& frame);
     void trim();
+#if defined(__arm64__)
+    bool idle() const {return display_->idle();}
+    bool deferIfBusy(dispatch_block_t wake){return display_->deferIfBusy(wake);}
+#endif
     bool draw(const c2::FramePtr& frame,c2::Box rect, id<MTLTexture> target,
               id<CAMetalDrawable> drawable=nil,const c2::CubePtr& grade={});
     void clear(){trim();image_=nil;lookup_=nil;serial_=gradeSerial_=0;}

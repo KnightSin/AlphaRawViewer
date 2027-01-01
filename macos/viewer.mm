@@ -478,12 +478,34 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #ifdef ALPHA_TRACE
     probe::stage.updates=_backingVersion;
     probe::stage.copies=probe::fallback;
+    probe::stage.deferred=probe::deferred;
+    probe::stage.normal=probe::normal;
     probe::stage.submitted=probe::issued;
     probe::stage.finished=probe::completed.load();
 #endif
 #if defined(__arm64__)
     // Keep CPU upload outside the time we hold a drawable.
-    if(!peer && !_browser->split() && frame->quality==Quality::Fast)renderer->stage(frame);
+    if(!peer && !_browser->split() && frame->quality==Quality::Fast){
+        if(!renderer->idle()){
+            __weak ARViewer* owner=self;
+            auto version=_presented;
+            // A busy queue must not hold the AppKit thread in currentDrawable.
+            // On completion invalidate the latest selection, not a saved frame.
+            if(renderer->deferIfBusy(^{
+                ARViewer* v=owner;
+                if(!v || v->_closed || !v.window || v->_presented!=version ||
+                   !v->_renderer || !v->_frame || v->_surface.hidden || v->_browser->inGrid())return;
+                v->_surface.needsDisplay=YES;
+                [v->_surface.layer displayIfNeeded];
+            })){
+#ifdef ALPHA_TRACE
+                ++probe::deferred;
+#endif
+                return;
+            }
+        }
+        renderer->stage(frame);
+    }
 #endif
     auto drawable=view.currentDrawable;
     PROBE_TIME(drawable);
@@ -526,6 +548,13 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(v->_closed || v->_presented!=version || !v.window || !v->_renderer || !v->_frame ||
            v->_frame->quality!=Quality::Fast || v->_surface.hidden ||
            v->_browser->inGrid() || v->_browser->split())return;
+        // With a command still running, let the normal dirty-layer pass run.
+        if(!v->_renderer->idle()){
+#ifdef ALPHA_TRACE
+            ++probe::normal;
+#endif
+            return;
+        }
         @autoreleasepool {[v->_surface.layer displayIfNeeded];}
     });
 #endif
@@ -812,11 +841,8 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     });
     for(auto update:ready)update();
     if(!_presented && _frame && _renderer && !_surface.hidden && self.window && !_browser->inGrid()){
-        // The manual first draw handles this invalidation. Leave later
-        // invalidations intact, and ask AppKit to retry a missing drawable.
-        _surface.needsDisplay=NO;
+        // The first preview is ready before AppKit has serviced any display request.
         [_surface draw];
-        if(!_presented)_surface.needsDisplay=YES;
     }
 }
 - (void)scanPath:(fs::path)path {
