@@ -30,8 +30,9 @@ class Renderer {
         std::shared_ptr<std::atomic<unsigned>> readers=std::make_shared<std::atomic<unsigned>>(0);
     };
     std::array<Slot,3> slots_;
-    using Display=DisplayQueue<dispatch_block_t>;
-    std::shared_ptr<Display> display_=std::make_shared<Display>();
+    using Resume=void (^)(uint64_t);
+    Resume resume_=nil;
+    std::shared_ptr<DisplayQueue> display_=std::make_shared<DisplayQueue>();
 #endif
 public:
     explicit Renderer(id<MTLDevice> device);
@@ -39,7 +40,8 @@ public:
     void trim();
 #if defined(__arm64__)
     bool idle() const {return display_->idle();}
-    bool deferIfBusy(dispatch_block_t wake){return display_->deferIfBusy(wake);}
+    void setResume(Resume handler){resume_=[handler copy];}
+    bool deferIfBusy(uint64_t version){return resume_ && display_->deferIfBusy(version+1);}
 #endif
     bool draw(const c2::FramePtr& frame,c2::Box rect, id<MTLTexture> target,
               id<CAMetalDrawable> drawable=nil,const c2::CubePtr& grade={});

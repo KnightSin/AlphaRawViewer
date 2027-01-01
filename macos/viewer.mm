@@ -346,6 +346,17 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(device){
         try {
             _renderer=std::make_unique<alpha::Renderer>(device);
+#if defined(__arm64__)
+            // One explicitly copied block per renderer. A completion only
+            // passes an integer ticket, never an escaping stack callback.
+            _renderer->setResume(^(uint64_t version){
+                ARViewer* v=weak;
+                if(!v || v->_closed || !v.window || v->_presented!=version ||
+                   !v->_renderer || !v->_frame || v->_surface.hidden || v->_browser->inGrid())return;
+                v->_surface.needsDisplay=YES;
+                [v->_surface.layer displayIfNeeded];
+            });
+#endif
             _surface=[self makeSurface:device];
         }catch(const std::exception& e){NSLog(@"Metal: %s",e.what());}
     }
@@ -486,23 +497,12 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #if defined(__arm64__)
     // Keep CPU upload outside the time we hold a drawable.
     if(!peer && !_browser->split() && frame->quality==Quality::Fast){
-        if(!renderer->idle()){
-            __weak ARViewer* owner=self;
-            auto version=_presented;
-            // A busy queue must not hold the AppKit thread in currentDrawable.
-            // On completion invalidate the latest selection, not a saved frame.
-            if(renderer->deferIfBusy(^{
-                ARViewer* v=owner;
-                if(!v || v->_closed || !v.window || v->_presented!=version ||
-                   !v->_renderer || !v->_frame || v->_surface.hidden || v->_browser->inGrid())return;
-                v->_surface.needsDisplay=YES;
-                [v->_surface.layer displayIfNeeded];
-            })){
+        // Let the next completion invalidate the latest selection.
+        if(renderer->deferIfBusy(_presented)){
 #ifdef ALPHA_TRACE
-                ++probe::deferred;
+            ++probe::deferred;
 #endif
-                return;
-            }
+            return;
         }
         renderer->stage(frame);
     }

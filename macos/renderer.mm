@@ -214,13 +214,14 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
         break;
     }
     auto display=drawable?display_:nullptr;
+    auto resume=resume_;
     if(display)display->submitted();
     if(readers || display){
         [cmd addCompletedHandler:^(id<MTLCommandBuffer>){
             if(readers)--(*readers);
             if(display){
-                auto wake=display->completed();
-                if(wake)dispatch_async(dispatch_get_main_queue(),wake);
+                auto ticket=display->completed();
+                if(ticket && resume)dispatch_async(dispatch_get_main_queue(),^{resume(ticket-1);});
             }
         }];
     }

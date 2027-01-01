@@ -61,7 +61,7 @@ int main()try{
     }
     check(sample.expired(),"retained abandoned launch");
     std::cout<<"PASS empty, early, partial, large and abandoned opens, 64 concurrent handoffs\n";
-    alpha::DisplayQueue<int> display;
+    alpha::DisplayQueue display;
     check(display.idle() && !display.deferIfBusy(1),"first frame incorrectly deferred");
     display.submitted();
     check(!display.idle() && !display.deferIfBusy(2),"second drawable unavailable");
@@ -72,7 +72,7 @@ int main()try{
     for(int n=0;n<128;++n){
         display.submitted();
         display.submitted();
-        int delivered=0;
+        uint64_t delivered=0;
         std::thread driver([&]{delivered=display.completed();});
         bool deferred=display.deferIfBusy(5);
         driver.join();
