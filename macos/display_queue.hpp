@@ -15,6 +15,28 @@ struct PreviewStamp final {
     bool operator==(const PreviewStamp&) const = default;
 };
 
+// A pending fast preview already has a main-queue turn. When an existing
+// desktop is valid, let the preview run before one expensive parent paint.
+// The following paint is unconditional so rapid keys can't starve the UI.
+class PaintOrder final {
+    enum class State { Available, Waiting, Due };
+    State state_=State::Available;
+public:
+    bool yieldToPhoto(bool ready){
+        if(ready && state_==State::Available){
+            state_=State::Waiting;
+            return true;
+        }
+        state_=State::Available;
+        return false;
+    }
+    bool restore(){
+        if(state_!=State::Waiting)return false;
+        state_=State::Due;
+        return true;
+    }
+};
+
 // Main-thread state only. Automatic detail follows a submitted preview. The
 // bounded fallback also covers hidden windows and failures to decode or draw.
 // A rearmed dispatch timer may still deliver an earlier event, so consult

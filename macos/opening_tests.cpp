@@ -85,6 +85,18 @@ int main()try{
     check(!detail.preview(6,start+50ms) && detail.next(6,start+70ms)==0,"delayed existing preview");
     std::cout<<"PASS detail follows the first submitted preview, cancellation, quiet time and fallback\n";
 
+    alpha::PaintOrder paint;
+    check(!paint.yieldToPhoto(false) && !paint.restore(),"first paint postponed");
+    check(paint.yieldToPhoto(true) && paint.restore() && !paint.restore(),"lost desktop repaint");
+    check(!paint.yieldToPhoto(true),"continuous navigation starved the desktop");
+    check(paint.yieldToPhoto(true) && !paint.yieldToPhoto(false) && !paint.restore(),
+          "resize or mode switch did not paint");
+    for(int i=0;i<140;++i){
+        bool held=paint.yieldToPhoto(true);
+        check(held==(i%2==0) && paint.restore()==held,"repaint did not make progress");
+    }
+    std::cout<<"PASS bounded preview priority and desktop progress\n";
+
     alpha::DisplayQueue display;
     check(display.idle() && !display.deferIfBusy(1),"first frame incorrectly deferred");
     display.submitted();

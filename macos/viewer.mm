@@ -288,6 +288,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     NSUInteger _requestedDisplay;
     dispatch_source_t _detailTimer;
     alpha::DetailDeadline _detailDeadline;
+    alpha::PaintOrder _paintOrder;
     std::optional<alpha::PreviewStamp> _previewInFlight;
 #endif
     Clock::time_point _lastSelection;
@@ -513,6 +514,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     probe::stage.deferred=probe::deferred;
     probe::stage.resumed=probe::resumed;
     probe::stage.coalesced=probe::coalesced;
+    probe::stage.prioritized=probe::prioritized;
     if(!peer && probe::retry.ticket==_presented+1){
         probe::stage.busy=probe::retry.busy;
         probe::stage.dispatch=probe::retry.dispatch;
@@ -637,6 +639,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             if(!v)return;
             v->_drawPending=NO;
             [v flushPreview:v->_requestedDisplay retry:NO];
+            // Restore the latest desktop even if the selection changed,
+            // became a grid, or a busy drawable deferred the photo itself.
+            if(!v->_closed && v->_paintOrder.restore())v.needsDisplay=YES;
         });
         return;
     }
@@ -1027,6 +1032,21 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     if(!self.wantsUpdateLayer){[super updateLayer];return;}
     auto bounds=self.bounds;
     if(_closed || !_desktop || NSIsEmptyRect(bounds))return;
+#if defined(__arm64__)
+    // Never enter a child MTKView's draw from a parent layer update. A
+    // pending main-queue callback can give the photo one turn of priority.
+    bool ready=_drawPending && _requestedDisplay && _requestedDisplay==_presented &&
+        _frame && _frame->quality==Quality::Fast && _renderer && !_surface.hidden &&
+        !_scanning && !_browser->inGrid() && !_browser->split() && !self.inLiveResize &&
+        !_snapshot && !_peerSnapshot && self.layer.contents &&
+        (self.window.occlusionState & NSWindowOcclusionStateVisible);
+    if(_paintOrder.yieldToPhoto(ready)){
+#ifdef ALPHA_TRACE
+        ++probe::prioritized;
+#endif
+        return;
+    }
+#endif
     auto scale=self.window?self.window.backingScaleFactor:self.layer.contentsScale;
     if(!_backing.update(self.layer,bounds.size,scale,^{[self drawDesktop:bounds];})){
         NSLog(@"Window redraw failed at %.0f x %.0f",NSWidth(bounds),NSHeight(bounds));
@@ -2067,6 +2087,21 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
             if(!_frame || _frame!=b.images.get(b.current(),Quality::Fast).frame)
                 throw Problem("stale visible image");
         }
+#if defined(__arm64__)
+        // A run of cached selections must not starve the shared desktop,
+        // even when the parent wants to paint before the preview callback.
+        if(_renderer && (self.window.occlusionState & NSWindowOcclusionStateVisible)){
+            auto last=_backingVersion;
+            self.needsDisplay=YES;
+            [self.window displayIfNeeded];
+            [self.layer displayIfNeeded];
+            wait([&]{return !_drawPending && _backingVersion>last;},
+                 "desktop lost its repaint after rapid navigation");
+            if(b.index()!=0 || !_frame || _frame!=b.images.get(b.current(),_frame->quality).frame)
+                throw Problem("desktop changed selection during repaint");
+            std::cout<<"PASS shared desktop repainted after 64 cached selections"<<std::endl;
+        }
+#endif
         auto point=NSMakePoint(NSMidX(_layout.canvas),NSMidY(_layout.canvas));
         [self mouseDown:mouse(NSEventTypeLeftMouseDown,point,2)];
         if(b.view.zoom!=1)throw Problem("double click");

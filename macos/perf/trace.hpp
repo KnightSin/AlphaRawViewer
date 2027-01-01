@@ -20,7 +20,7 @@ struct Command {
     std::atomic<int> success{-1};
 };
 inline std::array<Command,16> commands{};
-inline int issued=0,fallback=0,deferred=0,resumed=0,coalesced=0;
+inline int issued=0,fallback=0,deferred=0,resumed=0,coalesced=0,prioritized=0;
 inline std::atomic<int> completed{0};
 // Only the main queue reads or changes this state. A driver completion
 // captures its own timestamp by value before enqueuing the numeric ticket.
@@ -46,7 +46,7 @@ struct Stages {
     Time begin{},drawable{},allocation{},upload{},mipmaps{},encoding{},present{},commit{};
     int submitted=0,finished=0,after=0;
     size_t updates=0,copies=0;
-    int deferred=0,resumed=0,coalesced=0;
+    int deferred=0,resumed=0,coalesced=0,prioritized=0;
     double busy=0,dispatch=0,wakeGpu=-1,wakeLag=-1;
 };
 inline Stages stage;
@@ -64,7 +64,7 @@ inline void report(Time launch){
     std::cout<<"METRIC,warmup_start_ms,0,"<<duration(launch,warmupStart)<<"\n"
              <<"METRIC,warmup_done_ms,0,"<<warmupDone.load()<<"\n";
 #endif
-    std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit submitted completed completed_after updates copies deferred resumed coalesced busy_ms dispatch_ms wake_gpu_ms wake_lag_ms\n";
+    std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit submitted completed completed_after updates copies deferred resumed coalesced busy_ms dispatch_ms wake_gpu_ms wake_lag_ms prioritized\n";
     for(auto& s:samples){
         if(!s.index)continue;
         auto& d=s.draw;
@@ -86,7 +86,7 @@ inline void report(Time launch){
         }
         std::cout<<" "<<d.submitted<<" "<<d.finished<<" "<<d.after
                  <<" "<<d.updates<<" "<<d.copies<<" "<<d.deferred<<" "<<d.resumed<<" "<<d.coalesced
-                 <<" "<<d.busy<<" "<<d.dispatch<<" "<<d.wakeGpu<<" "<<d.wakeLag<<"\n";
+                 <<" "<<d.busy<<" "<<d.dispatch<<" "<<d.wakeGpu<<" "<<d.wakeLag<<" "<<d.prioritized<<"\n";
     }
     std::cout<<"BUFFER ordinal from_launch scheduled_ms completed_ms gpu_ms presented_ms callback_ms ok\n";
     int ordinal=0;

@@ -19,6 +19,16 @@ double initialMs=0,firstPhotoMs=0;
 struct Timing {
     using Time=c2::Clock::time_point;
     Time lastSubmission{};
+    // Reuse the draw entry timestamp. Distinguish waiting for a first
+    // attempt from a retry in the same formal run, without Metal probes.
+    Time firstAttempt{};
+    int attempts=0;
+    struct Attempts {
+        int count{};
+        double retryMs{};
+    };
+    std::array<Attempts,3> earlyAttempts{};
+    Attempts worstAttempts{};
 #ifdef ALPHA_TRACE
     // Keep these observations in the test driver so that both the pinned
     // renderer and the current renderer see the same launch probes.
@@ -50,9 +60,14 @@ struct Timing {
             return std::chrono::duration<double,std::milli>(end-start).count();
         };
         if(key==perf::actions)lastSubmission=now;
-        if(key>=1 && key<=int(early.size()))early[key-1]={posted,received,handled,drawing,now};
+        Attempts entry{attempts,elapsed(firstAttempt,drawing)};
+        if(key>=1 && key<=int(early.size())){
+            early[key-1]={posted,received,handled,drawing,now};
+            earlyAttempts[key-1]=entry;
+        }
         if(elapsed(posted,now)>worst && handled>=received && drawing>=handled){
             worst=elapsed(posted,now);worstKey=key;
+            worstAttempts=entry;
             queue=elapsed(posted,received);input=elapsed(received,handled);
             waiting=elapsed(handled,drawing);draw=elapsed(drawing,now);
         }
@@ -70,9 +85,16 @@ struct Timing {
         perf::metric("launch_return_ms",0,since(launched));
         perf::metric("first_turn_ms",0,firstTurn==Time{}?-1.:since(firstTurn));
 #endif
+        auto report=[](const std::string& label,Attempts a){
+            perf::require(a.count>=1 && a.retryMs>=0,"missing draw attempt");
+            perf::metric((label+"_attempts").c_str(),0,a.count);
+            perf::metric((label+"_retry_ms").c_str(),0,a.retryMs);
+        };
+        report("phase",worstAttempts);
         constexpr const char* phases[]={"queue","input","waiting","draw"};
         for(size_t i=0;i<early.size();++i){
             const auto& t=early[i];
+            report(std::format("key{}",i+1),earlyAttempts[i]);
             perf::require(t.front()!=c2::Clock::time_point{} && std::is_sorted(t.begin(),t.end()),
                           "missing or unordered early key timestamps");
 #ifdef ALPHA_TRACE
@@ -132,6 +154,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
             auto posted=c2::Clock::now();
             dispatch_async(dispatch_get_main_queue(),^{
                 timing.posted=posted;timing.received=c2::Clock::now();timing.key=++timing.sequence;
+                timing.attempts=0;
                 unichar c=forward?NSRightArrowFunctionKey:NSLeftArrowFunctionKey;
                 auto s=[NSString stringWithCharacters:&c length:1];
                 auto event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
@@ -179,6 +202,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
 #endif
 - (void)drawInMTKView:(MTKView*)view {
     timing.drawing=c2::Clock::now();
+    if(timing.key && ++timing.attempts==1)timing.firstAttempt=timing.drawing;
 #ifdef ALPHA_TRACE
     probe::stage={timing.drawing};
 #endif
