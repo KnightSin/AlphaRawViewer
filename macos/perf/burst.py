@@ -250,6 +250,12 @@ def main():
                 mode = "unpaced" if unpaced else "nav"
                 adapter, summary, keys, trace, buffers = capture(exe, roll, scratch, mode)
                 adapters.add(adapter)
+                if probes:
+                    # The old reference has one offscreen command. Only
+                    # split preparation can report a distinct blit receipt.
+                    if "warmup_mips_ms" in summary and summary["warmup_mips_ms"] <= 0:
+                        raise ValueError("offscreen mipmap preparation failed")
+                    summary.setdefault("warmup_mips_ms", -1)
                 if writer is None:
                     writer = csv.DictWriter(g, fieldnames=["variant", "round", *summary])
                     writer.writeheader()

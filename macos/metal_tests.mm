@@ -121,7 +121,8 @@ static void checkCompletions(id<MTLDevice> device){
         pair.track(cmd,true,readers);
     }
     CHECK(pair.deferIfBusy(5) && pair.deferIfBusy(6));
-    gate.signaledValue=2;
+    // One pass reached its signal. The second pass has no signal yet.
+    gate.signaledValue=1;
     timeout=[NSDate dateWithTimeIntervalSinceNow:3];
     while(wakes==1 && [timeout timeIntervalSinceNow]>0)
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
@@ -134,7 +135,8 @@ static void checkCompletions(id<MTLDevice> device){
     timeout=[NSDate dateWithTimeIntervalSinceNow:3];
     while(!drained && [timeout timeIntervalSinceNow]>0)
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
-    CHECK(drained && pair.idle() && wakes==2 && readers->load()==0);
+    CHECK(drained && pair.idle() && wakes==2 && readers->load()==0 && gate.signaledValue==2);
+    std::cout<<"PASS preceding GPU signal resumes a full pair with both readers retained\n";
     std::cout<<"PASS Metal GPU signal, main-thread listener and delayed completion ownership\n";
 }
 #endif

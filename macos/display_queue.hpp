@@ -129,9 +129,9 @@ public:
         return number && confirmed_.compare_exchange_strong(number,uint64_t{});
     }
 
-    // Main thread only. The GPU reached the end of the latest render pass
-    // but a driver completion callback may still be waiting to run. The
-    // event and callback race for one ticket, never for texture ownership.
+    // Main thread only. At least one of the two passes reached its signal
+    // but a driver completion callback may still be waiting to run. Check
+    // the pair is current. Neither the event nor its ticket owns a texture.
     uint64_t takeProgress(uint64_t sequence){
         if(!sequence || sequence!=issued_)return 0;
         std::lock_guard guard(mutex_);
@@ -144,7 +144,7 @@ public:
         if(!overlapping())return false;
         std::lock_guard guard(mutex_);
         auto active=active_.load();
-        // At most two unfinished passes. Only the latest GPU signal can
+        // At most two unfinished passes. A signal for this pair can
         // provide a slot before a completion, and only for one new command.
         if(active<2 || (active==2 && progressed_==issued_))return false;
         follow_.store(0);

@@ -35,9 +35,38 @@ void require(id object,NSError* error) {
     if(!object)throw Problem(error?error.localizedDescription.UTF8String:"无法初始化 Metal");
 }
 #if defined(__arm64__)
-// Exercise the actual mipmap and photo pipelines before the first drawable.
-// These private test pixels never touch a window or the preview cache.
-void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLRenderPipelineState> pipeline){
+// Kick off the first mipmap kernel before compiling the photo pipeline.
+// The two priming commands share one private queue, never a drawable,
+// preview texture or dependency with the window's command queue.
+id<MTLTexture> prepareMips(id<MTLDevice> device,id<MTLCommandQueue> queue){
+    auto tile=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:16 height:16 mipmapped:YES];
+    tile.storageMode=MTLStorageModeShared;
+    tile.usage=MTLTextureUsageShaderRead;
+    auto source=[device newTextureWithDescriptor:tile];
+    if(!source)return nil;
+    std::array<uint32_t,16*16> pixels{};
+    [source replaceRegion:MTLRegionMake2D(0,0,16,16) mipmapLevel:0
+                withBytes:pixels.data() bytesPerRow:16*4];
+    auto command=[queue commandBuffer];
+    auto blit=[command blitCommandEncoder];
+    if(!blit)return nil;
+    [blit generateMipmapsForTexture:source];
+    [blit endEncoding];
+#ifdef ALPHA_TRACE
+    auto start=c2::Clock::now();
+    probe::warmupStart=start;
+    [command addCompletedHandler:^(id<MTLCommandBuffer> buffer){
+        if(buffer.status==MTLCommandBufferStatusCompleted)
+            probe::warmupMips=probe::duration(start,c2::Clock::now());
+    }];
+#endif
+    [command commit];
+    return source;
+}
+
+void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue,
+                  id<MTLRenderPipelineState> pipeline,id<MTLTexture> source){
     auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:1 height:1 mipmapped:NO];
     desc.storageMode=MTLStorageModePrivate;
@@ -46,20 +75,6 @@ void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLRenderPip
     if(!target)return;
     auto command=[queue commandBuffer];
     if(!command)return;
-    auto tile=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-        width:16 height:16 mipmapped:YES];
-    tile.storageMode=MTLStorageModeShared;
-    tile.usage=MTLTextureUsageShaderRead;
-    auto source=[device newTextureWithDescriptor:tile];
-    if(source){
-        std::array<uint32_t,16*16> pixels{};
-        [source replaceRegion:MTLRegionMake2D(0,0,16,16) mipmapLevel:0
-                    withBytes:pixels.data() bytesPerRow:16*4];
-        auto blit=[command blitCommandEncoder];
-        if(!blit)return;
-        [blit generateMipmapsForTexture:source];
-        [blit endEncoding];
-    }
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
     auto color=pass.colorAttachments[0];
     color.texture=target;
@@ -68,17 +83,14 @@ void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLRenderPip
     color.clearColor=MTLClearColorMake(9./255,11./255,14./255,1);
     auto encoder=[command renderCommandEncoderWithDescriptor:pass];
     if(!encoder)return;
-    if(source){
-        float bounds[]{0.f,0.f,1.f,1.f};
-        [encoder setRenderPipelineState:pipeline];
-        [encoder setVertexBytes:bounds length:sizeof(bounds) atIndex:0];
-        [encoder setFragmentTexture:source atIndex:0];
-        [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-    }
+    float bounds[]{0.f,0.f,1.f,1.f};
+    [encoder setRenderPipelineState:pipeline];
+    [encoder setVertexBytes:bounds length:sizeof(bounds) atIndex:0];
+    [encoder setFragmentTexture:source atIndex:0];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [encoder endEncoding];
 #ifdef ALPHA_TRACE
-    auto start=c2::Clock::now();
-    probe::warmupStart=start;
+    const auto start=probe::warmupStart;
     [command addCompletedHandler:^(id<MTLCommandBuffer> buffer){
         if(buffer.status==MTLCommandBufferStatusCompleted)
             probe::warmupDone=probe::duration(start,c2::Clock::now());
@@ -129,6 +141,12 @@ std::unique_ptr<Renderer> Renderer::forWindow(id<MTLDevice> device){
 
 Renderer::Renderer(id<MTLDevice> device):device_(device),queue_([device newCommandQueue]) {
     require(queue_,nil);
+#if defined(__arm64__)
+    static dispatch_once_t prepared;
+    __block id<MTLCommandQueue> priming=nil;
+    dispatch_once(&prepared,^{priming=[device newCommandQueueWithMaxCommandBufferCount:2];});
+    id<MTLTexture> source=priming?prepareMips(device,priming):nil;
+#endif
     NSError* err=nil;
     auto library=[device newLibraryWithSource:[NSString stringWithUTF8String:shader] options:nil error:&err];
     require(library,err);
@@ -140,10 +158,7 @@ Renderer::Renderer(id<MTLDevice> device):device_(device),queue_([device newComma
     pipeline_=[device newRenderPipelineStateWithDescriptor:desc error:&err];
     require(pipeline_,err);
 #if defined(__arm64__)
-    // The comparison pane creates its own renderer later. Only the first
-    // queue in the process needs the offscreen pass.
-    static dispatch_once_t prepared;
-    dispatch_once(&prepared,^{prepareQueue(device_,queue_,pipeline_);});
+    if(source)prepareQueue(device_,priming,pipeline_,source);
 #endif
 }
 
@@ -268,7 +283,9 @@ bool FrameCompletions::deferIfBusy(uint64_t version){
 #ifdef ALPHA_TRACE
     ++probe::listening;
 #endif
-    [progress_ notifyListener:listener_ atValue:sequence block:^(id<MTLSharedEvent>,uint64_t){
+    // A completed render pass immediately before this one is enough.
+    // The callback still has to match the newest submission and ticket.
+    [progress_ notifyListener:listener_ atValue:threshold_ block:^(id<MTLSharedEvent>,uint64_t){
         const auto ticket=display->takeProgress(sequence);
         if(!ticket)return;
 #ifdef ALPHA_TRACE
@@ -286,11 +303,12 @@ void FrameCompletions::track(id<MTLCommandBuffer> command,bool onscreen,
     if(!readers && !display)return;
     if(readers)++(*readers);
     const auto sequence=display?display->submitted():0;
-    // Never add a signal to a solitary command. If two passes overlap,
-    // allow the GPU to report progress independently of CPU callbacks.
-    // All encoders are closed. No GPU wait is inserted.
-    if(display && progress_ && display->overlapping()){
+    // Mark the first photo as well as overlapping passes. A second
+    // key often arrives with both the initial photo and key 1 in flight.
+    // Use the preceding signal only for adjacent passes on this queue.
+    if(display && progress_ && (sequence==1 || display->overlapping())){
         [command encodeSignalEvent:progress_ value:sequence];
+        threshold_=encoded_ && encoded_+1==sequence?encoded_:sequence;
         encoded_=sequence;
 #ifdef ALPHA_TRACE
         ++probe::signals;
@@ -381,9 +399,9 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
         probe::stage.levels=unsigned(image_.mipmapLevelCount);
         auto i=probe::issued++;
         auto stamp=c2::Clock::now();
+        const double media=size_t(i)<probe::commands.size()?CACurrentMediaTime():0.;
         if(size_t(i)<probe::commands.size()){
             probe::commands[i].submit=stamp;
-            const auto media=CACurrentMediaTime();
             [drawable addPresentedHandler:^(id<MTLDrawable> shown){
                 auto& sample=probe::commands[i];
                 sample.presented=shown.presentedTime>0?1000.*(shown.presentedTime-media):0.;
@@ -397,8 +415,13 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
             if(size_t(i)<probe::commands.size()){
                 auto& sample=probe::commands[i];
                 sample.completed=probe::duration(stamp,c2::Clock::now());
+                const auto arrived=CACurrentMediaTime();
                 auto start=finished.GPUStartTime,end=finished.GPUEndTime;
-                if(start>0 && end>=start)sample.gpu=1000.*(end-start);
+                if(start>0 && end>=start){
+                    sample.gpu=1000.*(end-start);
+                    if(start>=media)sample.beforeGpu=1000.*(start-media);
+                    if(arrived>=end)sample.afterGpu=1000.*(arrived-end);
+                }
                 sample.success=(finished.status==MTLCommandBufferStatusCompleted);
             }
             ++probe::completed;

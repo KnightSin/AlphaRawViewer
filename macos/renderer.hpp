@@ -18,7 +18,7 @@ class FrameCompletions final {
     void (^resume_)(uint64_t)=nil;
     id<MTLSharedEvent> progress_=nil;
     MTLSharedEventListener* listener_=nil;
-    uint64_t encoded_{},armed_{};
+    uint64_t encoded_{},threshold_{},armed_{};
 public:
     void setResume(void (^handler)(uint64_t)){resume_=[handler copy];}
     void useProgress(id<MTLSharedEvent> event);

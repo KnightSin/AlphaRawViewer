@@ -10,13 +10,14 @@ using namespace c2;
 using Time=Clock::time_point;
 #if defined(__arm64__)
 inline Time warmupStart{};
-inline std::atomic<double> warmupDone{-1};
+inline std::atomic<double> warmupMips{-1},warmupDone{-1};
 #endif
 // Track the first 16 submissions including the first image before any input.
 // Keep only scalars here, never references to command buffers or drawables.
 struct Command {
     Time submit{};
     std::atomic<double> scheduled{-1},completed{-1},gpu{-1},presented{-1},callback{-1};
+    std::atomic<double> beforeGpu{-1},afterGpu{-1};
     std::atomic<int> success{-1};
 };
 inline std::array<Command,16> commands{};
@@ -65,6 +66,7 @@ inline double duration(Time a,Time b){
 inline void report(Time launch){
 #if defined(__arm64__)
     std::cout<<"METRIC,warmup_start_ms,0,"<<duration(launch,warmupStart)<<"\n"
+             <<"METRIC,warmup_mips_ms,0,"<<warmupMips.load()<<"\n"
              <<"METRIC,warmup_done_ms,0,"<<warmupDone.load()<<"\n";
 #endif
     std::cout<<"TRACE key from_launch queue input waiting drawable allocation upload mipmaps encoding present commit submitted completed completed_after updates copies deferred resumed coalesced busy_ms dispatch_ms wake_gpu_ms wake_lag_ms prioritized levels confirmed signals listening signaled followed\n";
@@ -92,13 +94,14 @@ inline void report(Time launch){
                  <<" "<<d.busy<<" "<<d.dispatch<<" "<<d.wakeGpu<<" "<<d.wakeLag<<" "<<d.prioritized<<" "<<d.levels<<" "<<d.confirmed
                  <<" "<<d.signals<<" "<<d.listening<<" "<<d.signaled<<" "<<d.followed<<"\n";
     }
-    std::cout<<"BUFFER ordinal from_launch scheduled_ms completed_ms gpu_ms presented_ms callback_ms ok\n";
+    std::cout<<"BUFFER ordinal from_launch scheduled_ms completed_ms gpu_ms presented_ms callback_ms before_gpu_ms after_gpu_ms ok\n";
     int ordinal=0;
     for(auto& c:commands){
         if(!c.submit.time_since_epoch().count())break;
         std::cout<<"BUFFER "<<++ordinal<<" "<<duration(launch,c.submit)
                  <<" "<<c.scheduled.load()<<" "<<c.completed.load()<<" "<<c.gpu.load()
-                 <<" "<<c.presented.load()<<" "<<c.callback.load()<<" "<<c.success.load()<<"\n";
+                 <<" "<<c.presented.load()<<" "<<c.callback.load()
+                 <<" "<<c.beforeGpu.load()<<" "<<c.afterGpu.load()<<" "<<c.success.load()<<"\n";
     }
 }
 } // namespace probe
