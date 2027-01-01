@@ -145,14 +145,16 @@ def main():
     probes = single or trace_pair
     variants = [("trace", current)] if single else [("baseline", Path(sys.argv[4])), ("optimized", current)]
     base = os.environ.get("ALPHA_BURST_BASE", "")
-    rounds = 8
-    if single:
-        variants = [(case,current) for case in ["trace","shader","mips","shader-once","once","later","shader-later","shader-layer","layer","shader-flush"]]
+    first_preview = base in {"31591490eda1c34c71264285dbeb6837267edafb",
+                             "d0af7ae36077a4ffb8cd15fc5600dde1b2e2083b"}
+    rounds = 6
     if trace_pair:
         rounds = 8
     elif not probes:
-        rounds = {"31591490eda1c34c71264285dbeb6837267edafb": 20,
-                  "88d86b531e79f43648cdf871559d2a29859131db": 12}.get(base, 6)
+        if first_preview:
+            rounds = 20
+        elif base == "88d86b531e79f43648cdf871559d2a29859131db":
+            rounds = 12
     dest.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="burst-", dir=os.environ.get("RUNNER_TEMP")))
     roll, _ = navigation_roll(scratch, samples)
@@ -165,13 +167,7 @@ def main():
         points.writerow(["variant", "round", *[f"ms{i+1}" for i in range(140)]])
         writer = None
         for n in range(rounds):
-            order = variants
-            if single:
-                shift = (n // 2) % len(variants)
-                order = variants[shift:] + variants[:shift]
-            for label, exe in (order if n % 2 == 0 else reversed(order)):
-                if single:
-                    os.environ['ALPHA_FIRST_TEST'] = label
+            for label, exe in (variants if n % 2 == 0 else reversed(variants)):
                 adapter, summary, keys, trace, buffers = capture(exe, roll, scratch)
                 adapters.add(adapter)
                 if writer is None:
@@ -210,7 +206,7 @@ def main():
     (dest/"host.txt").write_text("\n".join(environment)+"\n")
     if not probes:
         report = report_pair(results, base)
-        if base == "31591490eda1c34c71264285dbeb6837267edafb":
+        if first_preview:
             report += "\n" + measure_opens(dest, roll, scratch, variants, adapters)
         (dest/"summary.md").write_text(report, encoding="utf-8")
         if "GITHUB_STEP_SUMMARY" in os.environ:

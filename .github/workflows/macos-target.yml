@@ -62,11 +62,22 @@ jobs:
           sparse-checkout: |
             macos
             src
+      - name: Fetch the previous first-preview implementation
+        if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') && contains(github.event.head_commit.message, '[first]') && contains(github.event.head_commit.message, '[tail]') }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: d0af7ae36077a4ffb8cd15fc5600dde1b2e2083b
+          path: perf-prior
+          sparse-checkout: |
+            macos
+            src
       - name: Configure
         run: |
           cmake -S macos -B build/mac -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="${{ inputs.arch }}" -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-            -DALPHA_SAMPLES="$RUNNER_TEMP/samples" -DALPHA_REFERENCE="$GITHUB_WORKSPACE/perf-reference"
+            -DALPHA_SAMPLES="$RUNNER_TEMP/samples" -DALPHA_REFERENCE="$GITHUB_WORKSPACE/perf-reference" \
+            -DALPHA_PRIOR="$GITHUB_WORKSPACE/perf-prior"
       - name: Compile
         run: cmake --build build/mac --parallel 3
       - name: Verify linked architecture
@@ -132,6 +143,14 @@ jobs:
           fi
           cmake --build build/mac --target viewer_perf viewer_ref --parallel 3
           python3 macos/perf/burst.py "$RUNNER_TEMP/samples" burst build/mac/viewer_perf/AlphaBench build/mac/viewer_ref/AlphaBench
+      - name: Check the previous first-preview implementation on the same runner
+        if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') && contains(github.event.head_commit.message, '[first]') && contains(github.event.head_commit.message, '[tail]') }}
+        run: |
+          export ALPHA_BURST_BASE="$(git -C perf-prior rev-parse HEAD)"
+          test "$ALPHA_BURST_BASE" = d0af7ae36077a4ffb8cd15fc5600dde1b2e2083b
+          cmake --build build/mac --target viewer_prior --parallel 3
+          python3 macos/perf/burst.py "$RUNNER_TEMP/samples" burst/prior \
+            build/mac/viewer_perf/AlphaBench build/mac/viewer_prior/AlphaBench
       - name: Verify first Metal completions after uninstrumented pairs
         if: ${{ !inputs.cross && inputs.arch == 'arm64' && contains(github.event.head_commit.message, '[burst]') && contains(github.event.head_commit.message, '[metal]') }}
         run: |

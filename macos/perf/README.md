@@ -10,7 +10,8 @@
 
 单独使用以下标记，常规的原生窗口测试和交叉编译照常执行。仅原生 arm64 任务启动额外测量，下载该任务的 `burst-arm64` 制品可取得逐次数据。
 
-- `[ui] [metal] [burst] [arm15] [first]` 复测首图与连续翻片。两个 Apple Silicon 系统各自重新构建同一份[上轮正式版 3159149](https://github.com/KnightSin/AlphaRawViewer/commit/31591490eda1c34c71264285dbeb6837267edafb)和本次提交。每个系统先交替运行 20 对 140 次翻片，再分别对 NEF、CR3、文件夹入口运行 10 对直接打开测试。每次使用全新进程。最后另跑 8 对带诊断的翻片。两版使用同一份测量驱动、相同样片与窗口尺寸。常规 Intel、交叉编译、Windows 3.2.0 截图对照不变。
+- `[ui] [metal] [burst] [arm15] [first]` 复测首图与连续翻片。两个 Apple Silicon 系统各自重新构建同一份[初始基线 3159149](https://github.com/KnightSin/AlphaRawViewer/commit/31591490eda1c34c71264285dbeb6837267edafb)和本次提交。每个系统先交替运行 20 对 140 次翻片，再分别对 NEF、CR3、文件夹入口运行 10 对直接打开测试。每次使用全新进程。最后另跑 8 对带诊断的翻片。两版使用同一份测量驱动、相同样片与窗口尺寸。常规 Intel、交叉编译、Windows 3.2.0 截图对照不变。
+- 在这些标记后附加 `[tail]`，在同一台运行器另外构建[上个首张预览实现 d0af7ae](https://github.com/KnightSin/AlphaRawViewer/commit/d0af7ae36077a4ffb8cd15fc5600dde1b2e2083b)。在两组正式计时都结束后再单独采集诊断。第二组结果存放在 `burst-arm64/prior/`，包括另行运行的 20 对连续翻片和每个入口 10 对直接打开。两组各自重新启动进程，分别与对应基线配对。比较峰值时同时检查 `slowest` 和 `over100`，避免将单次峰值的变化解释为每轮的普遍变化。
 - `[ui] [metal] [burst] [arm15]` 针对共享自绘界面出现的第二、第三次翻片停顿。以[共享自绘 UI 版本 88d86b5](https://github.com/KnightSin/AlphaRawViewer/commit/88d86b531e79f43648cdf871559d2a29859131db)为基线。两台原生 Apple Silicon 主机分别运行 macOS 15 和 `macos-latest`，各自在同一个任务内重新构建两版，交替先后各跑 12 轮。常规窗口操作、Intel 原生测试、交叉编译和七组界面检查仍执行。两个 Actions 运行分别提供自己的 `burst-arm64` 制品。去掉 `[ui]` 可单独测试一个系统。
 - `[ui] [burst]` 用[界面改造前的版本](https://github.com/KnightSin/AlphaRawViewer/commit/2e4c824a820c4fa6b1dada6361e85327c505b874)作为同机对照，同时运行[跨平台界面检查](../ui/README.md)。制品中的 `baseline` 是对照版本，`optimized` 是当前提交，标签只区分版本，具体快慢以数据为准。
 - 单独使用 `[burst]` 时同机对比当前代码和[出现首次连翻停顿的 05f4871](https://github.com/KnightSin/AlphaRawViewer/commit/05f487123b062128e1638b25c53e088d8ce76050)。使用相同编译参数、进程名、样片和按键代码。各运行六次，每轮交换先后顺序。两版均保留胶片带、信息栏、纹理缩略层和默认的 Metal 同步设置。无需创建两个万张目录。
