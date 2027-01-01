@@ -5,6 +5,7 @@
 #include "trace.hpp"
 #endif
 #include "viewer.hpp"
+#include "renderer.hpp"
 #include "browser.hpp"
 
 // Compile the shipping view into a separate test executable. Never put a
@@ -19,15 +20,31 @@ struct Timing {
     c2::Clock::time_point posted,received,handled,drawing;
     double worst=0,queue=0,input=0,waiting=0,draw=0;
     int key=0,worstKey=0,sequence=0;
+    // Preserve the same host timestamps for all three builds, even when
+    // the worst stall in a round was much later. Format only after key 140.
+    std::array<std::array<c2::Clock::time_point,5>,3> early{};
     void finish(){
         auto now=c2::Clock::now();
         auto elapsed=[](auto start,auto end){
             return std::chrono::duration<double,std::milli>(end-start).count();
         };
+        if(key>=1 && key<=int(early.size()))early[key-1]={posted,received,handled,drawing,now};
         if(elapsed(posted,now)>worst && handled>=received && drawing>=handled){
             worst=elapsed(posted,now);worstKey=key;
             queue=elapsed(posted,received);input=elapsed(received,handled);
             waiting=elapsed(handled,drawing);draw=elapsed(drawing,now);
+        }
+    }
+    void reportEarly() const{
+        constexpr const char* phases[]={"queue","input","waiting","draw"};
+        for(size_t i=0;i<early.size();++i){
+            const auto& t=early[i];
+            perf::require(t.front()!=c2::Clock::time_point{} && std::is_sorted(t.begin(),t.end()),
+                          "missing or unordered early key timestamps");
+            for(size_t j=0;j<4;++j){
+                double ms=std::chrono::duration<double,std::milli>(t[j+1]-t[j]).count();
+                perf::metric(std::format("key{}_{}_ms",i+1,phases[j]).c_str(),0,ms);
+            }
         }
     }
 } timing;
@@ -98,6 +115,7 @@ void onSubmit(NSWindow* window,alpha::Browser& b,bool scanning,const c2::FramePt
             timing.worstKey,timing.queue,timing.input,timing.waiting,timing.draw);
         perf::metric("first_photo_ms",0,firstPhotoMs);
         perf::metric("initial_ms",0,initialMs);
+        timing.reportEarly();
         perf::metric("submissions",0,submissions);
         perf::metric("full_starts",0,b.images.starts()[int(c2::Quality::Full)]);
 #ifdef ALPHA_TRACE
@@ -209,6 +227,9 @@ int main(int argc,char** argv)try {
             requested=trial->expected.front()->path;
         }
         launch=c2::Clock::now();
+#ifdef ALPHA_EARLY_METAL
+        alpha::Renderer::startPreparing();
+#endif
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];

@@ -34,10 +34,9 @@ void require(id object,NSError* error) {
     if(!object)throw Problem(error?error.localizedDescription.UTF8String:"无法初始化 Metal");
 }
 #if defined(__arm64__)
-// Start the first render pass while AppKit builds the window. The private
-// target never consumes a drawable or changes the selected photo. Resource
-// pressure can skip this pass without disabling the normal renderer.
-void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue){
+// Exercise the actual mipmap and photo pipelines before the first drawable.
+// These private test pixels never touch a window or the preview cache.
+void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLRenderPipelineState> pipeline){
     auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:1 height:1 mipmapped:NO];
     desc.storageMode=MTLStorageModePrivate;
@@ -46,6 +45,20 @@ void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue){
     if(!target)return;
     auto command=[queue commandBuffer];
     if(!command)return;
+    auto tile=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:16 height:16 mipmapped:YES];
+    tile.storageMode=MTLStorageModeShared;
+    tile.usage=MTLTextureUsageShaderRead;
+    auto source=[device newTextureWithDescriptor:tile];
+    if(source){
+        std::array<uint32_t,16*16> pixels{};
+        [source replaceRegion:MTLRegionMake2D(0,0,16,16) mipmapLevel:0
+                    withBytes:pixels.data() bytesPerRow:16*4];
+        auto blit=[command blitCommandEncoder];
+        if(!blit)return;
+        [blit generateMipmapsForTexture:source];
+        [blit endEncoding];
+    }
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
     auto color=pass.colorAttachments[0];
     color.texture=target;
@@ -54,6 +67,13 @@ void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue){
     color.clearColor=MTLClearColorMake(9./255,11./255,14./255,1);
     auto encoder=[command renderCommandEncoderWithDescriptor:pass];
     if(!encoder)return;
+    if(source){
+        float bounds[]{0.f,0.f,1.f,1.f};
+        [encoder setRenderPipelineState:pipeline];
+        [encoder setVertexBytes:bounds length:sizeof(bounds) atIndex:0];
+        [encoder setFragmentTexture:source atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    }
     [encoder endEncoding];
 #ifdef ALPHA_TRACE
     auto start=c2::Clock::now();
@@ -65,8 +85,40 @@ void prepareQueue(id<MTLDevice> device,id<MTLCommandQueue> queue){
 #endif
     [command commit];
 }
+
+// Start Metal-only work beside AppKit initialization. Only the main thread
+// consumes this one-use renderer. dispatch_once also covers a launch where
+// the viewer arrives before the worker, without scheduling a second compile.
+std::unique_ptr<Renderer> firstRenderer;
+void prepareFirstRenderer(){
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        @autoreleasepool {
+            auto device=MTLCreateSystemDefaultDevice();
+            if(device){
+                try {firstRenderer=std::make_unique<Renderer>(device);}
+                catch(const std::exception&){ /* Retry normally at view creation. */ }
+            }
+        }
+    });
+}
 #endif
 }
+#if defined(__arm64__)
+void Renderer::startPreparing(){
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        prepareFirstRenderer();
+    });
+}
+
+std::unique_ptr<Renderer> Renderer::forWindow(id<MTLDevice> device){
+    prepareFirstRenderer();
+    auto first=std::move(firstRenderer);
+    if(first && first->device_==device)return first;
+    return std::make_unique<Renderer>(device);
+}
+#endif
+
 Renderer::Renderer(id<MTLDevice> device):device_(device),queue_([device newCommandQueue]) {
     require(queue_,nil);
     NSError* err=nil;
@@ -83,7 +135,7 @@ Renderer::Renderer(id<MTLDevice> device):device_(device),queue_([device newComma
     // The comparison pane creates its own renderer later. Only the first
     // queue in the process needs the offscreen pass.
     static dispatch_once_t prepared;
-    dispatch_once(&prepared,^{prepareQueue(device_,queue_);});
+    dispatch_once(&prepared,^{prepareQueue(device_,queue_,pipeline_);});
 #endif
 }
 
@@ -166,6 +218,32 @@ void Renderer::stage(const FramePtr& frame){
     stagedSerial_=frame->serial;
 }
 
+#if defined(__arm64__)
+void FrameCompletions::track(id<MTLCommandBuffer> command,bool onscreen,
+                             std::shared_ptr<std::atomic<unsigned>> readers){
+    auto display=(onscreen && resume_)?display_:nullptr;
+    if(!readers && !display)return;
+    if(readers)++(*readers);
+    if(display)display->submitted();
+    auto resume=resume_;
+    [command addCompletedHandler:^(id<MTLCommandBuffer>){
+        if(readers)--(*readers);
+        if(!display)return;
+        auto ticket=display->completed();
+        if(!ticket)return;
+#ifdef ALPHA_TRACE
+        auto completedAt=Clock::now();
+#endif
+        dispatch_async(dispatch_get_main_queue(),^{
+#ifdef ALPHA_TRACE
+            probe::retry.notify(ticket,completedAt);
+#endif
+            resume(ticket-1);
+        });
+    }];
+}
+#endif
+
 bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMetalDrawable> drawable,
                     const CubePtr& grade) {
     if(!target || (grade && !uploadGrade(*grade)))return false;
@@ -210,21 +288,9 @@ bool Renderer::draw(const FramePtr& frame,Box rect,id<MTLTexture> target,id<CAMe
     std::shared_ptr<std::atomic<unsigned>> readers;
     for(auto& slot:slots_)if(slot.image && slot.image==image_){
         readers=slot.readers;
-        ++(*readers);
         break;
     }
-    auto display=drawable?display_:nullptr;
-    auto resume=resume_;
-    if(display)display->submitted();
-    if(readers || display){
-        [cmd addCompletedHandler:^(id<MTLCommandBuffer>){
-            if(readers)--(*readers);
-            if(display){
-                auto ticket=display->completed();
-                if(ticket && resume)dispatch_async(dispatch_get_main_queue(),^{resume(ticket-1);});
-            }
-        }];
-    }
+    completions_.track(cmd,drawable!=nil,std::move(readers));
 #endif
 #ifdef ALPHA_TRACE
     if(drawable){

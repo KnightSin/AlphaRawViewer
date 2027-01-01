@@ -349,13 +349,15 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     auto device=MTLCreateSystemDefaultDevice();
     if(device){
         try {
-            _renderer=std::make_unique<alpha::Renderer>(device);
 #if defined(__arm64__)
+            _renderer=alpha::Renderer::forWindow(device);
             // One explicitly copied block per renderer. A completion only
             // passes an integer ticket, never an escaping stack callback.
             _renderer->setResume(^(uint64_t version){
                 [weak flushPreview:version retry:YES];
             });
+#else
+            _renderer=std::make_unique<alpha::Renderer>(device);
 #endif
             _surface=[self makeSurface:device];
         }catch(const std::exception& e){NSLog(@"Metal: %s",e.what());}
@@ -498,6 +500,10 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     probe::stage.deferred=probe::deferred;
     probe::stage.resumed=probe::resumed;
     probe::stage.coalesced=probe::coalesced;
+    if(!peer && probe::retry.ticket==_presented+1){
+        probe::stage.busy=probe::retry.busy;
+        probe::stage.dispatch=probe::retry.dispatch;
+    }
     probe::stage.submitted=probe::issued;
     probe::stage.finished=probe::completed.load();
 #endif
@@ -524,6 +530,7 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
         if(renderer->deferIfBusy(_presented)){
 #ifdef ALPHA_TRACE
             ++probe::deferred;
+            probe::retry.request(_presented+1,probe::stage.begin);
 #endif
             return;
         }

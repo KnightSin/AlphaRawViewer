@@ -2,12 +2,62 @@
 #include "../tests/check.hpp"
 
 using namespace test;
+#if defined(__arm64__)
+static void checkCompletions(id<MTLDevice> device){
+    auto queue=[device newCommandQueue];
+    auto first=[queue commandBuffer];
+    auto second=[queue commandBuffer];
+    CHECK(first && second);
+    auto scratch=[device newBufferWithLength:64 options:MTLResourceStorageModeShared];
+    CHECK(scratch);
+    for(id<MTLCommandBuffer> cmd in @[first,second]){
+        auto blit=[cmd blitCommandEncoder];
+        CHECK(blit);
+        [blit fillBuffer:scratch range:NSMakeRange(0,64) value:7];
+        [blit endEncoding];
+    }
+    auto readers=std::make_shared<std::atomic<unsigned>>(0);
+    __block NSUInteger wakes=0;
+    __block uint64_t version=0;
+    __block BOOL mainThread=NO;
+    {
+        // Make both commands outstanding before committing either. Destruction
+        // of the producer must be safe even before the driver sees the work.
+        alpha::FrameCompletions signals;
+        signals.setResume(^(uint64_t ticket){
+            mainThread=[NSThread isMainThread];
+            ++wakes;
+            version=ticket;
+        });
+        signals.track(first,true,readers);
+        CHECK(!signals.deferIfBusy(1));
+        signals.track(second,true,readers);
+        CHECK(signals.deferIfBusy(2) && signals.deferIfBusy(3));
+        CHECK(readers->load()==2);
+    }
+    [first commit];[second commit];[second waitUntilCompleted];
+    [first waitUntilCompleted];
+    CHECK(first.status==MTLCommandBufferStatusCompleted && second.status==MTLCommandBufferStatusCompleted);
+    CHECK(readers->load()==0);
+    __block BOOL drained=NO;
+    dispatch_async(dispatch_get_main_queue(),^{drained=YES;});
+    auto timeout=[NSDate dateWithTimeIntervalSinceNow:3];
+    while(!drained && [timeout timeIntervalSinceNow]>0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    CHECK(drained && mainThread && wakes==1 && version==3);
+    std::cout<<"PASS Metal completion after producer teardown, latest ticket once on main\n";
+}
+#endif
+
 int main() {
     @autoreleasepool {
         auto device=MTLCreateSystemDefaultDevice();
         if(!device){std::cout<<"SKIP no Metal device on this host\n";return 77;}
         try {
             std::cout<<"Metal device: "<<device.name.UTF8String<<std::endl;
+#if defined(__arm64__)
+            checkCompletions(device);
+#endif
             alpha::Renderer renderer(device);
             auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                          width:8 height:8 mipmapped:NO];

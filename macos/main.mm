@@ -1,4 +1,5 @@
 #include "viewer.hpp"
+#include "renderer.hpp"
 #include "chrome.hpp"
 #include <cstring>
 
@@ -112,6 +113,9 @@
 
 int main(int argc,const char* argv[]){
     @autoreleasepool {
+#ifdef ALPHA_EARLY_METAL
+        alpha::Renderer::startPreparing();
+#endif
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];

@@ -9,6 +9,24 @@
 #import <QuartzCore/CAMetalLayer.h>
 
 namespace alpha {
+#if defined(__arm64__)
+#define ALPHA_EARLY_METAL 1
+// The renderer owns one copied main-queue callback. Each GPU command retains
+// only the state needed to release its texture and forward a numeric ticket.
+class FrameCompletions final {
+    std::shared_ptr<DisplayQueue> display_=std::make_shared<DisplayQueue>();
+    void (^resume_)(uint64_t)=nil;
+public:
+    void setResume(void (^handler)(uint64_t)){resume_=[handler copy];}
+    bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
+        return display_->pending(old,next);
+    }
+    bool deferIfBusy(uint64_t version){return resume_ && display_->deferIfBusy(version+1);}
+    void track(id<MTLCommandBuffer> command, bool onscreen,
+               std::shared_ptr<std::atomic<unsigned>> readers);
+};
+#endif
+
 // The same draw pass renders the onscreen drawable and offscreen test targets.
 class Renderer {
     id<MTLDevice> device_;
@@ -30,20 +48,22 @@ class Renderer {
         std::shared_ptr<std::atomic<unsigned>> readers=std::make_shared<std::atomic<unsigned>>(0);
     };
     std::array<Slot,3> slots_;
-    using Resume=void (^)(uint64_t);
-    Resume resume_=nil;
-    std::shared_ptr<DisplayQueue> display_=std::make_shared<DisplayQueue>();
+    FrameCompletions completions_;
 #endif
 public:
     explicit Renderer(id<MTLDevice> device);
+#if defined(__arm64__)
+    static void startPreparing();
+    static std::unique_ptr<Renderer> forWindow(id<MTLDevice> device);
+#endif
     void stage(const c2::FramePtr& frame);
     void trim();
 #if defined(__arm64__)
     bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
-        return display_->pending(old,next);
+        return completions_.pending(old,next);
     }
-    void setResume(Resume handler){resume_=[handler copy];}
-    bool deferIfBusy(uint64_t version){return resume_ && display_->deferIfBusy(version+1);}
+    void setResume(void (^handler)(uint64_t)){completions_.setResume(handler);}
+    bool deferIfBusy(uint64_t version){return completions_.deferIfBusy(version);}
 #endif
     bool draw(const c2::FramePtr& frame,c2::Box rect, id<MTLTexture> target,
               id<CAMetalDrawable> drawable=nil,const c2::CubePtr& grade={});
