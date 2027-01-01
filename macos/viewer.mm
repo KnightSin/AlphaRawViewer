@@ -510,9 +510,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 - (void)setFrameSize:(NSSize)size {[super setFrameSize:size];[self arrange];}
 #if defined(__arm64__)
 - (void)previewVisibilityChanged:(NSNotification*)note {
+    // Discard the receipt so that AppKit's own exposure repaint always
+    // goes through. Don't also enqueue another draw on initial exposure.
     _previewInFlight.reset();
-    if(!_closed && (self.window.occlusionState & NSWindowOcclusionStateVisible))
-        _surface.needsDisplay=YES;
 }
 #endif
 - (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {
@@ -540,6 +540,9 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
     probe::stage.coalesced=probe::coalesced;
     probe::stage.prioritized=probe::prioritized;
     probe::stage.confirmed=probe::confirmed;
+    probe::stage.signals=probe::signals;
+    probe::stage.listening=probe::listening;
+    probe::stage.signaled=probe::signaled;
     if(!peer && probe::retry.ticket==_presented+1){
         probe::stage.busy=probe::retry.busy;
         probe::stage.dispatch=probe::retry.dispatch;
@@ -2142,16 +2145,21 @@ void scan(const fs::path& requested,Token cancel,const std::function<void(Scan&&
 #if defined(__arm64__)
         // A run of cached selections must not starve the shared desktop,
         // even when the parent wants to paint before the preview callback.
-        if(_renderer && (self.window.occlusionState & NSWindowOcclusionStateVisible)){
+        if(_renderer){
             auto last=_backingVersion;
+            bool visible=(self.window.occlusionState & NSWindowOcclusionStateVisible)!=0;
             self.needsDisplay=YES;
             [self.window displayIfNeeded];
+            // The runner can leave an otherwise functional window occluded.
+            // In that case explicitly exercise the real layer invalidation.
+            if(!visible)[self.layer setNeedsDisplay];
             [self.layer displayIfNeeded];
             wait([&]{return !_drawPending && _backingVersion>last;},
                  "desktop lost its repaint after rapid navigation");
             if(b.index()!=0 || !_frame || _frame!=b.images.get(b.current(),_frame->quality).frame)
                 throw Problem("desktop changed selection during repaint");
-            std::cout<<"PASS shared desktop repainted after 64 cached selections"<<std::endl;
+            std::cout<<"PASS shared desktop repainted after 64 cached selections"
+                     <<(visible?" (visible)":" (occluded)")<<std::endl;
         }
 #endif
         auto point=NSMakePoint(NSMidX(_layout.canvas),NSMidY(_layout.canvas));

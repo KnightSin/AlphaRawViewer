@@ -244,12 +244,51 @@ void Renderer::stage(const FramePtr& frame,Box rect){
 }
 
 #if defined(__arm64__)
+void FrameCompletions::useProgress(id<MTLSharedEvent> event){
+    if(!event)return;
+    listener_=[[MTLSharedEventListener alloc] initWithDispatchQueue:dispatch_get_main_queue()];
+    if(listener_)progress_=event;
+}
+
+bool FrameCompletions::deferIfBusy(uint64_t version){
+    if(!resume_ || !display_->deferIfBusy(version+1))return false;
+    if(!encoded_ || armed_==encoded_)return true;
+    // Arm only once per command. The command's normal completion is always
+    // registered and can take the same ticket during notification setup.
+    const uint64_t sequence=armed_=encoded_;
+    auto display=display_;
+    auto resume=resume_;
+#ifdef ALPHA_TRACE
+    ++probe::listening;
+#endif
+    [progress_ notifyListener:listener_ atValue:sequence block:^(id<MTLSharedEvent>,uint64_t){
+        const auto ticket=display->takeProgress(sequence);
+        if(!ticket)return;
+#ifdef ALPHA_TRACE
+        ++probe::signaled;
+        probe::retry.notify(ticket,Clock::now(),-1.,-1.);
+#endif
+        resume(ticket-1);
+    }];
+    return true;
+}
+
 void FrameCompletions::track(id<MTLCommandBuffer> command,bool onscreen,
                              std::shared_ptr<std::atomic<unsigned>> readers){
     auto display=(onscreen && resume_)?display_:nullptr;
     if(!readers && !display)return;
     if(readers)++(*readers);
     const auto sequence=display?display->submitted():0;
+    // Never add a signal to a solitary command. If two passes overlap,
+    // allow the GPU to report progress independently of CPU callbacks.
+    // All encoders are closed. No GPU wait is inserted.
+    if(display && progress_ && display->overlapping()){
+        [command encodeSignalEvent:progress_ value:sequence];
+        encoded_=sequence;
+#ifdef ALPHA_TRACE
+        ++probe::signals;
+#endif
+    }
     auto resume=resume_;
     [command addCompletedHandler:^(id<MTLCommandBuffer> finished){
 #ifdef ALPHA_TRACE

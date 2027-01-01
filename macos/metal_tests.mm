@@ -17,6 +17,7 @@ static void checkCompletions(id<MTLDevice> device){
         [blit endEncoding];
     }
     auto readers=std::make_shared<std::atomic<unsigned>>(0);
+    auto progress=[device newSharedEvent];
     __block NSUInteger wakes=0;
     __block uint64_t version=0;
     __block BOOL mainThread=NO;
@@ -24,6 +25,7 @@ static void checkCompletions(id<MTLDevice> device){
         // Make both commands outstanding before committing either. Destruction
         // of the producer must be safe even before the driver sees the work.
         alpha::FrameCompletions signals;
+        signals.useProgress(progress);
         signals.setResume(^(uint64_t ticket){
             mainThread=[NSThread isMainThread];
             ++wakes;
@@ -39,6 +41,7 @@ static void checkCompletions(id<MTLDevice> device){
     [first waitUntilCompleted];
     CHECK(first.status==MTLCommandBufferStatusCompleted && second.status==MTLCommandBufferStatusCompleted);
     CHECK(readers->load()==0);
+    if(progress)CHECK(progress.signaledValue==2);
     __block BOOL drained=NO;
     dispatch_async(dispatch_get_main_queue(),^{drained=YES;});
     auto timeout=[NSDate dateWithTimeIntervalSinceNow:3];
@@ -64,6 +67,47 @@ static void checkCompletions(id<MTLDevice> device){
     CHECK(!live.takeDuplicate(stamp,moved) && live.takeDuplicate(stamp,stamp));
     CHECK(!live.takeDuplicate(stamp,stamp) && wakes==1);
     std::cout<<"PASS Metal success permits one unchanged preview repeat without a wake\n";
+    if(!progress){
+        std::cout<<"PASS Metal completion fallback without shared events\n";
+        return;
+    }
+    // Drive an isolated listener before the two test commands can invoke
+    // their CPU callbacks. A signal must never release either reader.
+    auto gate=[device newSharedEvent];
+    CHECK(gate);
+    alpha::FrameCompletions pair;
+    pair.useProgress(gate);
+    pair.setResume(^(uint64_t ticket){
+        mainThread=[NSThread isMainThread];
+        ++wakes;
+        version=ticket;
+    });
+    auto a=[queue commandBuffer];
+    auto b=[queue commandBuffer];
+    CHECK(a && b);
+    for(id<MTLCommandBuffer> cmd in @[a,b]){
+        auto fill=[cmd blitCommandEncoder];
+        CHECK(fill);
+        [fill fillBuffer:scratch range:NSMakeRange(0,64) value:11];
+        [fill endEncoding];
+        pair.track(cmd,true,readers);
+    }
+    CHECK(pair.deferIfBusy(5) && pair.deferIfBusy(6));
+    gate.signaledValue=2;
+    timeout=[NSDate dateWithTimeIntervalSinceNow:3];
+    while(wakes==1 && [timeout timeIntervalSinceNow]>0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    CHECK(mainThread && wakes==2 && version==6 && readers->load()==2 && !pair.idle());
+    CHECK(!pair.deferIfBusy(6));
+    [a commit];[b commit];[b waitUntilCompleted];[a waitUntilCompleted];
+    CHECK(a.status==MTLCommandBufferStatusCompleted && b.status==MTLCommandBufferStatusCompleted);
+    drained=NO;
+    dispatch_async(dispatch_get_main_queue(),^{drained=YES;});
+    timeout=[NSDate dateWithTimeIntervalSinceNow:3];
+    while(!drained && [timeout timeIntervalSinceNow]>0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    CHECK(drained && pair.idle() && wakes==2 && readers->load()==0);
+    std::cout<<"PASS Metal GPU signal, main-thread listener and delayed completion ownership\n";
 }
 #endif
 

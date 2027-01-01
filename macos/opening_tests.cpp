@@ -185,6 +185,24 @@ int main()try{
           "completion receipt interfered with retry");
     check(display.takeReady(9) && display.takeDuplicate(preview,preview),"independent notification state");
     std::cout<<"PASS single completed preview duplicate, failure, ordering and separate GPU wake\n";
+    first=display.submitted();
+    second=display.submitted();
+    check(display.overlapping() && display.deferIfBusy(10) && display.deferIfBusy(11),"missing event wait");
+    check(!display.takeProgress(first) && display.takeProgress(second)==11 && !display.takeProgress(second),
+          "old or repeated progress signal");
+    check(!display.idle() && !display.deferIfBusy(11),"signal failed to open a single slot");
+    auto third=display.submitted();
+    check(display.deferIfBusy(12) && !display.takeProgress(second) && !display.takeProgress(third),
+          "progress allowed unbounded submissions");
+    check(!display.completed(first) && display.completed(second)==12 && display.takeReady(12),
+          "fallback completion lost pending notification");
+    check(!display.completed(third) && display.idle(),"event released a live reader");
+    first=display.submitted();
+    second=display.submitted();
+    check(display.deferIfBusy(13) && display.completed(first)==13 && !display.takeProgress(second),
+          "both paths claimed a ticket");
+    check(display.takeReady(13) && !display.completed(second) && display.idle(),"fallback failed to drain");
+    std::cout<<"PASS GPU progress, superseded signal, bounded credits and completion race\n";
     for(int n=0;n<128;++n){
         display.submitted();
         display.submitted();

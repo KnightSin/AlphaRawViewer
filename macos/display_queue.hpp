@@ -93,7 +93,7 @@ class DisplayQueue final {
     std::atomic<unsigned> active_{0};
     // Only the main thread issues and consumes submission numbers. A GPU
     // completion may acknowledge one frame, but never veto a later repaint.
-    uint64_t issued_{};
+    uint64_t issued_{},progressed_{};
     std::atomic<uint64_t> confirmed_{0};
     uint64_t retry_{};
     // A freed slot can have a main-queue delivery already on its way.
@@ -101,6 +101,7 @@ class DisplayQueue final {
     std::atomic<uint64_t> ready_{0};
 public:
     bool idle() const {return active_.load()==0;}
+    bool overlapping() const {return active_.load()>=2;}
     bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
         return old==next && !idle();
     }
@@ -111,11 +112,24 @@ public:
         return number && confirmed_.compare_exchange_strong(number,uint64_t{});
     }
 
-    bool deferIfBusy(uint64_t ticket){
-        // Leave one of the usual three drawable slots for the compositor.
-        if(active_.load()<2)return false;
+    // Main thread only. The GPU reached the end of the latest render pass
+    // but a driver completion callback may still be waiting to run. The
+    // event and callback race for one ticket, never for texture ownership.
+    uint64_t takeProgress(uint64_t sequence){
+        if(!sequence || sequence!=issued_)return 0;
         std::lock_guard guard(mutex_);
-        if(active_.load()<2)return false;
+        if(!retry_ || active_.load()!=2)return 0;
+        progressed_=sequence;
+        ready_.store(0);
+        return std::exchange(retry_,uint64_t{});
+    }
+    bool deferIfBusy(uint64_t ticket){
+        if(!overlapping())return false;
+        std::lock_guard guard(mutex_);
+        auto active=active_.load();
+        // At most two unfinished passes. Only the latest GPU signal can
+        // provide a slot before a completion, and only for one new command.
+        if(active<2 || (active==2 && progressed_==issued_))return false;
         retry_=ticket;
         return true;
     }

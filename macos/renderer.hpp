@@ -16,8 +16,12 @@ namespace alpha {
 class FrameCompletions final {
     std::shared_ptr<DisplayQueue> display_=std::make_shared<DisplayQueue>();
     void (^resume_)(uint64_t)=nil;
+    id<MTLSharedEvent> progress_=nil;
+    MTLSharedEventListener* listener_=nil;
+    uint64_t encoded_{},armed_{};
 public:
     void setResume(void (^handler)(uint64_t)){resume_=[handler copy];}
+    void useProgress(id<MTLSharedEvent> event);
     bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
         return display_->pending(old,next);
     }
@@ -26,7 +30,7 @@ public:
         return display_->takeDuplicate(old,next);
     }
     bool resumeReady(uint64_t version) const {return display_->ready(version+1);}
-    bool deferIfBusy(uint64_t version){return resume_ && display_->deferIfBusy(version+1);}
+    bool deferIfBusy(uint64_t version);
     void track(id<MTLCommandBuffer> command, bool onscreen,
                std::shared_ptr<std::atomic<unsigned>> readers);
 };
@@ -67,7 +71,10 @@ public:
     bool pending(const PreviewStamp& old,const PreviewStamp& next) const {
         return completions_.pending(old,next);
     }
-    void setResume(void (^handler)(uint64_t)){completions_.setResume(handler);}
+    void setResume(void (^handler)(uint64_t)){
+        completions_.setResume(handler);
+        completions_.useProgress([device_ newSharedEvent]);
+    }
     bool idle() const {return completions_.idle();}
     bool takeDuplicate(const PreviewStamp& old,const PreviewStamp& next){
         return completions_.takeDuplicate(old,next);
